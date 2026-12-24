@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Flat arena",
+  "arena": 44,
+  "border": false,
+  "walls": [],
+  "targets": [
+    { "type": "crate", "x": -6, "z": -9, "rot": 0 },
+    { "type": "barrel", "x": 5, "z": -7, "rot": 0 },
+    { "type": "egg", "x": -13, "z": -2, "rot": 0 },
+    { "type": "robot", "x": 13, "z": 0, "rot": 0 },
+    { "type": "generator", "x": -4, "z": 4, "rot": 0 },
+    { "type": "totem", "x": 6, "z": 13, "rot": 0 },
+    { "type": "barrel", "x": -10, "z": 15, "rot": 0 },
+    { "type": "egg", "x": 16, "z": 16, "rot": 0 },
+    { "type": "crate", "x": 17, "z": -17, "rot": 0 },
+    { "type": "robot", "x": -17, "z": -16, "rot": 0 }
+  ],
+  "spawns": [
+    { "x": -3, "z": 18 },
+    { "x": -1, "z": 18 },
+    { "x": 1, "z": 18 },
+    { "x": 3, "z": 18 }
+  ]
+}

@@ -1,0 +1,214 @@
+# Voxel Co-op Shooter — prototype
+
+Top-down 3D shooter in the browser (Three.js + TypeScript + Vite) with destructible
+voxel targets, walls and ground, and a small WebSocket server for co-op.
+
+## Run
+
+```
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. For co-op, open a second tab or have a friend on your
+network open `http://<your-LAN-IP>:5173`. The game also works solo if the server is down.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| WASD / arrows | Move |
+| Mouse | Aim (the **X** is the crosshair; the faint line shows the line of fire) |
+| Space | Jump (~1.5 m: you can land on cover and on targets) |
+| Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
+| Space, then Shift right after landing | Slide that rams targets in front of you |
+| Left mouse (hold) | Fire the current gun |
+| 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
+| R | Reload (1 s; automatic when empty) |
+| Hold right mouse / G | Show the grenade's dashed arc and blast radius; release to throw (40 s cooldown, 18 m max range) |
+| Enter | Reset the level (for everyone in co-op) |
+| F2 | Level editor / playtest |
+
+## Weapons
+
+| | Fire rate | Magazine | Reload | Spread | Crater |
+|---|---|---|---|---|---|
+| Assault rifle | 1000 rpm | 30 | 1 s | 2.2° | 0.4 m |
+| Pistol | 200 rpm | 8 | 1 s | none | 0.5 m |
+| Grenade | every 40 s | – | – | – | 2.6 m |
+| Slide ram | – | – | – | – | 0.65 m, up to 3 hits per slide |
+
+## Level editor
+
+Press **F2** in the game (or open `http://localhost:5173/?edit`). F2 again plays the
+level, and once more returns to the editor with the level undamaged.
+
+| Input | Action |
+|---|---|
+| Palette or 1–9, 0 | Pick an object; click to place it, Esc to stop |
+| G / L, then drag on the ground | Select ground with a rectangle / lasso |
+| Drag selected ground up or down | Raise or dig it (its white handle moves it sideways) |
+| B / N / M, then hold the mouse on the ground | Sculpt: raise / lower / smooth |
+| H, then drag into a hillside | Bore a hole or tunnel |
+| Click a hole, Shift+click for more, then Del | Select and remove holes |
+| Click, Shift+click, drag a box | Select |
+| Drag | Move (hold Alt to ignore the grid) |
+| Handles on a selected wall | Resize; the blue one changes the height |
+| R / Ctrl+D / Del | Rotate 90° / duplicate / delete |
+| Arrows | Move the selection one grid step |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Right-drag, middle-drag or WASD, wheel | Orbit, pan, zoom |
+| T / F | Top view / focus on the selection |
+| K | Place a soft box (light) |
+| J | Place a lantern (light) |
+| I | Place a fire |
+| U | Place a water block |
+| X | Open tunnels: look into them and put objects inside |
+| P | Play from the mouse position |
+
+**Ground.** Each raised or dug area stays editable: click it to select it again. Overlapping
+areas add up. A lasso area is soft: it rises or falls gradually from its edge to its
+middle. *Softness* sets how gradually (0 = a cliff; rectangles start there), and *Smoothing*
+how much detail a lasso outline keeps. Players walk up steps of 25 cm or less and have to jump
+higher ones.
+
+**Sculpting.** The brush is a sphere with two settings: *Size* (its width, 1–20 m) and *Softness*
+(100 = fades from the middle, 0 = full strength up to the edge). A click changes one layer of
+voxels; holding the mouse keeps going. Smooth evens out bumps and cliffs, including those
+of ground areas, and rounds off the edges of tunnels. Sculpting is a separate layer on top of the areas: it stays where it is when an
+area is moved, and *Remove all sculpting* clears it.
+
+**Holes.** Press on a hillside and drag into it: the hole follows the mouse, also inside the hill,
+and drag out the other side for a tunnel. Its floor starts level with the ground in front.
+*Size* is its width (3–12 m) and *Slope* how steeply it goes up or down while you drag. On flat
+ground, set the slope below 0. While the tool is selected, all holes show through the ground
+and a click selects one even inside a hill; without the tool, click its opening.
+Ground that holes cut off completely disappears.
+
+**Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
+away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
+away are hidden meanwhile. If its hole is deleted, an object stands on top of the ground again.
+
+**Outer walls.** The level starts flat and without walls. *Outer walls* in the Level panel puts walls around the arena;
+without them the floor goes on, but players still stay inside the orange line. The *Demo level* button loads the arena
+with walls (`src/levels/demo.json`).
+
+**Player camera.** The Level panel sets the *Angle* (35–85°), *Field of view* (20–70°) and *Distance* (8–40 m) of the camera in
+play. The editor shows its view for a moment while they are being set. They are saved with the level.
+
+**Castle.** The *Castle* button loads a sample level (`src/castle.ts`) that uses water, lanterns, lit windows,
+bounced light and distance blur. Undo brings the level before it back.
+
+**Glowing walls.** The panel of a wall can hide its *Orange strip*. It also has *Glow*: lit windows, or the whole wall, with a colour, a
+brightness and a window size. They light what is in front of them, less as the glowing parts are shot
+away. This light casts no shadows and goes through other walls; the 48 nearest lights without shadows are drawn.
+
+**Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
+that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
+`src/level.ts`) blocks them, or they swim in it, as *Deep water* says. Things don't float in it.
+
+**Weather.** With nothing selected, the Level panel offers rain, snow, a sandstorm and a thunderstorm. Each starts with
+values that suit it, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
+*Cover*. *Lightning* (strikes per minute) works with every kind. Rain and snow stay out of tunnels and off what is
+under a roof. Weather is only for the eye: lightning does no damage, and there is no sound.
+
+**Fire.** Its panel sets width, height, intensity, light and colour, and the height and amount of *Smoke* and *Particles* (0 = none).
+Fires light what is around them, sway in the wind and go out when water reaches them. They don't hurt or spread.
+They count as lanterns for shadows (the 4 nearest cast them). A level holds up to 16.
+
+**Water block.** A cube of 1 m by default, which never runs dry. Water flows from it over the ground up to its *Flow reach*, and
+starts anew wherever it runs down a step, so it can go on downhill. It flows around walls and targets, and finds a new way
+when they or the ground are shot away. It slows players down and carries them along; blocks deeper than 1.1 m lift them up.
+*Flow reach* 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
+
+**Textures.** Walls, targets and selected ground (rectangle or lasso) have a *Texture*: noise per voxel in 2 to 4 colours. Start from
+a ready one, or set the colours, *Patch size*, *Grain* (how much single voxels differ), *Colour blur*, *Blend* (how much of what is
+below shows through) and *Displacement*, which shapes the surface by whole voxels: up and down on the ground, into
+the surface on objects. *New pattern* arranges the same anew. With several things selected it applies to all of them.
+On the ground a texture fades out where the area does (*Softness*).
+
+**Light.** With nothing selected, the Level panel sets the sun, the ambient light, how soft the sun's
+shadows are, ambient occlusion (how dark corners get, and how far that reaches) and glow (how much
+bright things shine into their surroundings). Occlusion and glow at 0 are off. The sun also has a
+colour, direction and height, the ambient light a colour. *Picture* sets exposure, contrast,
+saturation, vignette (dark edges) and the background colour, which distant things fade into.
+*Glow size* sets how far the glow spreads. Below 30 the halo that haze and mist give lamps shrinks too, down to almost nothing at 0.
+*Bounced light* lets lit surfaces throw light in their colour on what is around them. It is off (0) unless
+turned on, as it costs speed, and moods don't change it. Only what is on the screen gives bounced light.
+*Distance blur* (under *Picture*, off at 0) blurs what is further than the *Sharp area* from the player and from the
+line to the crosshair. The editor shows it only while it is being set. Moods don't change it either.
+*Fog* sets the mist over the ground (how thick, how high, how patchy, which colour; lights tint it) and
+the haze, which makes the air shine around lights. Both are off at 0, and walls don't stop either.
+*Mood* sets all of this at once: Day (the default), Sunset, Overcast, Night, Lanterns. A *soft box* (K) is a
+glowing box that lights what its front faces: bigger ones give softer light and shadows, not more
+light. Its panel sets height, size, brightness, reach, shadow softness, tilt, direction and colour. A level holds up to
+32 lights; the 6 soft boxes nearest to the view cast shadows, the others shine through walls. Lights
+can't be shot. In play, a light between the camera and the player turns see-through.
+
+A *lantern* (J) is a small floating light that shines all round. It sways and flickers, as much as
+its panel says. The 4 lanterns nearest to the view cast shadows.
+
+**Voxel size.** With nothing selected, the Level panel sets the voxel size of the ground
+(12.5–100 cm) and of the objects (4.2–25 cm). Smaller voxels cost more performance.
+
+The level is saved in the browser after every edit; **Export** and **Import** use
+`.level.json` files. The Checks panel lists overlaps, blocked spawns, floor that can't be
+reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting: other players
+only ever see the built-in level, `src/levels/default.json`. Replace that file with an
+exported level to change it for everyone.
+
+## How it works
+
+- **Levels**: `src/leveldata.ts` defines and validates the file format, `src/level.ts`
+  builds a level from it, and `src/editor/` is the editor.
+- **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
+  (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
+  used for the mesh, collisions, shots and particles. Fire and blasts dig craters, at most
+  1.25 m (`DIG_DEPTH`) below the floor or the bottom of a pit, so players can jump out. Columns above
+  a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
+- **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
+  player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
+  ground under it from breaking.
+- **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
+  replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
+  mist and haze and grades the picture. The moods are `MOODS` in `src/leveldata.ts`.
+- **Distance blur**: `src/blur.ts` works on the picture after occlusion and mist, before glow and grading.
+- **Bounced light**: `src/bounce.ts` sends rays through the finished picture and averages them over many frames; the
+  Lambert materials add the result in the next frame, more than natural on dark surfaces (`src/light.ts`).
+- **Glowing walls**: `src/glow.ts` works out the windows per voxel, in the shader and again for the light they give.
+- **Water**: `src/water.ts` draws the surface over the finished scene, with the scene drawn once more as its
+  mirror image. See-through things that don't write depth are drawn after it.
+- **Weather**: `src/weather.ts` moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
+  topmost surface every 25 cm, for where they land and what gets covered.
+- **Fire**: `src/fire.ts`, cubes that the shader moves.
+- **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
+- **Textures**: `src/paint.ts`, the same noise in the shader (whole walls) and in code (everything else). Keep both alike.
+- **Walls**: `src/wall.ts`. A wall is a plain box until it is hit; then only the damaged
+  16×16×16 chunks become voxels (same size as the targets'). Parts cut off from the wall's
+  foundation fall. The outer walls can't be destroyed.
+- **Voxels**: each target is a small grid (by default voxel = 1/12 m ≈ 8.3 cm,
+  ~3,200–5,500 voxels each) with its own mesh. Only visible faces are meshed, with
+  per-vertex ambient occlusion; the largest target re-meshes in about 1 ms. Shapes are
+  drawn in fixed real-world units, so the voxel size can change without resizing them.
+  `src/voxel.ts`, `src/shapes.ts`
+- **Damage**: bullets and grenades carve a jagged sphere where they hit, out of everything
+  in reach. Slide rams only damage targets. When a target has lost
+  **more than 60%** of its voxels, it explodes: the remaining voxels become debris
+  and the blast (2.2 m) damages nearby targets, so explosions can chain.
+- **Effects**: debris, sparks, muzzle flashes, dust and explosions (fireball, soot,
+  shockwave ring) are all cubes drawn with instanced meshes; the scorch mark is a
+  blocky pixel decal. `src/effects.ts`
+- **Movement**: `src/motor.ts`. Collision knows the player's height, so walls taller
+  than a step block you unless you jump over them, and you fall when the voxels you
+  stand on are shot away.
+- **Range**: bullets stop at the X. If the X is on a target, they can carry on
+  through that target only.
+- **Co-op**: `server/server.mjs` relays player state, shots and grenades, and keeps
+  a log of impacts (bullets, grenades, slide rams) so late joiners see the same
+  damaged level. A crater depends only on (position, radius, seed), so every client
+  ends up with identical targets, walls and ground whatever order messages arrive in. Target explosions
+  are derived locally and never sent.
+
+Tuning values are at the top of `src/weapons.ts` (`RIFLE`, `PISTOL`, `GRENADE`),
+`src/motor.ts` (`MOVE`) and `src/voxel.ts` (`EXPLODE_LOSS`). In the browser
+console, `game` exposes the level, player, camera and renderer for debugging.

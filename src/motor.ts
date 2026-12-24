@@ -1,0 +1,190 @@
+import * as THREE from 'three';
+import { BODY, DEEP, STEP, type Level } from './level';
+import { PLAYER_RADIUS } from './character';
+
+export const MOVE = {
+  speed: 6, // m/s walking
+  sprintMul: 1.75,
+  sprintTime: 2, // s of sprint per Shift press
+  sprintCooldown: 3, // s after a sprint ends
+  jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
+  gravity: 24,
+  landWindow: 0.35, // s after landing in which Shift slides instead of sprinting
+  slideTime: 0.6,
+  slideSpeed: 15, // m/s at the start of a slide …
+  slideEndSpeed: 5, // … easing down to this
+  ramRadius: 0.65, // m of voxels a slide punches out of a target per hit
+  maxRams: 3, // hits per slide
+};
+
+export interface RamHit {
+  point: THREE.Vector3;
+  dir: THREE.Vector3;
+}
+
+/**
+ * Local player movement: walking, a 2 s sprint, jumping (with landing on cover
+ * and targets) and the jump → land → Shift slide that rams targets.
+ */
+export class Motor {
+  vy = 0;
+  grounded = true;
+  sprintLeft = 0;
+  sprintCd = 0;
+  slideLeft = 0;
+  readonly slideDir = new THREE.Vector2();
+  private slideMul = 1;
+  private rams = 0;
+  private ramCd = 0;
+  private landWindow = 0;
+  private slideBuffer = 0;
+  /** Metres the last update moved the player straight up or down by walking over steps. */
+  stepped = 0;
+
+  constructor(private level: Level) {}
+
+  /** Can the body go to (x, z)? Someone already touching a ledge may still slide off it. */
+  private free(x: number, z: number, pos: THREE.Vector3): boolean {
+    const r = PLAYER_RADIUS;
+    // into deep water: only for someone who is in it already
+    if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
+    if (!this.level.blocked(x, z, r, pos.y)) return true;
+    return this.level.blocked(pos.x, pos.z, r, pos.y) && !this.level.blocked(x, z, r * 0.6, pos.y);
+  }
+
+  /** Forgets all motion and cooldowns (new level, respawn). */
+  reset() {
+    this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
+    this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
+    this.grounded = true;
+  }
+
+  get sliding() {
+    return this.slideLeft > 0;
+  }
+  get sprinting() {
+    return this.sprintLeft > 0 && !this.sliding;
+  }
+
+  jump() {
+    if (!this.grounded || this.sliding) return;
+    this.vy = MOVE.jumpSpeed;
+    this.grounded = false;
+  }
+
+  /** Shift: slide if we just landed, else sprint. `dir` is the move (or facing) direction. */
+  shift(dir: THREE.Vector2) {
+    if (this.sliding) return;
+    if (this.grounded && this.landWindow > 0) this.startSlide(dir);
+    else if (!this.grounded) this.slideBuffer = 0.2; // pressed a moment before touching down
+    else if (this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = MOVE.sprintTime;
+  }
+
+  private startSlide(dir: THREE.Vector2) {
+    this.slideDir.copy(dir).normalize();
+    this.slideLeft = MOVE.slideTime;
+    this.slideMul = 1;
+    this.rams = 0;
+    this.ramCd = 0;
+    this.landWindow = 0;
+    this.slideBuffer = 0;
+    this.sprintLeft = 0;
+  }
+
+  /**
+   * Moves `pos`. `move` is the normalised input direction (or zero), `facing`
+   * the direction to slide in when there is no input. Ram hits are reported
+   * through `onRam`, which must carve the target before returning so the
+   * slide can plough on through the hole.
+   */
+  update(dt: number, pos: THREE.Vector3, move: THREE.Vector2, facing: THREE.Vector2, onRam: (h: RamHit) => void) {
+    const r = PLAYER_RADIUS;
+    this.landWindow = Math.max(0, this.landWindow - dt);
+    this.slideBuffer = Math.max(0, this.slideBuffer - dt);
+    this.ramCd = Math.max(0, this.ramCd - dt);
+    if (this.sprintLeft > 0) {
+      this.sprintLeft = Math.max(0, this.sprintLeft - dt);
+      if (this.sprintLeft === 0) this.sprintCd = MOVE.sprintCooldown;
+    } else this.sprintCd = Math.max(0, this.sprintCd - dt);
+
+    // horizontal velocity
+    let vx = 0, vz = 0;
+    if (this.sliding) {
+      this.slideLeft = Math.max(0, this.slideLeft - dt);
+      const k = 1 - this.slideLeft / MOVE.slideTime;
+      const sp = THREE.MathUtils.lerp(MOVE.slideSpeed, MOVE.slideEndSpeed, Math.pow(k, 0.7)) * this.slideMul;
+      vx = this.slideDir.x * sp;
+      vz = this.slideDir.y * sp;
+    } else if (move.lengthSq() > 0) {
+      const sp = MOVE.speed * (this.sprinting ? MOVE.sprintMul : 1);
+      vx = move.x * sp;
+      vz = move.y * sp;
+    }
+
+    // ram: the slide hits a target in front of us
+    if (this.sliding && this.ramCd <= 0 && this.rams < MOVE.maxRams) {
+      const ahead = r + 0.15;
+      const nx = pos.x + this.slideDir.x * ahead, nz = pos.z + this.slideDir.y * ahead;
+      if (this.level.targets.some((t) => t.blocksCircle(nx, nz, r, pos.y + 0.05, pos.y + 1.2))) {
+        const dir = new THREE.Vector3(this.slideDir.x, 0, this.slideDir.y);
+        onRam({ point: pos.clone().addScaledVector(dir, r + 0.3).setY(pos.y + 0.5), dir });
+        this.rams++;
+        this.ramCd = 0.09;
+        this.slideMul *= 0.6;
+      }
+    }
+
+    // water slows down, the deeper the more
+    const wade = 1 - 0.55 * THREE.MathUtils.clamp(((this.level.waterAt(pos)?.top ?? pos.y) - pos.y - 0.1) / (DEEP - 0.1), 0, 1);
+    const f = this.level.flow.at(pos.x, pos.z, pos.y + 0.02); // and flowing water carries along
+    const push = f && !f.src ? 1.4 * THREE.MathUtils.clamp((f.top - pos.y) / 0.5, 0, 1) : 0;
+    const dx = (vx * wade + (f ? f.dx * push : 0)) * dt, dz = (vz * wade + (f ? f.dz * push : 0)) * dt;
+    let stopped = false;
+    if (dx) {
+      if (this.free(pos.x + dx, pos.z, pos)) pos.x += dx;
+      else stopped = true;
+    }
+    if (dz) {
+      if (this.free(pos.x, pos.z + dz, pos)) pos.z += dz;
+      else stopped = true;
+    }
+    // a wall (or a target we can't ram any more) ends the slide
+    if (stopped && this.sliding && (this.rams >= MOVE.maxRams || this.ramCd <= 0)) this.slideLeft = 0;
+    const lim = this.level.arena - 0.5;
+    pos.x = THREE.MathUtils.clamp(pos.x, -lim, lim);
+    pos.z = THREE.MathUtils.clamp(pos.z, -lim, lim);
+
+    // vertical: gravity, landing on floor / cover / targets, walking off edges
+    const ground = this.level.groundAt(pos.x, pos.z, r * 0.6, pos.y);
+    this.stepped = 0;
+    if (this.grounded) {
+      if (ground < pos.y - STEP - 1e-3) {
+        this.grounded = false;
+        this.vy = 0;
+      } else {
+        this.stepped = ground - pos.y;
+        pos.y = ground;
+      }
+    }
+    if (!this.grounded) {
+      this.vy -= MOVE.gravity * dt;
+      const from = pos.y;
+      pos.y += this.vy * dt;
+      if (this.vy > 0) {
+        const top = this.level.terrain.ceiling(pos.x, pos.z, r, from + 1) - BODY;
+        if (pos.y > top) {
+          pos.y = Math.max(from, top); // bumped the head
+          this.vy = 0;
+        }
+      }
+      const g = this.level.groundAt(pos.x, pos.z, r * 0.6, Math.max(pos.y, pos.y - this.vy * dt));
+      if (this.vy <= 0 && pos.y <= g) {
+        pos.y = g;
+        this.vy = 0;
+        this.grounded = true;
+        this.landWindow = MOVE.landWindow;
+        if (this.slideBuffer > 0) this.startSlide(move.lengthSq() > 0 ? move : facing);
+      }
+    }
+  }
+}

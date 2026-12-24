@@ -1,0 +1,2064 @@
+import * as THREE from 'three';
+import './editor.css';
+import type { Level } from '../level';
+import { boxDepth, type PlacedBox } from '../light';
+import { castleLevel } from '../castle';
+import type { Sharp } from '../blur';
+import type { GlowPanel } from '../glow';
+import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { fireLight } from '../fire';
+import { TEXTURE, TEXTURES, defaultTexture, paintColor, paintNoise, type TextureDef } from '../paint';
+import { TARGET_TYPES, targetShape, type TargetType } from '../shapes';
+import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
+import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type SculptDef } from '../sculpt';
+import { Terrain, type Mask } from '../terrain';
+import { checkLevel, conflict, outside, type Strip } from './check';
+import {
+  areaDefs, itemBox, itemName, itemSize, itemsOf, newId, round3, toLevel, turnItem,
+  type AreaItem, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type WallItem,
+} from './items';
+import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
+import { Outlines, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
+
+const STORE = 'voxel-shooter.editor.level';
+const SNAPS = [1, 0.5, 0.25];
+const HISTORY = 200;
+
+export interface EditorHost {
+  renderer: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  level: Level;
+  /** Start a playtest; `at` is the floor point under the mouse, or null for the first spawn. */
+  onPlay(level: LevelData, at: { x: number; z: number; y?: number } | null): void;
+  onExit(): void;
+}
+
+/** Height a new soft box hangs at, metres. */
+const BOX_UP = 3.5;
+const LANTERN_MAX = 3; // metres wide
+
+interface Preset {
+  label: string;
+  key: string;
+  make(): Prop;
+}
+const wall = (sx: number, sz: number, h: number) => (): Prop => ({ id: 0, kind: 'wall', x: 0, z: 0, sx, sz, h, color: WALL_COLOR });
+const PRESETS: Preset[] = [
+  { label: 'Wall', key: '1', make: wall(4, 1, 2.4) },
+  { label: 'Cover', key: '2', make: wall(4, 1, 1.4) },
+  { label: 'Pillar', key: '3', make: wall(1, 1, 3) },
+  ...TARGET_TYPES.map((type, i): Preset => ({
+    label: targetShape(type).name,
+    key: String(i + 4),
+    make: () => ({ id: 0, kind: 'target', type, x: 0, z: 0, rot: 0 }),
+  })),
+  { label: 'Player spawn', key: '0', make: () => ({ id: 0, kind: 'spawn', x: 0, z: 0 }) },
+  {
+    label: 'Soft box', key: 'K',
+    make: () => ({ id: 0, kind: 'light', x: 0, z: 0, up: BOX_UP, w: 1.5, d: 1.5, turn: 0, tilt: 0, color: '#ffd9a0', power: 1, range: 12, soft: 1 }),
+  },
+  {
+    label: 'Lantern', key: 'J',
+    make: () => ({ id: 0, kind: 'light', lantern: true, x: 0, z: 0, up: BOX_UP, w: 0.6, d: 0.6, turn: 0, tilt: 0, color: '#ffa850', power: 1, range: 12, soft: 1, sway: 0.5, flicker: 0.3 }),
+  },
+  { label: 'Fire', key: 'I', make: () => ({ id: 0, kind: 'fire', x: 0, z: 0, ...defaultFire() }) },
+  { label: 'Water block', key: 'U', make: () => ({ id: 0, kind: 'spring', x: 0, z: 0, ...defaultSpring() }) },
+];
+
+/** Things with handles. */
+type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem;
+const MOST = { light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'] } as const;
+
+/** Handles of a wall: one per side, plus its height (h). An area has its height and a handle to move it (m). */
+type Handle = '+x' | '-x' | '+z' | '-z' | 'h' | 'm';
+const HANDLES: Handle[] = ['+x', '-x', '+z', '-z', 'h', 'm'];
+
+/** Ways to select ground. */
+type AreaTool = 'rect' | 'lasso';
+const AREA_TOOLS: { tool: AreaTool; label: string; key: string; icon: string }[] = [
+  { tool: 'rect', label: 'Rectangle', key: 'G', icon: '<rect x="9" y="8" width="44" height="28" rx="1"/>' },
+  { tool: 'lasso', label: 'Lasso', key: 'L', icon: '<path d="M14 24C8 12 24 4 38 8s20 14 10 20-18 0-24 6-8-4-10-10z"/>' },
+];
+/** Sculpting brushes: paint on the ground with the mouse held. */
+const BRUSHES: { tool: BrushMode; label: string; key: string; icon: string; color: number; hint: string }[] = [
+  { tool: 'raise', label: 'Raise', key: 'B', icon: '<path d="M4 38C20 38 20 20 31 20s11 18 27 18z"/><path class="solid" d="M31 14V4m-5 5 5-5 5 5"/>', color: 0x7ddc6f, hint: 'Hold the mouse and move to add ground. A click adds one layer.' },
+  { tool: 'lower', label: 'Lower', key: 'N', icon: '<path d="M4 20h10c8 0 8 18 17 18s9-18 17-18h10v22H4z"/><path class="solid" d="M31 4v14m-5-5 5 5 5-5"/>', color: 0xff6a4a, hint: 'Hold the mouse and move to take ground away. A click removes one layer.' },
+  { tool: 'smooth', label: 'Smooth', key: 'M', icon: '<path d="M4 34C16 34 18 16 31 16s15 18 27 18v6H4z"/>', color: 0x5ab8ff, hint: 'Hold the mouse and move to even out bumps, cliffs and the edges of tunnels.' },
+];
+const HOLE_TOOL = { tool: 'hole' as const, label: 'Hole', key: 'H', icon: '<path fill-rule="evenodd" d="M4 40C8 14 18 6 31 6s23 8 27 34H43c0-14-4-20-12-20s-12 6-12 20z"/>' };
+const HOLE_COLOR = 0xb98cff;
+type GroundTool = AreaTool | BrushMode | 'hole';
+const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES, HOLE_TOOL];
+
+type Drag =
+  | { mode: 'pan'; at: THREE.Vector3 }
+  | { mode: 'orbit' }
+  | { mode: 'move'; plane: number; from: THREE.Vector3; lead: Item; start: Map<number, { x: number; z: number; floor: number; inside: boolean }>; moved: boolean; toggleOff: boolean }
+  /** Dragging ground up or down; `start` holds the heights at the beginning. */
+  | { mode: 'raise'; start: Map<number, number>; toggleOff: number | null }
+  /** Drawing an outline on the ground, at height y. */
+  | { mode: 'draw'; tool: AreaTool; y: number; pts: Pt[] }
+  /**
+   * Sculpting. The mouse is followed on the ground as it was at the start (`view`), so the brush
+   * doesn't creep towards the camera as the ground rises. `area` is the ground without sculpting.
+   */
+  | { mode: 'sculpt'; view: Terrain; area: Float32Array; x: number; y: number; z: number; wait: number }
+  /**
+   * Boring a hole: it follows the mouse, at a height that only depends on the slope setting.
+   * `grab` is from the mouse to the middle of the hole, `before` the ground without it.
+   * `on` is the hole that was pressed on: without moving the mouse, that only selects it.
+   */
+  | { mode: 'bore'; hole: HoleDef; grab: Pt; before: Terrain; on: HoleDef | null }
+  | { mode: 'box'; add: boolean }
+  | { mode: 'handle'; handle: Handle; item: Exclude<Handled, AreaItem>; y: number; grab: number; fixed: number };
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+const clamp = THREE.MathUtils.clamp;
+
+export class Editor {
+  active = false;
+  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, objectRes: 12, lighting: defaultLighting(), water: null, weather: null };
+  private items: Item[] = [];
+  private selected = new Set<number>();
+  private objects = new Map<number, THREE.Group>();
+  private viewUntil = 0; // when the preview of the player camera ends
+  private blurUntil = 0; // when the preview of the blur ends
+  private objectsRes = 12;
+
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+  private last = '';
+
+  private groundTool: GroundTool | null = null;
+  private sculpt = new Sculpt();
+  private holes: HoleDef[] = [];
+  private rounds: RoundDef[] = []; // where hole edges were smoothed
+  private holesVersion = 0; // of both
+  private readonly selectedHoles = new Set<HoleDef>(); // never together with selected items
+  private holeSize = 4; // diameter, metres
+  private holeSlope = 0; // degrees, down is negative
+  private readonly tubes = new Map<HoleDef, { mesh: THREE.Mesh; points: number }>();
+  private brushSize = 6; // diameter, metres
+  private brushSoftness = 1;
+  private smoothing = 1; // lasso tolerance, metres
+  private softness = 1; // of new lasso areas: 0 = cliff, 1 = falls off all the way from the middle
+  /** Loops as drawn, to redo the smoothing of a lasso area until it is moved or turned. */
+  private readonly rawLoops = new Map<number, { pts: Pt[]; result: string }>();
+  private groundKey = '';
+  private tops: { box: THREE.Box3 }[] = [];
+  private skyFlow = -1; // the version of the water that the rain knows of
+  private airKey = ''; // what the water flows around, and the rain falls on
+  private patchKey = '';
+  private preset: Preset | null = null;
+  private ghost: { item: Prop; obj: THREE.Group } | null = null;
+  private openTunnels = false; // drawn without the ground above them
+  private snapStep = 0.5;
+  private freeSnap = false; // Alt held
+
+  // camera: orbit around a point on the floor
+  private readonly focus = new THREE.Vector3(0, 0, 4);
+  private yaw = 0;
+  private pitch = 58;
+  private dist = 54;
+  private orbitPitch = 58; // restored when leaving the top view
+
+  private readonly mouse = new THREE.Vector2(); // px
+  private overCanvas = false;
+  private downAt = new THREE.Vector2();
+  private drag: Drag | null = null;
+  private pivot: { x: number; z: number; state: string } | null = null; // of the last group rotation
+  private readonly keys = new Set<string>();
+  private readonly ray = new THREE.Raycaster();
+
+  private readonly root = new THREE.Group();
+  private readonly outlines = new Outlines();
+  private readonly handles = new Map<Handle, THREE.Mesh>();
+  private readonly blockedArea = sheet(0xff3a2a, 0.28);
+  private readonly trapArea = sheet(0xffc040, 0.25);
+  /** Selected ground, and the outline while it is being drawn. */
+  private readonly patch = sheet(0xff9a3c, 0.45, true);
+  private readonly ball = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.16, depthWrite: false }));
+  private readonly tubeGroup = new THREE.Group();
+  private readonly loopLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffd0a0, depthTest: false, transparent: true }));
+
+  private readonly ui: HTMLElement;
+  private readonly nameInput = el('input', { type: 'text', maxLength: 60, title: 'Level name' });
+  private readonly undoBtn = this.button('Undo', () => this.undo(), 'Ctrl+Z');
+  private readonly redoBtn = this.button('Redo', () => this.redo(), 'Ctrl+Y');
+  private readonly topBtn = this.button('Top view', () => this.toggleTop(), 'T');
+  private readonly openBtn = this.button('Open tunnels', () => this.setOpen(!this.openTunnels), 'X: look into the tunnels, and put objects in them');
+  private readonly snapSelect = el('select', { title: 'Grid size (hold Alt to place freely)' });
+  private readonly palette = el('div', { className: 'ed-tiles' });
+  private readonly areaTiles = el('div', { className: 'ed-tiles' });
+  private readonly brushTiles = el('div', { className: 'ed-tiles brushes' });
+  private readonly groundTiles = new Map<GroundTool, HTMLElement>();
+  private readonly props = el('div');
+  private readonly checks = el('div');
+  private readonly stats = el('div', { className: 'dim' });
+  private readonly status = el('span', { id: 'ed-status', className: 'dim' });
+  private readonly toastEl = el('div', { id: 'ed-toast' });
+  private readonly boxEl = el('div', { id: 'ed-box' });
+  private readonly file = el('input', { type: 'file', accept: '.json,application/json' });
+  private toastTimer = 0;
+  private fields: { input: HTMLInputElement; get: () => string }[] = [];
+
+  constructor(private readonly host: EditorHost) {
+    this.root.visible = false;
+    this.root.add(this.outlines.group, this.blockedArea, this.trapArea, this.patch, this.ball, this.loopLine, this.tubeGroup);
+    this.loopLine.renderOrder = 910;
+    this.loopLine.frustumCulled = false;
+    const handleGeo = new THREE.BoxGeometry(1, 1, 1);
+    for (const h of HANDLES) {
+      const m = new THREE.Mesh(handleGeo, new THREE.MeshBasicMaterial({ color: h === 'h' ? 0x5ab8ff : 0xffffff, depthTest: false, transparent: true }));
+      m.renderOrder = 950;
+      this.handles.set(h, m);
+      this.root.add(m);
+    }
+    host.scene.add(this.root);
+    this.ui = this.buildUi();
+    document.body.append(this.ui);
+    this.bindInput();
+
+    let draft = DEFAULT_LEVEL;
+    let problem = '';
+    try {
+      const saved = localStorage.getItem(STORE);
+      if (saved) draft = parseLevel(JSON.parse(saved));
+    } catch (e) {
+      problem = `The autosaved level could not be opened: ${(e as Error).message}`;
+    }
+    this.setLevel(draft);
+    this.last = this.snapshot();
+    if (problem) this.toast(problem, true);
+  }
+
+  get level(): LevelData {
+    return toLevel(this.set, this.items, this.sculpt.encode(), this.holes, this.rounds);
+  }
+
+  open() {
+    this.active = true;
+    this.root.visible = true;
+    this.ui.classList.add('open');
+    this.keys.clear();
+    this.drag = null;
+    this.groundKey = ''; // the game may have loaded something else
+    this.host.level.grid = this.snapStep;
+    this.refresh();
+  }
+
+  close() {
+    this.setPreset(null);
+    this.host.level.grid = 0;
+    this.active = false;
+    this.root.visible = false;
+    this.boxEl.style.display = 'none';
+    this.ui.classList.remove('open');
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+
+  play(fromCursor = false) {
+    (document.activeElement as HTMLElement | null)?.blur(); // commits a half-typed field
+    const p = fromCursor ? this.surfacePoint() : null;
+    this.host.onPlay(this.level, p && { x: p.x, z: p.z, y: this.tunnelAt(p) });
+  }
+
+  // ---------- state, history, saving ----------
+
+  private setLevel(d: LevelData) {
+    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, objectRes: d.objectRes, lighting: { ...d.lighting }, water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
+    this.items = itemsOf(d);
+    this.sculpt = Sculpt.decode(d.terrain.sculpt);
+    this.setHoles(d.terrain.holes);
+    this.rounds = d.terrain.rounds.slice();
+    this.selected.clear();
+  }
+
+  private snapshot(): string {
+    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), sculpt: this.sculpt.encode(), holes: this.holes, rounds: this.rounds });
+  }
+
+  /** Call after every finished edit: records undo, saves and re-checks. */
+  private commit() {
+    const s = this.snapshot();
+    if (s !== this.last) {
+      this.undoStack.push(this.last);
+      if (this.undoStack.length > HISTORY) this.undoStack.shift();
+      this.redoStack.length = 0;
+      this.last = s;
+      this.save();
+    }
+    this.refresh();
+  }
+
+  private undo() {
+    this.step(this.undoStack, this.redoStack);
+  }
+  private redo() {
+    this.step(this.redoStack, this.undoStack);
+  }
+  private step(from: string[], to: string[]) {
+    if (this.drag) return;
+    const s = from.pop();
+    if (s === undefined) return;
+    to.push(this.last);
+    this.last = s;
+    const d = JSON.parse(s) as { set: Settings; items: Item[]; sculpt: SculptDef; holes: HoleDef[]; rounds: RoundDef[] };
+    this.set = d.set;
+    this.items = d.items;
+    this.sculpt = Sculpt.decode(d.sculpt);
+    this.setHoles(d.holes);
+    this.rounds = d.rounds;
+    const ids = new Set(d.items.map((i) => i.id));
+    for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
+    this.save();
+    this.refresh();
+  }
+
+  private save() {
+    try {
+      localStorage.setItem(STORE, JSON.stringify(this.level));
+      this.status.textContent = 'Saved in this browser';
+    } catch {
+      this.status.textContent = 'Not saved: export the level to keep it';
+    }
+  }
+
+  /** Replaces the whole level as one undoable step. */
+  private replace(d: LevelData, message: string) {
+    this.setPreset(null);
+    this.setLevel(d);
+    this.commit();
+    this.toast(message);
+  }
+
+  private exportFile() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(this.level, null, 2)], { type: 'application/json' }));
+    const slug = this.set.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'level';
+    el('a', { href: url, download: `${slug}.level.json` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  private async importFile() {
+    const f = this.file.files?.[0];
+    this.file.value = '';
+    if (!f) return;
+    try {
+      const d = parseLevel(JSON.parse(await f.text()));
+      this.replace(d, `Opened “${d.name}”`);
+    } catch (e) {
+      this.toast(`Can’t open ${f.name}: ${(e as Error).message}`, true);
+    }
+  }
+
+  // ---------- edit actions ----------
+
+  private get selection(): Item[] {
+    return this.items.filter((i) => this.selected.has(i.id));
+  }
+
+  private snap(v: number): number {
+    return round3(this.freeSnap ? v : Math.round(v / this.snapStep) * this.snapStep);
+  }
+
+  private select(ids: Iterable<number>) {
+    this.selected = new Set(ids);
+    this.selectedHoles.clear();
+    this.dropEmpty();
+    this.buildProps();
+  }
+
+  /** Ground that was selected but never raised or lowered disappears with its selection. */
+  private dropEmpty() {
+    this.items = this.items.filter((i) => !isEmpty(i) || this.selected.has(i.id));
+  }
+
+  private remove() {
+    if (this.selectedHoles.size) {
+      this.setHoles(this.holes.filter((h) => !this.selectedHoles.has(h)));
+      this.dropRounds();
+      this.commit();
+      return;
+    }
+    if (!this.selected.size) return;
+    this.items = this.items.filter((i) => !this.selected.has(i.id));
+    this.selected.clear();
+    this.commit();
+  }
+
+  private duplicate() {
+    if (!this.hasMore(this.selection)) return;
+    const copies = this.selection.map((i) => ({ ...i, id: newId(), x: round3(i.x + 1), z: round3(i.z + 1) }));
+    for (const c of copies) this.stand(c);
+    if (!copies.length || !this.hasRoom(copies.length)) return;
+    this.items.push(...copies);
+    this.selected = new Set(copies.map((c) => c.id));
+    this.dropEmpty();
+    this.commit();
+  }
+
+  private hasRoom(n: number): boolean {
+    if (this.items.length + n <= LIMITS.items) return true;
+    this.toast(`A level can hold ${LIMITS.items} objects`, true);
+    return false;
+  }
+
+  /** Lights, fires and water blocks have limits of their own. */
+  private hasMore(more: Item[]): boolean {
+    for (const [kind, [most, name]] of Object.entries(MOST)) {
+      const n = more.filter((i) => i.kind === kind).length;
+      if (!n || this.items.filter((i) => i.kind === kind).length + n <= most) continue;
+      this.toast(`A level can hold ${most} ${name}`, true);
+      return false;
+    }
+    return true;
+  }
+
+  private rotate() {
+    if (this.ghost) {
+      turnItem(this.ghost.item, this.ghost.item.x, this.ghost.item.z);
+      return;
+    }
+    const sel = this.selection;
+    if (!sel.length) return;
+    if (sel.length === 1) turnItem(sel[0], sel[0].x, sel[0].z);
+    else {
+      // A pivot on the grid keeps objects on the grid. It is reused while the group is
+      // only being rotated, so four turns always bring everything back exactly.
+      if (this.pivot?.state !== JSON.stringify(sel)) {
+        const b = new THREE.Box3();
+        for (const i of sel) b.union(itemBox(i));
+        const c = b.getCenter(new THREE.Vector3());
+        const g = this.snapStep;
+        this.pivot = { x: Math.round(c.x / g) * g, z: Math.round(c.z / g) * g, state: '' };
+      }
+      for (const i of sel) {
+        turnItem(i, this.pivot.x, this.pivot.z);
+        this.stand(i);
+      }
+      this.pivot.state = JSON.stringify(sel);
+    }
+    this.commit();
+  }
+
+  private nudge(dx: number, dz: number) {
+    const sel = this.selection;
+    if (!sel.length) return;
+    // arrows follow the screen: turn the step by the nearest quarter of the camera yaw
+    for (let q = ((Math.round(this.yaw / (Math.PI / 2)) % 4) + 4) % 4; q > 0; q--) [dx, dz] = [dz, -dx];
+    for (const i of sel) {
+      i.x = round3(clamp(i.x + dx * this.snapStep, -LIMITS.coord, LIMITS.coord));
+      i.z = round3(clamp(i.z + dz * this.snapStep, -LIMITS.coord, LIMITS.coord));
+      this.stand(i);
+    }
+    this.commit();
+  }
+
+  private setGroundTool(t: GroundTool | null) {
+    this.setPreset(null);
+    if (t && t !== 'hole') this.openTunnels = false; // these shape the top of the ground
+    this.groundTool = t;
+    if (t) this.select([]);
+    for (const [tool, tile] of this.groundTiles) tile.classList.toggle('active', tool === t);
+    this.buildProps();
+  }
+
+  private setPreset(p: Preset | null) {
+    if (this.groundTool) {
+      this.groundTool = null;
+      for (const c of this.groundTiles.values()) c.classList.remove('active');
+    }
+    if (this.ghost) {
+      this.root.remove(this.ghost.obj);
+      this.ghost.obj.traverse((o) => o instanceof THREE.Mesh && o.material.dispose());
+      this.ghost = null;
+    }
+    this.preset = p;
+    if (p) {
+      const item = p.make();
+      this.ghost = { item, obj: makeGhost(item, this.set.objectRes) };
+      this.root.add(this.ghost.obj);
+      this.select([]);
+    }
+    PRESETS.forEach((q, i) => this.palette.children[i].classList.toggle('active', q === p));
+  }
+
+  private placeGhost() {
+    if (!this.ghost || !this.hasRoom(1) || !this.hasMore([this.ghost.item])) return;
+    this.updateGhost();
+    const item = { ...this.ghost.item, id: newId() };
+    if (outside(itemBox(item), this.set.arena / 2)) {
+      this.toast('That is outside the arena', true);
+      return;
+    }
+    this.items.push(item);
+    this.selected = new Set([item.id]);
+    this.dropEmpty();
+    this.commit();
+  }
+
+  private updateGhost() {
+    const p = this.surfacePoint();
+    if (!p || !this.ghost) return;
+    this.ghost.item.x = this.snap(p.x);
+    this.ghost.item.z = this.snap(p.z);
+    delete this.ghost.item.y;
+    if (this.openTunnels || this.tunnelAt(p) !== undefined) this.stand(this.ghost.item, p.y);
+    const i = this.ghost.item;
+    if (i.kind !== 'light') return;
+    // in a tunnel it hangs just below the ceiling
+    const floor = this.groundAt(i), roof = this.host.level.terrain.ceiling(i.x, i.z, 0.5, floor + 0.3);
+    i.up = round3(Math.max(0.3, Math.min(BOX_UP, roof - floor - boxDepth(i) / 2 - 0.1)));
+  }
+
+  // ---------- picking ----------
+
+  private setRay() {
+    this.ray.setFromCamera(new THREE.Vector2((this.mouse.x / innerWidth) * 2 - 1, 1 - (this.mouse.y / innerHeight) * 2), this.host.camera);
+  }
+
+  /** Point under the mouse on the horizontal plane at height y (null when looking past it). */
+  private floorPoint(y = 0): THREE.Vector3 | null {
+    this.setRay();
+    const p = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3());
+    return p && Math.abs(p.x) < 500 && Math.abs(p.z) < 500 ? p : null;
+  }
+
+  /** Point on the terrain under the mouse. */
+  private surfacePoint(terrain = this.host.level.view): THREE.Vector3 | null {
+    this.setRay();
+    const { origin, direction } = this.ray.ray;
+    const t = terrain.raycast(origin, direction, 600);
+    return t < 600 ? origin.clone().addScaledVector(direction, t) : null;
+  }
+
+  private groundAt(i: Item): number {
+    return i.kind === 'area' ? this.host.level.terrain.at(i.x, i.z) : this.host.level.terrain.floorOf(i);
+  }
+
+  /** The area under a point; the newest one when they overlap, a selected one first. */
+  private areaAt(p: THREE.Vector3 | null): AreaItem | null {
+    if (!p) return null;
+    // step a little into the side of a cliff, so clicking it finds the raised area
+    const q = p.clone().addScaledVector(this.ray.ray.direction, 0.03);
+    const hits = this.items.filter((i): i is AreaItem => i.kind === 'area' && insideLoop(i.points, q.x - i.x, q.z - i.z));
+    return hits.filter((i) => this.selected.has(i.id)).at(-1) ?? hits.at(-1) ?? null;
+  }
+
+  private pick(): { item: Item; point: THREE.Vector3 } | null {
+    this.setRay();
+    const b = new THREE.Box3(), p = new THREE.Vector3();
+    let best: { item: Item; point: THREE.Vector3 } | null = null;
+    const ground = this.surfacePoint();
+    let bestD = ground ? (ground.distanceTo(this.ray.ray.origin) + 0.05) ** 2 : Infinity; // hills hide what is behind them
+    for (const item of this.items) {
+      if (item.kind === 'area' || this.cutAway(item) || !this.ray.ray.intersectBox(itemBox(item, b, this.groundAt(item)), p)) continue;
+      const d = p.distanceToSquared(this.ray.ray.origin);
+      if (d < bestD) {
+        bestD = d;
+        best = { item, point: p.clone() };
+      }
+    }
+    return best;
+  }
+
+  private toScreen(p: THREE.Vector3): THREE.Vector2 {
+    const q = p.clone().project(this.host.camera);
+    return new THREE.Vector2(((q.x + 1) / 2) * innerWidth, ((1 - q.y) / 2) * innerHeight);
+  }
+
+  /** The wall or area whose handles are showing. */
+  private get handleItem(): Handled | null {
+    if (this.selected.size !== 1 || this.preset || this.groundTool) return null;
+    const i = this.selection[0];
+    return !i || i.kind === 'spawn' || i.kind === 'target' ? null : i;
+  }
+
+  /**
+   * Handles sit a fixed screen distance outside the wall, so the wall itself can
+   * always be grabbed to move it: low on sides facing the camera, else at the top.
+   */
+  private handlePos(w: Handled, h: Handle): THREE.Vector3 {
+    const base = this.groundAt(w) + (w.kind === 'spring' ? w.up : 0), size = itemSize(w), top = base + size.y;
+    const gap = this.host.camera.position.distanceTo(new THREE.Vector3(w.x, top, w.z)) * 0.022;
+    const sx = Math.sin(this.yaw), sz = Math.cos(this.yaw);
+    const reach = (Math.abs(sx) * size.x + Math.abs(sz) * size.z) / 2;
+    if (w.kind === 'area') {
+      if (h === 'h') return new THREE.Vector3(w.x, top + gap * 3, w.z);
+      const x = w.x + sx * (reach + gap), z = w.z + sz * (reach + gap); // in front of it
+      return new THREE.Vector3(x, this.host.level.terrain.at(x, z), z);
+    }
+    if (w.kind === 'fire') return new THREE.Vector3(w.x, top + gap * 3, w.z);
+    if (w.kind === 'light') return new THREE.Vector3(w.x, base + w.up + size.y / 2 + gap * 3, w.z);
+    // above the far edge, clear of the handle on that side however deep the wall is
+    if (h === 'h') return new THREE.Vector3(w.x - sx * reach, top + gap * 4.5, w.z - sz * reach);
+    const sign = h[0] === '+' ? 1 : -1, alongX = h[1] === 'x';
+    const facing = sign * (alongX ? sx : sz) > 0.3;
+    const y = facing ? base : top;
+    return alongX
+      ? new THREE.Vector3(w.x + sign * (w.sx / 2 + gap), y, w.z)
+      : new THREE.Vector3(w.x, y, w.z + sign * (w.sz / 2 + gap));
+  }
+
+  private pickHandle(): Handle | null {
+    const w = this.handleItem;
+    if (!w) return null;
+    let best: Handle | null = null, bestD = 13;
+    for (const h of HANDLES) {
+      if (!this.handles.get(h)!.visible) continue;
+      const d = this.toScreen(this.handlePos(w, h)).distanceTo(this.mouse);
+      if (d < bestD) {
+        bestD = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  /** Mouse position along a handle's axis (at height y for the sides), or null. */
+  private handleCoord(w: Handled, h: Handle, y: number): number | null {
+    if (h !== 'h') return this.floorPoint(y)?.[h[1] as 'x' | 'z'] ?? null;
+    // vertical plane through the wall, facing the camera
+    this.setRay();
+    const n = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3(w.x, 0, w.z));
+    return this.ray.ray.intersectPlane(plane, new THREE.Vector3())?.y ?? null;
+  }
+
+  private startMove(lead: Item, from: THREE.Vector3, toggleOff = false): Drag {
+    const start = new Map(this.selection.map((i) => [i.id, { x: i.x, z: i.z, floor: this.groundAt(i), inside: i.kind !== 'area' && i.y !== undefined }]));
+    return { mode: 'move', plane: from.y, from, lead, start, moved: false, toggleOff };
+  }
+
+  private startRaise(toggleOff: number | null = null): Drag {
+    return { mode: 'raise', start: new Map(this.selection.flatMap((i) => (i.kind === 'area' ? [[i.id, i.h] as const] : []))), toggleOff };
+  }
+
+  private startHandle(w: Handled, h: Handle): Drag | null {
+    if (w.kind === 'area') {
+      if (h === 'h') return this.startRaise();
+      const from = this.floorPoint(this.handlePos(w, h).y);
+      return from && this.startMove(w, from);
+    }
+    const y = this.handlePos(w, h).y;
+    const c = this.handleCoord(w, h, y);
+    if (c === null) return null;
+    if (w.kind === 'light') return { mode: 'handle', handle: h, item: w, y, grab: c - w.up, fixed: 0 };
+    if (h === 'h') return { mode: 'handle', handle: h, item: w, y, grab: c - w.h, fixed: 0 };
+    if (w.kind === 'fire') return null;
+    const axis = h[1] as 'x' | 'z', half = (h[0] === '+' ? 1 : -1) * (axis === 'x' ? w.sx : w.sz) / 2;
+    return { mode: 'handle', handle: h, item: w, y, grab: c - (w[axis] + half), fixed: w[axis] - half };
+  }
+
+  private dragHandle(d: Extract<Drag, { mode: 'handle' }>) {
+    const { item: w, handle: h } = d;
+    const c = this.handleCoord(w, h, d.y);
+    if (c === null) return;
+    const v = c - d.grab; // where the dragged side (or top) should be
+    if (w.kind === 'light') {
+      w.up = round3(clamp(this.freeSnap ? v : Math.round(v * 10) / 10, 0, LIMITS.boxUp));
+      return;
+    }
+    if (h === 'h') {
+      const [lo, hi] = w.kind === 'fire' ? [LIMITS.fireMin, LIMITS.fireMax] : [w.kind === 'spring' ? LIMITS.sizeMin : LIMITS.heightMin, LIMITS.heightMax];
+      w.h = round3(clamp(this.freeSnap ? v : Math.round(v * 10) / 10, lo, hi));
+      return;
+    }
+    if (w.kind === 'fire') return;
+    const axis = h[1] as 'x' | 'z', sign = h[0] === '+' ? 1 : -1;
+    const s = clamp(this.snap((v - d.fixed) * sign), this.freeSnap ? LIMITS.sizeMin : this.snapStep, LIMITS.sizeMax);
+    w[axis === 'x' ? 'sx' : 'sz'] = round3(s);
+    w[axis] = round3(d.fixed + (sign * s) / 2); // the opposite side stays put
+  }
+
+  // ---------- input ----------
+
+  private bindInput() {
+    const c = this.host.renderer.domElement;
+    c.addEventListener('mousedown', (e) => this.active && e.button === 1 && e.preventDefault()); // no autoscroll
+    c.addEventListener('pointerdown', (e) => {
+      if (!this.active) return;
+      (document.activeElement as HTMLElement | null)?.blur(); // commits a half-typed field
+      if (this.drag) return;
+      c.setPointerCapture(e.pointerId);
+      this.mouse.set(e.clientX, e.clientY);
+      this.downAt.copy(this.mouse);
+      this.pointerDown(e);
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!this.active) return;
+      const dx = e.clientX - this.mouse.x, dy = e.clientY - this.mouse.y;
+      this.mouse.set(e.clientX, e.clientY);
+      this.overCanvas = true;
+      this.freeSnap = e.altKey;
+      this.pointerMove(dx, dy);
+    });
+    c.addEventListener('pointerleave', () => (this.overCanvas = false));
+    c.addEventListener('pointerup', () => this.active && this.pointerUp());
+    c.addEventListener('pointercancel', () => this.active && this.pointerUp());
+    c.addEventListener('wheel', (e) => {
+      if (!this.active) return;
+      // keep the floor point under the mouse where it is
+      this.mouse.set(e.clientX, e.clientY);
+      const before = this.floorPoint();
+      this.dist = clamp(this.dist * Math.exp(clamp(e.deltaY, -200, 200) * 0.0012), 4, 130);
+      this.applyCamera();
+      const after = this.floorPoint();
+      if (before && after) this.moveFocus(before.sub(after));
+    }, { passive: true });
+    addEventListener('keydown', (e) => this.active && this.keyDown(e));
+    addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.key === 'Alt') this.freeSnap = false;
+    });
+    addEventListener('blur', () => {
+      this.keys.clear();
+      this.freeSnap = false;
+    });
+  }
+
+  private pointerDown(e: PointerEvent) {
+    if (e.button === 1 || (e.button === 0 && this.keys.has('Space'))) {
+      const at = this.floorPoint();
+      if (at) this.drag = { mode: 'pan', at };
+      return;
+    }
+    if (e.button === 2) {
+      this.drag = { mode: 'orbit' };
+      return;
+    }
+    if (e.button !== 0) return;
+    if (this.preset) {
+      this.placeGhost();
+      return;
+    }
+    const handle = this.pickHandle();
+    if (handle) {
+      this.drag = this.startHandle(this.handleItem!, handle);
+      return;
+    }
+    if (this.groundTool) {
+      const p = this.surfacePoint(), tool = this.groundTool;
+      if (!p) return;
+      if (tool === 'rect' || tool === 'lasso') this.drag = { mode: 'draw', tool, y: p.y, pts: [[p.x, p.z]] };
+      else if (tool !== 'hole') this.startSculpt(p);
+      else if (e.shiftKey) this.selectHole(this.holeAt(), true);
+      else this.startHole(p);
+      return;
+    }
+    const hit = this.pick();
+    if (!hit) {
+      const hole = this.openHoleAt(this.surfacePoint());
+      if (hole) {
+        this.selectHole(hole, e.shiftKey);
+        return;
+      }
+      const area = this.areaAt(this.surfacePoint());
+      const on = !!area && this.selected.has(area.id);
+      this.drag = on ? this.startRaise(e.shiftKey ? area.id : null) : { mode: 'box', add: e.shiftKey };
+      return;
+    }
+    const was = this.selected.has(hit.item.id);
+    if (e.shiftKey) this.select([...this.selected, hit.item.id]);
+    else if (!was) this.select([hit.item.id]);
+    this.drag = this.startMove(hit.item, hit.point, e.shiftKey && was);
+  }
+
+  private pointerMove(dx: number, dy: number) {
+    const d = this.drag;
+    if (!d) return;
+    if (d.mode === 'pan') {
+      const p = this.floorPoint();
+      if (p) this.moveFocus(d.at.clone().sub(p));
+    } else if (d.mode === 'orbit') {
+      this.yaw -= dx * 0.006;
+      this.pitch = clamp(this.pitch + dy * 0.3, 15, 89.9);
+      if (this.pitch < 85) this.orbitPitch = this.pitch;
+    } else if (d.mode === 'handle') {
+      this.dragHandle(d);
+    } else if (d.mode === 'raise') {
+      // Screen distance → height, so it also works from the top view. Snaps to whole voxels.
+      const cam = this.host.camera;
+      const perPx = (2 * this.dist * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))) / innerHeight;
+      const up = ((this.downAt.y - this.mouse.y) * perPx) / Math.max(0.5, Math.cos(THREE.MathUtils.degToRad(this.pitch)));
+      const v = 1 / this.set.terrainRes;
+      for (const i of this.selection) {
+        const h = d.start.get(i.id);
+        if (i.kind === 'area' && h !== undefined) i.h = round3(clamp(h + Math.round(up / v) * v, -LIMITS.areaHeight, LIMITS.areaHeight));
+      }
+    } else if (d.mode === 'draw') {
+      const p = this.floorPoint(d.y);
+      if (!p) return;
+      if (d.tool === 'rect') d.pts[1] = [p.x, p.z];
+      else if (Math.hypot(p.x - d.pts.at(-1)![0], p.z - d.pts.at(-1)![1]) > 0.08) d.pts.push([p.x, p.z]);
+    } else if (d.mode === 'bore') {
+      this.boreTo(d);
+    } else if (d.mode === 'sculpt') {
+      return; // done every frame, see sculptMore
+    } else if (d.mode === 'move') {
+      if (!d.moved && this.mouse.distanceTo(this.downAt) < 4) return;
+      const p = this.floorPoint(d.plane);
+      if (!p) return;
+      d.moved = true;
+      const s = d.start.get(d.lead.id)!;
+      const mx = this.snap(s.x + p.x - d.from.x) - s.x, mz = this.snap(s.z + p.z - d.from.z) - s.z;
+      for (const i of this.selection) {
+        const o = d.start.get(i.id)!;
+        i.x = round3(clamp(o.x + mx, -LIMITS.coord, LIMITS.coord));
+        i.z = round3(clamp(o.z + mz, -LIMITS.coord, LIMITS.coord));
+        this.stand(i, o.inside ? o.floor : undefined);
+      }
+    } else {
+      const x = Math.min(this.mouse.x, this.downAt.x), y = Math.min(this.mouse.y, this.downAt.y);
+      Object.assign(this.boxEl.style, {
+        display: 'block',
+        left: `${x}px`,
+        top: `${y}px`,
+        width: `${Math.abs(this.mouse.x - this.downAt.x)}px`,
+        height: `${Math.abs(this.mouse.y - this.downAt.y)}px`,
+      });
+    }
+  }
+
+  private pointerUp() {
+    const d = this.drag;
+    this.drag = null;
+    if (!d) return;
+    if (d.mode === 'handle') this.commit();
+    else if (d.mode === 'raise') {
+      if (this.mouse.distanceTo(this.downAt) < 4 && d.toggleOff !== null) this.select([...this.selected].filter((id) => id !== d.toggleOff));
+      else this.commit();
+    } else if (d.mode === 'draw') this.finishArea(d);
+    else if (d.mode === 'bore') this.finishHole(d);
+    else if (d.mode === 'sculpt') {
+      this.sculpt.settle();
+      this.commit();
+    }
+    else if (d.mode === 'move') {
+      if (d.moved) this.commit();
+      else if (d.toggleOff) this.select([...this.selected].filter((id) => id !== d.lead.id));
+      else if (!this.keys.has('ShiftLeft') && !this.keys.has('ShiftRight')) this.select([d.lead.id]);
+    } else if (d.mode === 'box') {
+      this.boxEl.style.display = 'none';
+      const lo = this.mouse.clone().min(this.downAt), hi = this.mouse.clone().max(this.downAt);
+      const area = this.areaAt(this.surfacePoint()); // a click on shaped ground selects it
+      const ids = this.mouse.distanceTo(this.downAt) < 4 ? (area ? [area.id] : []) : this.items
+        .filter((i) => {
+          if (i.kind === 'area' || this.cutAway(i)) return false;
+          const s = this.toScreen(itemBox(i, undefined, this.groundAt(i)).getCenter(new THREE.Vector3()));
+          return s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y;
+        })
+        .map((i) => i.id);
+      this.select(d.add ? [...this.selected, ...ids] : ids);
+    }
+  }
+
+  // ---------- sculpting ----------
+
+  private get brush(): Brush | null {
+    const b = BRUSHES.find((q) => q.tool === this.groundTool);
+    return b ? { mode: b.tool, radius: this.brushSize / 2, softness: this.brushSoftness } : null;
+  }
+
+  private startSculpt(p: THREE.Vector3) {
+    const res = Sculpt.RES;
+    const area = new Terrain(Sculpt.ARENA, { res, areas: areaDefs(this.items) }, null, true).h;
+    this.drag = { mode: 'sculpt', view: this.host.level.terrain, area, x: p.x, y: p.y, z: p.z, wait: 0.2 };
+    // a click changes exactly one layer of voxels; holding goes on after a moment
+    this.dab(this.drag, p.x, p.y, p.z, this.groundTool === 'smooth' ? 0.35 : 1 / this.set.terrainRes);
+  }
+
+  private dab(d: Extract<Drag, { mode: 'sculpt' }>, x: number, y: number, z: number, amount: number) {
+    const b = this.brush!;
+    if (b.mode === 'smooth') {
+      if (this.holes.some((h) => nearHole(h, x, y, z, b.radius))) this.roundOff(b, x, y, z, amount);
+      if (d.view.hollowAt(x, z) && y < d.view.at(x, z) - 0.3) return; // in a tunnel: leave the hill above alone
+    }
+    this.sculpt.apply(this.brush!, x, z, amount, d.area, this.set.arena / 2);
+  }
+
+  /** Evens out the edges of holes around a point; `amount` is 0–1. */
+  private roundOff(b: Brush, x: number, y: number, z: number, amount: number) {
+    const most = roundLimit(b.radius);
+    let i = this.rounds.findIndex((q) => q[3] === b.radius && q[4] === b.softness && Math.hypot(q[0] - x, q[1] - y, q[2] - z) < b.radius / 5);
+    if (i < 0) {
+      if (this.rounds.length >= LIMITS.rounds) return;
+      i = this.rounds.push([round3(x), round3(y), round3(z), b.radius, b.softness, 0]) - 1;
+    }
+    const q = [...this.rounds[i]] as RoundDef;
+    q[5] = round3(q[5] + (most - q[5]) * amount);
+    this.rounds[i] = q;
+    this.holesVersion++;
+  }
+
+  /** Goes on sculpting while the mouse is held. */
+  private sculptMore(d: Extract<Drag, { mode: 'sculpt' }>, dt: number) {
+    const b = this.brush, p = this.surfacePoint(d.view);
+    if (!b || !p) return;
+    const dist = Math.hypot(p.x - d.x, p.z - d.z);
+    d.wait = dist > 0.02 ? 0 : d.wait - dt;
+    if (d.wait > 0) return;
+    // spread over the way since the last frame, so fast strokes have no gaps
+    const n = Math.min(40, Math.max(1, Math.ceil(dist / (b.radius / 4))));
+    const t = Math.min(dt, 0.1) / n;
+    const amount = b.mode === 'smooth' ? 1 - Math.exp(-6 * t) : (1.5 + b.radius * 0.5) * t; // bigger brushes work faster
+    for (let i = 1; i <= n; i++) this.dab(d, d.x + ((p.x - d.x) * i) / n, d.y + ((p.y - d.y) * i) / n, d.z + ((p.z - d.z) * i) / n, amount);
+    d.x = p.x;
+    d.y = p.y;
+    d.z = p.z;
+  }
+
+  /** Shows the brush as a sphere, and on the ground how strongly it works where. */
+  private syncBrush(): boolean {
+    const b = this.brush, d = this.drag;
+    const p = !b || !this.overCanvas || (d && d.mode !== 'sculpt') ? null : d?.mode === 'sculpt' ? d : this.surfacePoint();
+    this.ball.visible = !!p;
+    if (!b || !p) return false;
+    const { terrain } = this.host.level;
+    const color = BRUSHES.find((q) => q.tool === b.mode)!.color;
+    this.ball.position.set(p.x, p.y, p.z);
+    this.ball.scale.setScalar(b.radius);
+    this.ball.material.color.set(color);
+    this.ball.material.depthTest = true;
+    (this.patch.material as THREE.MeshBasicMaterial).color.set(color);
+    this.patch.geometry.dispose();
+    this.patch.geometry = terrain.patch(terrain.brushMask(b, p.x, p.z), 0.03);
+    this.patch.visible = true;
+    this.patchKey = 'brush';
+    return true;
+  }
+
+  // ---------- holes ----------
+
+  private setHoles(h: HoleDef[]) {
+    this.holes = h;
+    for (const q of this.selectedHoles) if (!h.includes(q)) this.selectedHoles.delete(q);
+    this.holesVersion++;
+    if (!h.length) this.openTunnels = false;
+  }
+
+  /** Smoothing goes with the hole it was for. */
+  private dropRounds() {
+    this.rounds = this.rounds.filter(([x, y, z, r]) => this.holes.some((h) => nearHole(h, x, y, z, r)));
+  }
+
+  /** Cuts the ground above the tunnels away, or puts it back. */
+  private setOpen(on: boolean) {
+    if (on && !this.holes.length) {
+      this.toast('There are no tunnels yet. Bore one with the Hole tool (H).', true);
+      return;
+    }
+    if (on && this.groundTool && this.groundTool !== 'hole') this.setGroundTool(null);
+    this.openTunnels = on;
+  }
+
+  /** Height of the tunnel floor at a point on the ground that is seen, or undefined outside tunnels. */
+  private tunnelAt(p: THREE.Vector3): number | undefined {
+    const t = this.host.level.terrain;
+    const floor = !this.openTunnels ? t.under(p.x, p.z, p.y + 0.1) : t.hollowAt(p.x, p.z) ? this.host.level.view.at(p.x, p.z) : Infinity;
+    return floor < t.at(p.x, p.z) ? round3(floor) : undefined;
+  }
+
+  /** Not drawn: it stands on ground that is cut away to show the tunnels. */
+  private cutAway(i: Item): boolean {
+    return this.openTunnels && i.kind !== 'area' && !this.selected.has(i.id) && this.groundAt(i) > this.host.level.view.at(i.x, i.z) + 0.01;
+  }
+
+  /** After moving an item sideways: puts it on the floor that is seen there, or keeps it in its tunnel (at height y). */
+  private stand(i: Item, y = i.kind === 'area' ? undefined : i.y) {
+    if (i.kind === 'area') return;
+    const { terrain: t, view } = this.host.level;
+    const floor = !this.openTunnels ? t.floorOf({ x: i.x, z: i.z, y }) : t.hollowAt(i.x, i.z) ? view.at(i.x, i.z) : Infinity;
+    if (floor < t.at(i.x, i.z)) i.y = round3(floor);
+    else delete i.y;
+  }
+
+  /** Where a hole through p starts. Its floor is level with the ground in front, so players can walk in. */
+  private holeStart(p: THREE.Vector3): HoleDef {
+    const r = this.holeSize / 2, t = this.host.level.terrain;
+    let low = Infinity;
+    for (let z = -r; z <= r + 1e-6; z += r / 6)
+      for (let x = -r; x <= r + 1e-6; x += r / 6) if (x * x + z * z <= r * r + 1e-6) low = Math.min(low, t.under(p.x + x, p.z + z, p.y + 0.01));
+    const v = 1 / this.set.terrainRes, floor = Math.round(Math.max(low, p.y - HOLE_RISE * r) / v) * v;
+    return { r, points: [[round3(p.x), round3(clamp(floor, GROUND_MIN, GROUND_MAX)), round3(p.z)]] };
+  }
+
+  private startHole(p: THREE.Vector3) {
+    if (this.holes.length >= LIMITS.items) return;
+    const hole = this.holeStart(p), [x, y, z] = hole.points[0];
+    const at = this.floorPoint(y + HOLE_RISE * hole.r);
+    if (!at) return;
+    this.drag = { mode: 'bore', hole, grab: [x - at.x, z - at.z], before: this.host.level.terrain, on: this.holeAt() };
+    if (this.drag.on) return;
+    this.select([]);
+    this.setHoles([...this.holes, hole]);
+  }
+
+  private boreTo(d: Extract<Drag, { mode: 'bore' }>) {
+    if (d.on) {
+      if (this.mouse.distanceTo(this.downAt) < 4) return;
+      d.on = null;
+      this.select([]);
+      this.setHoles([...this.holes, d.hole]);
+    }
+    const { points, r } = d.hole, [x, y, z] = points[points.length - 1];
+    const p = this.floorPoint(y + HOLE_RISE * r);
+    if (!p || points.length >= LIMITS.points) return;
+    const m = this.set.arena / 2;
+    const tx = clamp(p.x + d.grab[0], -m, m), tz = clamp(p.z + d.grab[1], -m, m), dist = Math.hypot(tx - x, tz - z);
+    if (dist < 0.4) return;
+    const down = Math.tan(THREE.MathUtils.degToRad(this.holeSlope)) * dist;
+    points.push([round3(tx), round3(clamp(y + down, GROUND_MIN, GROUND_MAX)), round3(tz)]);
+    this.holesVersion++;
+  }
+
+  private finishHole(d: Extract<Drag, { mode: 'bore' }>) {
+    if (d.on) {
+      this.selectHole(d.on);
+      return;
+    }
+    this.syncGround();
+    if (this.host.level.terrain.same(d.before)) {
+      this.setHoles(this.holes.filter((h) => h !== d.hole));
+      this.syncGround();
+      this.toast('No ground there. Start on a hillside and drag into it, or set Slope below 0 to go down.', true);
+    }
+    this.commit();
+  }
+
+  /** The hole under the mouse, even if the ground hides it. */
+  private holeAt(): HoleDef | null {
+    this.setRay();
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    let best: HoleDef | null = null, bestD = 1;
+    for (const h of this.holes) {
+      const set = (v: THREE.Vector3, q: number[]) => v.set(q[0], q[1] + HOLE_RISE * h.r, q[2]);
+      h.points.forEach((q, i) => {
+        const dist = Math.sqrt(this.ray.ray.distanceSqToSegment(set(a, h.points[Math.max(0, i - 1)]), set(b, q))) / h.r;
+        if (dist < bestD) {
+          bestD = dist;
+          best = h;
+        }
+      });
+    }
+    return best;
+  }
+
+  /** The hole whose inside is seen at p, a point on the ground. */
+  private openHoleAt(p: THREE.Vector3 | null): HoleDef | null {
+    if (!p) return null;
+    const cell = 1 / this.set.terrainRes, a = new THREE.Vector3(), b = new THREE.Vector3(), q = new THREE.Vector3();
+    const line = new THREE.Line3();
+    let best: HoleDef | null = null, bestD = Infinity;
+    for (const h of this.holes) {
+      const set = (v: THREE.Vector3, k: number) => v.set(h.points[k][0], h.points[k][1] + HOLE_RISE * h.r, h.points[k][2]);
+      for (let k = 0; k < h.points.length; k++) {
+        const near = line.set(set(a, Math.max(0, k - 1)), set(b, k)).closestPointToPoint(p, true, q);
+        // the floor is a cut through the ball, the rest of the ground touches it from outside
+        const floor = near.y - HOLE_RISE * h.r, dist = near.distanceTo(p) / (h.r + cell);
+        const carved = p.y <= floor + cell && p.y >= floor - cell ? dist < 1 : dist < 1 && dist > 1 - (2.2 * cell) / h.r;
+        if (carved && dist < bestD) {
+          bestD = dist;
+          best = h;
+        }
+      }
+    }
+    return best;
+  }
+
+  private selectHole(h: HoleDef | null, add = false) {
+    const next = new Set(add ? this.selectedHoles : []);
+    if (h) next.has(h) ? next.delete(h) : next.add(h);
+    this.select([]);
+    for (const q of next) this.selectedHoles.add(q);
+    this.buildProps();
+  }
+
+  /** Shows holes through the ground: all with the tool selected, else those selected or under the mouse. */
+  private syncHoles() {
+    const on = this.groundTool === 'hole';
+    const idle = !this.drag && this.overCanvas && !this.preset;
+    const hit = !idle ? null : on ? this.holeAt() : this.groundTool || this.pick() ? null : this.openHoleAt(this.surfacePoint());
+    const shown = (h: HoleDef) => on || h === hit || this.selectedHoles.has(h);
+    for (const [h, t] of this.tubes) {
+      if (shown(h) && this.holes.includes(h) && t.points === h.points.length) continue;
+      this.tubeGroup.remove(t.mesh);
+      t.mesh.geometry.dispose();
+      (t.mesh.material as THREE.Material).dispose();
+      this.tubes.delete(h);
+    }
+    for (const h of this.holes) {
+      if (!shown(h)) continue;
+      let t = this.tubes.get(h);
+      if (!t) {
+        const mesh = new THREE.Mesh(tube(h), new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false }));
+        mesh.renderOrder = 900;
+        this.tubes.set(h, (t = { mesh, points: h.points.length }));
+        this.tubeGroup.add(mesh);
+      }
+      const m = t.mesh.material as THREE.MeshBasicMaterial;
+      const picked = this.selectedHoles.has(h);
+      m.color.set(picked ? 0xff9a3c : HOLE_COLOR);
+      m.opacity = (picked ? 0.35 : 0.16) + (h === hit ? 0.12 : 0);
+    }
+    if (!on) return;
+    const adding = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const d = this.drag?.mode === 'bore' ? this.drag : null;
+    const p = d || adding || this.drag || !this.overCanvas ? null : this.surfacePoint();
+    const h = d?.hole ?? (p && this.holeStart(p));
+    this.ball.visible = !!h;
+    if (!h) return;
+    const q = h.points[h.points.length - 1];
+    this.ball.position.set(q[0], q[1] + HOLE_RISE * h.r, q[2]);
+    this.ball.scale.setScalar(h.r);
+    this.ball.material.color.set(HOLE_COLOR);
+    this.ball.material.depthTest = false; // visible inside the hill
+  }
+
+  // ---------- ground areas ----------
+
+  /** World outline of what is being drawn, after snapping or smoothing. */
+  private drawnLoop(d: Extract<Drag, { mode: 'draw' }>): Pt[] {
+    if (d.tool === 'lasso') return smoothLoop(d.pts, this.smoothing);
+    if (d.pts.length < 2) return [];
+    const [a, b] = d.pts.map(([x, z]): Pt => [this.snap(x), this.snap(z)]);
+    return [a, [b[0], a[1]], b, [a[0], b[1]]];
+  }
+
+  /** `softness` 0–1: how far the slope reaches from the edge towards the middle. */
+  private static areaFrom(id: number, loop: Pt[], softness: number): AreaItem {
+    const xs = loop.map((p) => p[0]), zs = loop.map((p) => p[1]);
+    const x = round3((Math.min(...xs) + Math.max(...xs)) / 2), z = round3((Math.min(...zs) + Math.max(...zs)) / 2);
+    const points = loop.map((p): Pt => [round3(p[0] - x), round3(p[1] - z)]);
+    return { id, kind: 'area', x, z, h: 0, slope: slopeFor(points, softness), points };
+  }
+
+  private finishArea(d: Extract<Drag, { mode: 'draw' }>) {
+    if (this.mouse.distanceTo(this.downAt) < 4 && d.pts.length < 5) return; // just a click
+    const loop = this.drawnLoop(d);
+    if (loop.length < 3 || loopArea(loop) < 0.25) {
+      this.toast(d.tool === 'lasso' ? 'That area is too small for the current smoothing' : 'That area is too small', true);
+      return;
+    }
+    if (!this.hasRoom(1)) return;
+    const area = Editor.areaFrom(newId(), loop, d.tool === 'lasso' ? this.softness : 0);
+    this.setGroundTool(null);
+    this.items.push(area);
+    if (d.tool === 'lasso') this.rawLoops.set(area.id, { pts: d.pts, result: outlineKey(area) });
+    this.select([area.id]);
+  }
+
+  /** Smooths the original loop of a lasso area again, if it is still where it was drawn. */
+  private resmooth(area: AreaItem) {
+    const raw = this.rawLoops.get(area.id);
+    if (!raw || raw.result !== outlineKey(area)) return;
+    const loop = smoothLoop(raw.pts, this.smoothing);
+    if (loop.length < 3) return;
+    const { x, z, slope, points } = Editor.areaFrom(area.id, loop, softnessOf(area));
+    Object.assign(area, { x, z, slope, points });
+    raw.result = outlineKey(area);
+  }
+
+  /** Rebuilds the ground when an area, the arena or the voxel size changed. */
+  private syncGround() {
+    const areas = areaDefs(this.items);
+    const key = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.sculpt.version, this.holesVersion, this.openTunnels, areas]);
+    if (key === this.groundKey) return;
+    const { level } = this.host;
+    // Only the ground comes from the game level; objects are drawn by the editor.
+    if (!this.groundKey || level.arena !== this.set.arena / 2 || level.data.border !== this.set.border) level.load({ ...emptyLevel(), arena: this.set.arena, border: this.set.border });
+    level.setTerrain({ res: this.set.terrainRes, areas, sculpt: {}, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels);
+    this.groundKey = key;
+    this.patchKey = this.airKey = '';
+  }
+
+  /** Lets the water blocks flow around everything, and the rain land on it. */
+  private syncAir() {
+    const solid = this.items.filter((i): i is WallItem | TargetItem => (i.kind === 'wall' || i.kind === 'target') && !this.cutAway(i));
+    const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !this.cutAway(i)), { flow, sky, view } = this.host.level;
+    if (springs.length || this.set.weather || flow.active) {
+      const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, itemSize(i), i.tex?.relief]), this.set.water?.level, !!this.set.weather, this.openTunnels]);
+      if (key !== this.airKey) {
+        this.airKey = key;
+        const boxes = solid.map((i) => itemBox(i, undefined, this.groundAt(i)));
+        const solids = (x: number, z: number) => {
+          const out: number[] = [];
+          view.runs(x, z, out);
+          for (const b of boxes) if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z) out.push(b.min.y - 0.5, b.max.y);
+          return out;
+        };
+        flow.start({ half: this.set.arena / 2, solids, sea: this.set.water?.level ?? -Infinity }, springs.map((s) => ({ ...s, base: this.groundAt(s) })));
+        this.tops = boxes.map((box, k) => {
+          box.max.y -= Math.min(0.3, (solid[k].tex?.relief ?? 0) / 2); // about the middle of an uneven top
+          return { box };
+        });
+        this.skyFlow = -1;
+      }
+    }
+    flow.solve(8);
+    if (!this.set.weather || this.skyFlow === flow.version) return;
+    this.skyFlow = flow.version;
+    sky.build(this.set.arena / 2, (x, z) => view.at(x, z), this.tops, flow);
+  }
+
+  /** Highlights the selected ground, or the outline that is being drawn. */
+  private syncPatch() {
+    this.loopLine.visible = false;
+    if (this.syncBrush()) return;
+    const d = this.drag?.mode === 'draw' ? this.drag : null;
+    const loop = d ? this.drawnLoop(d) : [];
+    const areas = d ? (loop.length >= 3 ? [Editor.areaFrom(0, loop, d.tool === 'lasso' ? this.softness : 0)] : []) : this.selection.filter((i): i is AreaItem => i.kind === 'area');
+    const key = areas.map((a) => `${a.slope}/${outlineKey(a)}`).join(';');
+    if (key !== this.patchKey) {
+      this.patchKey = key;
+      const { terrain } = this.host.level;
+      this.patch.geometry.dispose();
+      (this.patch.material as THREE.MeshBasicMaterial).color.set(0xff9a3c);
+      this.patch.geometry = areas.length ? terrain.patch(mergeMasks(terrain, areas), 0.03) : new THREE.BufferGeometry();
+    }
+    this.patch.visible = areas.length > 0;
+    this.loopLine.visible = d?.tool === 'lasso' && d.pts.length > 1;
+    if (d && this.loopLine.visible) {
+      this.loopLine.geometry.dispose();
+      this.loopLine.geometry = new THREE.BufferGeometry().setFromPoints(d.pts.map(([x, z]) => new THREE.Vector3(x, d.y + 0.05, z)));
+    }
+  }
+
+  private keyDown(e: KeyboardEvent) {
+    if (e.code === 'F2') return; // handled by the game
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+    if (typing) {
+      if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur();
+      return;
+    }
+    if (e.key === 'Alt') {
+      e.preventDefault(); // don't focus the browser menu
+      this.freeSnap = true;
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z') e.shiftKey ? this.redo() : this.undo();
+      else if (k === 'y') this.redo();
+      else if (k === 'd') this.drag || this.duplicate();
+      else if (k === 'a') this.drag || this.select(this.items.map((i) => i.id));
+      else if (k === 's') this.save();
+      else return;
+      e.preventDefault();
+      return;
+    }
+    this.keys.add(e.code);
+    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+    if (this.drag) return; // no edits while something is being dragged
+    if (e.code.startsWith('Arrow')) {
+      this.nudge(Number(e.code === 'ArrowRight') - Number(e.code === 'ArrowLeft'), Number(e.code === 'ArrowDown') - Number(e.code === 'ArrowUp'));
+      return;
+    }
+    if (e.repeat) return;
+    const p = PRESETS.find((q) => e.code === `Digit${q.key}` || e.code === `Numpad${q.key}` || e.code === `Key${q.key}`);
+    const area = GROUND_TOOLS.find((a) => e.code === `Key${a.key}`);
+    if (p) this.setPreset(p === this.preset ? null : p);
+    else if (area) this.setGroundTool(area.tool === this.groundTool ? null : area.tool);
+    else if (e.code === 'Escape') this.selectedHoles.size ? this.select([]) : this.preset || this.groundTool ? this.setGroundTool(null) : this.select([]);
+    else if (e.code === 'Delete' || e.code === 'Backspace') this.remove();
+    else if (e.code === 'KeyR') this.rotate();
+    else if (e.code === 'KeyT') this.toggleTop();
+    else if (e.code === 'KeyX') this.setOpen(!this.openTunnels);
+    else if (e.code === 'KeyF') this.focusOn(this.selection);
+    else if (e.code === 'KeyP') this.play(true);
+  }
+
+  // ---------- camera ----------
+
+  private toggleTop() {
+    if (this.pitch > 85) this.pitch = this.orbitPitch;
+    else {
+      this.pitch = 89.9;
+      this.yaw = Math.round(this.yaw / (Math.PI / 2)) * (Math.PI / 2);
+    }
+  }
+
+  private focusOn(items: Item[]) {
+    const b = new THREE.Box3();
+    if (!items.length) b.set(new THREE.Vector3(-this.set.arena / 2, 0, -this.set.arena / 2), new THREE.Vector3(this.set.arena / 2, 0, this.set.arena / 2));
+    for (const i of items) b.union(itemBox(i));
+    b.getCenter(this.focus).setY(0);
+    this.dist = clamp(b.getSize(new THREE.Vector3()).length() * (items.length ? 1.6 : 0.9), 10, 130);
+  }
+
+  private moveFocus(d: THREE.Vector3) {
+    const m = this.set.arena / 2 + 5;
+    this.focus.set(clamp(this.focus.x + d.x, -m, m), 0, clamp(this.focus.z + d.z, -m, m));
+    this.applyCamera();
+  }
+
+  private applyCamera() {
+    const cam = this.host.camera, as = performance.now() < this.viewUntil ? this.set.camera : null; // as players see it
+    const p = THREE.MathUtils.degToRad(as?.angle ?? this.pitch), yaw = as ? 0 : this.yaw, fov = as?.fov ?? CAMERA.fov[0];
+    cam.position.set(Math.sin(yaw) * Math.cos(p), Math.sin(p), Math.cos(yaw) * Math.cos(p)).multiplyScalar(as?.dist ?? this.dist).add(this.focus);
+    if (cam.fov !== fov) {
+      cam.fov = fov;
+      cam.updateProjectionMatrix();
+    }
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+  }
+
+  get water(): WaterDef | null {
+    return this.set.water;
+  }
+
+  get weather(): WeatherDef | null {
+    return this.set.weather;
+  }
+
+  get lighting(): LightingDef {
+    return this.set.lighting;
+  }
+
+  /** The soft boxes as they are now, with the one being placed, and the light of the fires. */
+  get softBoxes(): PlacedBox[] {
+    const out: PlacedBox[] = [];
+    const add = (i: Item) => {
+      if (i.kind === 'area' || this.cutAway(i)) return;
+      if (i.kind === 'light') out.push({ ...i, y: this.groundAt(i) + i.up });
+      const f = i.kind === 'fire' && fireLight({ ...i, y: this.groundAt(i) });
+      if (f) out.push(f);
+    };
+    if (this.ghost?.obj.visible) add(this.ghost.item);
+    this.items.forEach(add);
+    return out;
+  }
+
+  /** Light of the glowing walls. */
+  get panels(): GlowPanel[] {
+    return [...this.objects.values(), ...(this.ghost ? [this.ghost.obj] : [])].flatMap((g) => (g.visible ? panelsOf(g) : []));
+  }
+
+  /** The distance blur would be in the way here, so it only shows while it is being set. */
+  get sharp(): Sharp | null {
+    return performance.now() < this.blurUntil ? { from: this.focus, to: this.focus } : null;
+  }
+
+  /** Point the sun should follow. */
+  get cameraFocus(): THREE.Vector3 {
+    return this.focus;
+  }
+
+  // ---------- per frame ----------
+
+  update(dt: number) {
+    const k = this.keys;
+    const right = Number(k.has('KeyD')) - Number(k.has('KeyA'));
+    const back = Number(k.has('KeyS')) - Number(k.has('KeyW'));
+    if (right || back) {
+      const v = new THREE.Vector3(right, 0, back).normalize().multiplyScalar(this.dist * 0.7 * dt);
+      this.moveFocus(v.applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.yaw));
+    }
+    const turn = Number(k.has('KeyE')) - Number(k.has('KeyQ'));
+    this.yaw += turn * dt * 1.8;
+    this.applyCamera();
+
+    if (this.drag?.mode === 'sculpt') this.sculptMore(this.drag, dt);
+    this.syncGround();
+    this.syncPatch();
+    this.syncHoles();
+    this.syncObjects();
+    this.syncAir();
+    const o = this.outlines;
+    o.begin();
+    for (const i of this.selection) if (i.kind !== 'area') o.add(i, 0xff9a3c, this.groundAt(i));
+    const canvasIdle = this.overCanvas && !this.drag;
+    const handle = canvasIdle ? this.pickHandle() : this.drag?.mode === 'handle' ? this.drag.handle : null;
+    let cursor = 'default';
+    if (this.ghost) {
+      this.updateGhost();
+      const { item, obj } = this.ghost;
+      obj.visible = this.overCanvas;
+      placeObject(obj, item, this.groundAt(item), this.lowUnder(item), 0, this.set.objectRes);
+      if (obj.visible) {
+        const bad = outside(itemBox(item), this.set.arena / 2) || this.items.some((i) => i.kind !== 'area' && conflict(item, i, itemBox(item, undefined, this.groundAt(item)), itemBox(i, undefined, this.groundAt(i))));
+        o.add(item, bad ? 0xff3a2a : 0x6fd36f, this.groundAt(item));
+      }
+      cursor = 'crosshair';
+    } else if (this.groundTool) cursor = 'crosshair';
+    else if (handle) cursor = handle === 'h' ? 'ns-resize' : 'move';
+    else if (this.drag?.mode === 'raise') cursor = 'ns-resize';
+    else if (canvasIdle) {
+      const hit = this.pick();
+      if (hit) {
+        cursor = 'move';
+        if (!this.selected.has(hit.item.id)) o.add(hit.item, 0xe6e9ee, this.groundAt(hit.item));
+      } else {
+        const area = this.areaAt(this.surfacePoint());
+        if (this.openHoleAt(this.surfacePoint())) cursor = 'pointer';
+        else if (area) cursor = this.selected.has(area.id) ? 'ns-resize' : 'pointer';
+      }
+    }
+    if (this.drag?.mode === 'pan' || k.has('Space')) cursor = 'grab';
+    this.host.renderer.domElement.style.cursor = cursor;
+    o.end();
+
+    const w = this.handleItem;
+    for (const [h, m] of this.handles) {
+      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'light' || w.kind === 'fire' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
+      if (!w || !m.visible) continue;
+      m.position.copy(this.handlePos(w, h));
+      m.scale.setScalar(this.host.camera.position.distanceTo(m.position) * (h === handle ? 0.015 : 0.011));
+    }
+    this.topBtn.classList.toggle('active', this.pitch > 85);
+    this.openBtn.classList.toggle('active', this.openTunnels);
+    if (this.drag) this.refreshFields();
+  }
+
+  private lowUnder(i: Item): number {
+    const s = itemSize(i);
+    if (this.groundAt(i) < this.host.level.terrain.at(i.x, i.z)) return this.groundAt(i) - 1; // in a tunnel, whose floor can slope
+    return this.host.level.terrain.range(i.x - s.x / 2, i.x + s.x / 2, i.z - s.z / 2, i.z + s.z / 2)[0];
+  }
+
+  /** Brings the meshes in line with the items. */
+  private syncObjects() {
+    const alive = new Set<number>();
+    let spawn = 0;
+    if (this.objectsRes !== this.set.objectRes) {
+      this.objectsRes = this.set.objectRes;
+      for (const g of this.objects.values()) {
+        this.root.remove(g);
+        disposeObject(g);
+      }
+      this.objects.clear();
+    }
+    for (const i of this.items) {
+      if (i.kind === 'area') continue;
+      alive.add(i.id);
+      let g = this.objects.get(i.id);
+      if (!g) {
+        this.objects.set(i.id, (g = makeObject(i, this.set.objectRes)));
+        this.root.add(g);
+      }
+      g.visible = i.kind !== 'spring' && !this.cutAway(i); // flow.ts draws those
+      placeObject(g, i, this.groundAt(i), this.lowUnder(i), i.kind === 'spawn' ? ++spawn : 0, this.set.objectRes);
+    }
+    for (const [id, g] of this.objects) {
+      if (alive.has(id)) continue;
+      this.root.remove(g);
+      disposeObject(g);
+      this.objects.delete(id);
+    }
+  }
+
+  // ---------- panels ----------
+
+  /** Updates everything derived from the level: floor, grid, checks and panels. */
+  private refresh() {
+    if (!this.active) return;
+    this.syncGround();
+    this.nameInput.value = this.set.name;
+    this.undoBtn.disabled = !this.undoStack.length;
+    this.redoBtn.disabled = !this.redoStack.length;
+    this.buildProps();
+    this.buildChecks();
+  }
+
+  private buildChecks() {
+    const { issues, unreachable, traps, cell } = checkLevel(this.set.arena, this.items, this.host.level.terrain, this.set.water);
+    const show = (mesh: THREE.Mesh, strips: Strip[]) => {
+      const pos: number[] = [];
+      for (const [x0, x1, z, h] of strips) {
+        const a = z - cell / 2, b = z + cell / 2, y = h + 0.025;
+        pos.push(x0, y, a, x0, y, b, x1, y, a, x1, y, a, x0, y, b, x1, y, b);
+      }
+      mesh.geometry.dispose();
+      mesh.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      mesh.visible = pos.length > 0;
+    };
+    show(this.blockedArea, unreachable);
+    show(this.trapArea, traps);
+
+    this.checks.replaceChildren(el('h3', {}, issues.length ? `Checks (${issues.length})` : 'Checks'));
+    if (!issues.length) this.checks.append(el('div', { className: 'ed-ok' }, 'No problems found'));
+    for (const i of issues.slice(0, 30)) {
+      const row = this.button(i.text, () => {
+        if (!i.ids.length) return;
+        this.setPreset(null);
+        this.select(i.ids);
+        this.focusOn(this.selection);
+      }, i.ids.length ? 'Show these objects' : '');
+      row.className = 'ed-issue';
+      row.disabled = !i.ids.length;
+      this.checks.append(row);
+    }
+    if (issues.length > 30) this.checks.append(el('div', { className: 'dim' }, `…and ${issues.length - 30} more`));
+
+    let voxels = 0;
+    for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
+    const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
+    this.stats.textContent = `${n('wall')} walls · ${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${areaDefs(this.items).length} ground areas · ${voxels.toLocaleString('en')} voxels`;
+  }
+
+  private buildProps() {
+    this.fields = [];
+    const sel = this.selection;
+    const p = this.props;
+    p.replaceChildren();
+    const brush = BRUSHES.find((b) => b.tool === this.groundTool);
+    if (brush) {
+      p.append(el('h3', {}, `${brush.label} ground`));
+      this.rangeField(p, 'Size', 'Width of the brush sphere', this.brushSize, 20, 0.5, 'm', (v) => (this.brushSize = v), false, 1);
+      this.rangeField(p, 'Softness', 'How gradually the brush fades towards its edge', Math.round(this.brushSoftness * 100), 100, 5, '%', (v) => (this.brushSoftness = v / 100), false);
+      p.append(el('div', { className: 'dim' }, brush.hint));
+      const clear = this.button('Remove all sculpting', () => {
+        this.sculpt = new Sculpt();
+        this.rounds = [];
+        this.holesVersion++;
+        this.commit();
+      }, 'Keeps the ground areas');
+      clear.disabled = this.sculpt.empty && !this.rounds.length;
+      p.append(el('div', { className: 'ed-row' }, clear));
+      return;
+    }
+    if (this.groundTool === 'hole') {
+      p.append(el('h3', {}, 'Bore a hole'));
+      this.rangeField(p, 'Size', 'Width of the hole', this.holeSize, 12, 0.5, 'm', (v) => (this.holeSize = v), false, 3);
+      this.rangeField(p, 'Slope', 'How steeply the hole goes up or down while you drag; 0 stays level', this.holeSlope, 30, 5, '°', (v) => (this.holeSlope = v), false, -30);
+      p.append(el('div', { className: 'dim' }, 'Press on a hillside and drag into it. The hole follows the mouse, also inside the hill. Click a hole to select it, Shift+click for more.'));
+      this.holeRow(p);
+      const clear = this.button('Remove all holes', () => {
+        this.setHoles([]);
+        this.dropRounds();
+        this.commit();
+      }, 'Fills the ground in again');
+      clear.disabled = !this.holes.length;
+      p.append(el('div', { className: 'ed-row' }, clear));
+      return;
+    }
+    if (this.selectedHoles.size) {
+      p.append(el('h3', {}, this.selectedHoles.size === 1 ? 'Hole' : `${this.selectedHoles.size} holes`));
+      this.holeRow(p);
+      return;
+    }
+    if (!sel.length) {
+      p.append(el('h3', {}, 'Level'));
+      this.numberField(p, 'Arena size', () => this.set.arena, (v) => (this.set.arena = v), LIMITS.arenaMin, LIMITS.arenaMax, 2);
+      this.choiceField(p, 'Outer walls', 'Walls around the arena. Without them the floor goes on, but players still stay inside the orange line', ['Off', 'On'], Number(this.set.border), (on) => (this.set.border = !!on));
+      this.selectField(p, 'Ground voxels', TERRAIN_RES, this.set.terrainRes, (v) => (this.set.terrainRes = v));
+      this.selectField(p, 'Object voxels', OBJECT_RES, this.set.objectRes, (v) => (this.set.objectRes = v));
+      if (this.groundTool === 'lasso') {
+        this.softField(p, null);
+        this.smoothField(p, null);
+      }
+      if (!this.groundTool) {
+        this.cameraFields(p);
+        this.weatherFields(p);
+        this.waterFields(p);
+        this.lightingFields(p);
+      }
+      p.append(el('div', { className: 'dim' }, this.groundTool
+        ? `Drag on the ground to ${this.groundTool === 'lasso' ? 'draw around' : 'select'} an area. Then drag the area up or down.`
+        : 'Select an object to edit it, or pick a tool on the left.'));
+      return;
+    }
+    const one = sel.length === 1 ? sel[0] : null;
+    p.append(el('h3', {}, one ? itemName(one) : `${sel.length} objects`));
+    if (one) {
+      const C = LIMITS.coord;
+      this.numberField(p, 'X', () => one.x, (v) => { one.x = v; this.stand(one); }, -C, C, this.snapStep);
+      this.numberField(p, 'Z', () => one.z, (v) => { one.z = v; this.stand(one); }, -C, C, this.snapStep);
+      if (one.kind === 'wall') {
+        this.numberField(p, 'Width', () => one.sx, (v) => (one.sx = v), LIMITS.sizeMin, LIMITS.sizeMax, this.snapStep);
+        this.numberField(p, 'Depth', () => one.sz, (v) => (one.sz = v), LIMITS.sizeMin, LIMITS.sizeMax, this.snapStep);
+        this.numberField(p, 'Height', () => one.h, (v) => (one.h = v), LIMITS.heightMin, LIMITS.heightMax, 0.1);
+      }
+    }
+    if (one?.kind === 'area') {
+      const m = LIMITS.areaHeight;
+      this.numberField(p, 'Height', () => one.h, (v) => (one.h = v), -m, m, 1 / this.set.terrainRes);
+      this.softField(p, one);
+      if (this.rawLoops.get(one.id)?.result === outlineKey(one)) this.smoothField(p, one);
+      p.append(el('div', { className: 'dim' }, one.h ? 'Softness 0 makes a cliff, 100 a rounded hill or dip.' : 'Drag the selected ground up or down, or give it a texture.'));
+    }
+    if (one?.kind === 'fire') this.fireFields(p, one);
+    if (one?.kind === 'spring') this.springFields(p, one);
+    if (one?.kind === 'light') {
+      const percent = (label: string, title: string, key: 'power' | 'soft' | 'sway' | 'flicker', max: number, step: number) =>
+        this.rangeField(p, label, title, Math.round((one[key] ?? 0) * 100), max, step, '%', (v) => (one[key] = v / 100), true);
+      this.numberField(p, 'Height', () => one.up, (v) => (one.up = v), 0, LIMITS.boxUp, 0.1);
+      if (one.lantern) this.numberField(p, 'Size', () => one.w, (v) => (one.w = one.d = v), LIMITS.boxMin, LANTERN_MAX, 0.1);
+      else this.numberField(p, 'Width', () => one.w, (v) => (one.w = v), LIMITS.boxMin, LIMITS.boxMax, 0.25);
+      if (!one.lantern) this.numberField(p, 'Length', () => one.d, (v) => (one.d = v), LIMITS.boxMin, LIMITS.boxMax, 0.25);
+      percent('Brightness', 'The light stays as bright when the box gets bigger, only softer', 'power', LIMITS.power * 100, 5);
+      this.rangeField(p, 'Reach', 'How far the light goes', one.range, LIMITS.reachMax, 1, 'm', (v) => (one.range = v), true, LIMITS.reachMin);
+      percent('Shadows', 'Softness of its shadows; 100 is what its size makes them', 'soft', 200, 5);
+      if (one.lantern) {
+        percent('Sway', 'How far it drifts in the wind', 'sway', 100, 5);
+        percent('Flicker', 'How much its light wavers', 'flicker', 100, 5);
+      } else {
+        this.rangeField(p, 'Tilt', '0 shines down, 90 sideways, 180 up', one.tilt, 180, 5, '°', (v) => (one.tilt = v), true);
+        this.rangeField(p, 'Direction', 'Where it leans to', one.turn, 345, 15, '°', (v) => (one.turn = v), true);
+      }
+    }
+    const walls = sel.filter((i): i is WallItem | LightItem | FireItem | SpringItem => 'color' in i);
+    if (walls.length) this.colorField(p, 'Colour', '', walls[0].color, (c) => walls.forEach((w) => (w.color = c)));
+    const only = walls.filter((i): i is WallItem => i.kind === 'wall');
+    if (only.length) {
+      this.choiceField(p, 'Orange strip', 'Along the top of walls from 0.6 m. A texture with displacement takes its place', ['Off', 'On'], Number(only[0].trim !== false), (on) => only.forEach((w) => {
+        if (on) delete w.trim;
+        else w.trim = false;
+      }));
+      this.glowFields(p, only);
+    }
+    const paintable = sel.filter((i): i is WallItem | TargetItem | AreaItem => i.kind === 'wall' || i.kind === 'target' || i.kind === 'area');
+    if (paintable.length) this.textureFields(p, paintable);
+    p.append(el('div', { className: 'ed-row' },
+      this.button('Rotate', () => this.rotate(), 'R'),
+      this.button('Duplicate', () => this.duplicate(), 'Ctrl+D'),
+      this.button('Delete', () => this.remove(), 'Del')));
+  }
+
+  private choiceField(p: HTMLElement, label: string, title: string, options: string[], now: number, set: (i: number) => void) {
+    const s = el('select', { title }, ...options.map((o, i) => el('option', { value: String(i) }, o)));
+    s.value = String(now);
+    s.addEventListener('change', () => {
+      s.blur();
+      set(Number(s.value));
+      this.commit();
+    });
+    p.append(el('label', {}, el('span', {}, label), s));
+  }
+
+  private colorField(p: HTMLElement, label: string, title: string, value: string, set: (c: string) => void) {
+    const c = el('input', { type: 'color', value, title });
+    c.addEventListener('input', () => set(c.value));
+    c.addEventListener('change', () => this.commit());
+    p.append(el('label', {}, el('span', {}, label), c));
+  }
+
+  /** Slider from 0 to `max` percent. */
+  private percentField(p: HTMLElement, label: string, title: string, value: number, set: (v: number) => void, max = 100, min = 0) {
+    this.rangeField(p, label, title, Math.round(value * 100), max, 5, '%', (v) => set(v / 100), true, min);
+  }
+
+  private fireFields(p: HTMLElement, f: FireItem) {
+    const { fireMin: lo, fireMax: hi, smokeMax } = LIMITS;
+    this.rangeField(p, 'Width', '', f.w, hi, 0.1, 'm', (v) => (f.w = v), true, lo);
+    this.rangeField(p, 'Height', 'Of the flames', f.h, hi, 0.1, 'm', (v) => (f.h = v), true, lo);
+    this.percentField(p, 'Intensity', 'How many flames there are, and how bright', f.power, (v) => (f.power = v), 300);
+    this.percentField(p, 'Light', 'How much it lights up what is around it', f.light, (v) => (f.light = v), 300);
+    this.percentField(p, 'Smoke', '0 is none', f.smoke, (v) => (f.smoke = v));
+    if (f.smoke) {
+      this.rangeField(p, 'Smoke height', 'How high it rises', f.smokeTall, smokeMax, 0.5, 'm', (v) => (f.smokeTall = v), true, 0.5);
+      this.colorField(p, 'Smoke colour', '', f.smokeColor, (c) => (f.smokeColor = c));
+    }
+    this.percentField(p, 'Particles', 'Sparks that fly up; 0 is none', f.sparks, (v) => (f.sparks = v));
+    if (f.sparks) this.rangeField(p, 'Particle height', 'How high they fly', f.sparkTall, smokeMax, 0.5, 'm', (v) => (f.sparkTall = v), true, 0.5);
+  }
+
+  private springFields(p: HTMLElement, s: SpringItem) {
+    const { sizeMin: lo, sizeMax: hi } = LIMITS;
+    this.numberField(p, 'Width', () => s.sx, (v) => (s.sx = v), lo, hi, 0.25);
+    this.numberField(p, 'Depth', () => s.sz, (v) => (s.sz = v), lo, hi, 0.25);
+    this.numberField(p, 'Height', () => s.h, (v) => (s.h = v), lo, LIMITS.heightMax, 0.25);
+    this.numberField(p, 'Above ground', () => s.up, (v) => (s.up = v), 0, LIMITS.boxUp, 0.25);
+    this.rangeField(p, 'Flow reach', 'How far it flows on level ground. It goes on wherever it runs down a step. 0 keeps it a block', s.reach, LIMITS.springReach, 0.5, 'm', (v) => (s.reach = v), true);
+    this.rangeField(p, 'Flow speed', 'How fast it finds a new way when something breaks', s.speed, LIMITS.springSpeed, 0.5, 'm/s', (v) => (s.speed = v), true, 0.5);
+    this.percentField(p, 'Clarity', 'How far you can see into it', s.clarity, (v) => (s.clarity = v));
+  }
+
+  private weatherFields(p: HTMLElement) {
+    const w = this.set.weather, names = Object.keys(WEATHERS);
+    p.append(el('h3', {}, 'Weather'));
+    // the kind is what can't be told from the sliders: a storm is rain with lightning
+    const now = w ? names.findIndex((n) => WEATHERS[n].kind === w.kind && !!WEATHERS[n].bolts === (w.kind === 'rain' && !!w.bolts)) + 1 : 0;
+    this.choiceField(p, 'Weather', 'Starts with values that suit it; tune them below', ['Off', ...names], now, (i) => (this.set.weather = i ? { ...WEATHERS[names[i - 1]] } : null));
+    if (!w) return;
+    const what = { rain: 'drops', snow: 'flakes', sand: 'grains' }[w.kind];
+    const percent = (label: string, title: string, key: Exclude<keyof typeof WEATHER, 'wind' | 'turn' | 'bolts'>) =>
+      this.percentField(p, label, title, w[key], (v) => (w[key] = v), WEATHER[key][1] * 100, WEATHER[key][0] * 100);
+    percent('Amount', `How many ${what} there are`, 'amount');
+    percent('Size', `Of the ${what}`, 'size');
+    percent(w.kind === 'sand' ? 'Speed' : 'Fall speed', '', 'speed');
+    this.rangeField(p, 'Wind', 'Also moves mist, smoke and flames', w.wind, WEATHER.wind[1], 0.5, 'm/s', (v) => (w.wind = v), true);
+    this.rangeField(p, 'Wind direction', 'Where it blows to', w.turn, 360, 5, '°', (v) => (w.turn = v), true);
+    this.colorField(p, 'Colour', '', w.color, (c) => (w.color = c));
+    percent('In the air', 'Dims the view like mist', 'haze');
+    percent(w.kind === 'rain' ? 'Wet ground' : 'Cover', w.kind === 'rain' ? 'Darkens everything under the open sky' : 'How much of it lies on everything under the open sky', 'cover');
+    this.rangeField(p, 'Lightning', 'Strikes per minute, 0 is none', w.bolts, WEATHER.bolts[1], 1, '/min', (v) => (w.bolts = v), true);
+    if (!w.bolts) return;
+    percent('Flash', 'How bright the lightning is', 'boltPower');
+    this.colorField(p, 'Flash colour', '', w.boltColor, (c) => (w.boltColor = c));
+  }
+
+  /** Texture of the selected objects and ground. They share the values of the first one that has any. */
+  private textureFields(p: HTMLElement, items: (WallItem | TargetItem | AreaItem)[]) {
+    p.append(el('h3', {}, 'Texture'));
+    const t = items.find((i) => i.tex)?.tex, names = Object.keys(TEXTURES);
+    const has = (n: string) => t && Object.entries(TEXTURES[n]).every(([k, v]) => JSON.stringify(t[k as keyof TextureDef]) === JSON.stringify(v));
+    const now = t ? names.find(has) ?? 'Custom' : 'None';
+    const s = el('select', { title: 'Pick one to start from, then change it below' }, ...['None', ...names, ...(now === 'Custom' || !t ? ['Custom'] : [])].map((n) => el('option', { value: n }, n)));
+    s.value = now;
+    s.addEventListener('change', () => {
+      s.blur();
+      const from = TEXTURES[s.value] ?? (s.value === 'Custom' ? defaultTexture() : null);
+      // objects of a level and their copies share textures, so they are replaced, not changed
+      for (const i of items) {
+        if (from) i.tex = { ...from, colors: [...from.colors], seed: t?.seed ?? 1 };
+        else delete i.tex;
+      }
+      this.commit();
+    });
+    p.append(el('label', {}, el('span', {}, 'Texture'), s));
+    if (!t) return;
+    const swatch = el('canvas', { className: 'ed-swatch', width: 104, height: 40, title: 'Preview, 10 voxels per metre' });
+    let shown = t;
+    const draw = () => {
+      const g = swatch.getContext('2d')!, img = g.createImageData(104, 40), cell = { x: 0.1, y: 0.1, z: 0.1 };
+      for (let z = 0; z < 40; z++) for (let x = 0; x < 104; x++) {
+        const c = paintColor(shown, paintNoise(shown, (x + 0.5) * 0.1, 0.05, (z + 0.5) * 0.1, cell));
+        img.data.set([c >> 16, (c >> 8) & 255, c & 255, 255], 4 * (x + 104 * z));
+      }
+      g.putImageData(img, 0, 0);
+    };
+    draw();
+    p.append(swatch);
+    const change = (v: Partial<TextureDef>) => {
+      for (const i of items) i.tex = { ...(i.tex ?? t), ...v };
+      shown = items[0].tex!;
+      draw();
+    };
+    this.choiceField(p, 'Colours', 'How many colours the noise is made of', ['2', '3', '4'], t.colors.length - 2, (i) => {
+      const colors = t.colors.slice(0, i + 2);
+      while (colors.length < i + 2) colors.push(`#${new THREE.Color(colors[colors.length - 1]).lerp(new THREE.Color(0xffffff), 0.3).getHexString()}`);
+      change({ colors });
+    });
+    const row = el('div', { className: 'ed-colors' });
+    t.colors.forEach((value, k) => {
+      const c = el('input', { type: 'color', value, title: k === 0 ? 'Colour of the lowest noise' : k === t.colors.length - 1 ? 'Colour of the highest noise' : `Colour ${k + 1}` });
+      c.addEventListener('input', () => change({ colors: shown.colors.map((o, j) => (j === k ? c.value : o)) }));
+      c.addEventListener('change', () => this.commit());
+      row.append(c);
+    });
+    p.append(row);
+    this.rangeField(p, 'Patch size', 'Width of the patches of colour', t.size, TEXTURE.size[1], 0.1, 'm', (v) => change({ size: v }), true, TEXTURE.size[0]);
+    this.percentField(p, 'Grain', '0 is smooth patches, 100 gives every voxel a colour of its own', t.grain, (v) => change({ grain: v }));
+    this.percentField(p, 'Colour blur', 'How softly the colours run into each other', t.soft, (v) => change({ soft: v }));
+    this.percentField(p, 'Blend', 'How strongly it covers what was there before', t.blend, (v) => change({ blend: v }));
+    this.rangeField(p, 'Displacement', 'The noise also shapes the surface, by whole voxels: up and down on the ground, into the surface on objects', t.relief, TEXTURE.relief[1], 0.05, 'm', (v) => change({ relief: v }), true);
+    p.append(el('div', { className: 'ed-row' }, this.button('New pattern', () => {
+      change({ seed: Math.floor(Math.random() * TEXTURE.seeds) });
+      this.commit();
+    }, 'Same settings, another arrangement')));
+  }
+
+  /** Light of the selected walls. They share the values of the first one that glows. */
+  private glowFields(p: HTMLElement, walls: WallItem[]) {
+    const styles: (GlowDef['style'] | null)[] = [null, 'windows', 'all'];
+    const g = walls.find((w) => w.glow)?.glow, from = g ?? defaultGlow();
+    // levels and copies of a wall share the object, so it is replaced, not changed
+    const change = (v: Partial<GlowDef>) => walls.forEach((w) => (w.glow = { ...(w.glow ?? from), ...v }));
+    this.choiceField(p, 'Glow', 'Lights up the wall and what is around it', ['Off', 'Windows', 'Whole wall'], g ? styles.indexOf(g.style) : 0, (i) => {
+      const style = styles[i];
+      if (style) change({ style });
+      else walls.forEach((w) => delete w.glow);
+    });
+    if (!g) return;
+    const c = el('input', { type: 'color', value: g.color });
+    c.addEventListener('input', () => change({ color: c.value }));
+    c.addEventListener('change', () => this.commit());
+    p.append(el('label', {}, el('span', {}, 'Glow colour'), c));
+    this.rangeField(p, 'Brightness', 'Of the glow and of the light it gives', Math.round(g.power * 100), LIMITS.power * 100, 5, '%', (v) => change({ power: v / 100 }), true);
+    if (g.style === 'windows') this.rangeField(p, 'Window size', 'Width of a window', g.size, LIMITS.windowMax, 0.1, 'm', (v) => change({ size: v }), true, LIMITS.windowMin);
+  }
+
+  /** Camera of the players. The view shows it while it is being set. */
+  private cameraFields(p: HTMLElement) {
+    p.append(el('h3', {}, 'Player camera'));
+    const field = (label: string, title: string, key: keyof CameraDef, step: number, unit: string) =>
+      this.rangeField(p, label, title, this.set.camera[key], CAMERA[key][2], step, unit, (v) => {
+        this.set.camera[key] = v;
+        this.viewUntil = performance.now() + 2500;
+      }, true, CAMERA[key][1]);
+    field('Angle', 'How steeply it looks down; high is from above, low towards the horizon', 'angle', 1, '°');
+    field('Field of view', 'FOV: how wide it sees. Wide also makes things look smaller', 'fov', 1, '°');
+    field('Distance', 'From the camera to the player', 'dist', 0.5, 'm');
+  }
+
+  private waterFields(p: HTMLElement) {
+    const w = this.set.water;
+    p.append(el('h3', {}, 'Water'));
+    this.choiceField(p, 'Water', 'Fills everything lower than its level', ['Off', 'On'], Number(!!w), (on) => {
+      // just below the ground if something is dug there to fill, else over it
+      const half = this.set.arena / 2, [low] = this.host.level.terrain.range(-half, half, -half, half);
+      this.set.water = on ? defaultWater(low < -0.5 ? -0.25 : 0.25) : null;
+    });
+    if (!w) return;
+    const percent = (label: string, title: string, key: 'clarity' | 'waves' | 'shine') =>
+      this.rangeField(p, label, title, Math.round(w[key] * 100), 100, 5, '%', (v) => (w[key] = v / 100), true);
+    this.rangeField(p, 'Level', 'Height of the surface; 0 is the normal ground', w.level, LIMITS.waterMax, 0.05, 'm', (v) => (w.level = v), true, LIMITS.waterMin);
+    const c = el('input', { type: 'color', value: w.color });
+    c.addEventListener('input', () => (w.color = c.value));
+    c.addEventListener('change', () => this.commit());
+    p.append(el('label', {}, el('span', {}, 'Colour'), c));
+    percent('Clarity', 'How far you can see into it', 'clarity');
+    percent('Waves', 'Also makes the foam', 'waves');
+    percent('Mirror', 'How strongly it reflects', 'shine');
+    this.choiceField(p, 'Deep water', 'Water deeper than about 1 m: blocks players, or they swim in it', ['Blocks', 'Swim'], Number(w.swim), (on) => (w.swim = !!on));
+    p.append(el('div', { className: 'dim' }, 'Lower the ground to make lakes, or raise it to make islands.'));
+  }
+
+  /** Light of the whole level. */
+  private lightingFields(p: HTMLElement) {
+    const l = this.set.lighting;
+    const percent = (label: string, title: string, key: LightNumber, max = 100, min = 0) =>
+      this.rangeField(p, label, title, Math.round(l[key] * 100), max, 5, '%', (v) => (this.set.lighting[key] = v / 100), true, min);
+    const degrees = (label: string, title: string, key: LightNumber, min: number, max: number) =>
+      this.rangeField(p, label, title, l[key], max, 1, '°', (v) => (this.set.lighting[key] = v), true, min);
+    const colour = (label: string, title: string, key: LightColor) => {
+      const c = el('input', { type: 'color', value: l[key], title });
+      c.addEventListener('input', () => (this.set.lighting[key] = c.value));
+      c.addEventListener('change', () => this.commit());
+      p.append(el('label', {}, el('span', {}, label), c));
+    };
+    p.append(el('h3', {}, 'Light'));
+    const now = JSON.stringify(l), mood = (m: string) => ({ ...defaultLighting(), ...MOODS[m], bounce: l.bounce, blur: l.blur, blurNear: l.blurNear }); // these are a matter of speed and taste, so moods leave them
+    const same = Object.keys(MOODS).find((m) => Object.entries(mood(m)).every(([k, v]) => l[k as keyof LightingDef] === v));
+    const moods = el('select', { title: 'Sets everything below at once, except bounced light and distance blur' }, ...(same ? [] : [el('option', { value: '' }, 'Custom')]), ...Object.keys(MOODS).map((m) => el('option', { value: m }, m)));
+    moods.value = same ?? '';
+    moods.addEventListener('change', () => {
+      moods.blur();
+      if (!moods.value) return;
+      this.set.lighting = mood(moods.value);
+      if (JSON.stringify(this.set.lighting) !== now) this.commit();
+    });
+    p.append(el('label', {}, el('span', {}, 'Mood'), moods));
+    percent('Sun', 'Brightness of the sun; 0 for night', 'sun', 200);
+    colour('Sun colour', '', 'sunColor');
+    degrees('Sun direction', 'Where the sun stands around the level', 'sunTurn', 0, 359);
+    degrees('Sun height', 'Low for long shadows', 'sunHeight', 10, 85);
+    percent('Ambient light', 'Brightness of the light from all around', 'ambient', 200);
+    colour('Ambient colour', 'Also the colour of the shadows', 'ambientColor');
+    percent('Bounced light', 'Lit surfaces throw light in their colour on what is around them. 0 is off; anything else needs a better graphics card', 'bounce', 200);
+    percent('Shadow softness', 'How soft the sun’s shadows get away from what casts them', 'shadow');
+    percent('Occlusion', 'Ambient occlusion: how dark corners and gaps get', 'ao');
+    this.rangeField(p, 'Occlusion size', 'How far the darkening reaches out of corners', l.aoSize, 3, 0.1, 'm', (v) => (this.set.lighting.aoSize = v), true, 0.2);
+    percent('Glow', 'How strongly bright things shine into their surroundings', 'glow');
+    percent('Glow size', 'How far the glow spreads. Below 30 the halo of lamps in haze and mist shrinks too, down to almost nothing', 'glowSize');
+    p.append(el('h3', {}, 'Fog'));
+    percent('Mist', 'Fog over the ground', 'fog');
+    this.rangeField(p, 'Mist height', 'Up to where the mist reaches; it gets thinner towards the top', l.fogHeight, 15, 0.5, 'm', (v) => (this.set.lighting.fogHeight = v), true, 0.5);
+    percent('Patches', '0 is even mist, 100 drifting patches', 'fogPatches');
+    colour('Mist colour', 'Sun, ambient light and lamps tint it too', 'fogColor');
+    percent('Haze', 'How much the air shines around lanterns and soft boxes', 'haze');
+    p.append(el('h3', {}, 'Picture'));
+    percent('Exposure', 'Brightness of the whole picture', 'exposure', 300, 20);
+    percent('Contrast', '', 'contrast', 150, 50);
+    percent('Saturation', 'How strong the colours are; 0 is grey', 'saturation', 200);
+    percent('Vignette', 'How dark the edges of the picture get', 'vignette');
+    const show = () => (this.blurUntil = performance.now() + 2500);
+    this.rangeField(p, 'Distance blur', 'Blurs what is away from the player and the crosshair. 0 is off. Here it only shows while you set it', Math.round(l.blur * 100), 100, 5, '%', (v) => {
+      this.set.lighting.blur = v / 100;
+      show();
+    }, true);
+    if (l.blur) this.rangeField(p, 'Sharp area', 'How far around the player and the crosshair the picture stays sharp', l.blurNear, 25, 0.5, 'm', (v) => {
+      this.set.lighting.blurNear = v;
+      show();
+    }, true, 2);
+    colour('Background', 'Around the level, and the colour of the distance', 'background');
+  }
+
+  /** Button for the selected holes. */
+  private holeRow(parent: HTMLElement) {
+    const n = this.selectedHoles.size;
+    if (n) parent.append(el('div', { className: 'ed-row' }, this.button(n === 1 ? 'Delete hole' : `Delete ${n} holes`, () => this.remove(), 'Del')));
+  }
+
+  private numberField(parent: HTMLElement, label: string, get: () => number, set: (v: number) => void, min: number, max: number, step: number) {
+    const input = el('input', { type: 'number', min: String(min), max: String(max), step: String(step), value: String(get()) });
+    input.addEventListener('change', () => {
+      const v = input.valueAsNumber;
+      if (Number.isFinite(v)) set(round3(clamp(v, min, max)));
+      input.value = String(get());
+      // keep this field (and its focus) while the arrows are used; other panels update
+      const s = this.snapshot();
+      if (s !== this.last) this.commitKeepingFocus(label);
+    });
+    this.fields.push({ input, get: () => String(get()) });
+    parent.append(el('label', {}, el('span', {}, label), input, el('i', {}, 'm')));
+  }
+
+  /** Voxel size picker; options are voxels per metre, shown as sizes. */
+  private selectField(parent: HTMLElement, label: string, options: number[], value: number, set: (v: number) => void) {
+    const s = el('select', {}, ...options.map((r) => el('option', { value: String(r) }, `${+(100 / r).toFixed(1)} cm`)));
+    s.value = String(value);
+    s.addEventListener('change', () => {
+      set(Number(s.value));
+      s.blur();
+      this.commit();
+    });
+    parent.append(el('label', {}, el('span', {}, label), s));
+  }
+
+  /** Lasso smoothing: a setting of the tool, and a live control for an area just drawn. */
+  private smoothField(parent: HTMLElement, area: AreaItem | null) {
+    this.rangeField(parent, 'Smoothing', 'Details smaller than this are smoothed away', this.smoothing, 3, 0.1, 'm', (v) => {
+      this.smoothing = v;
+      if (area) this.resmooth(area);
+    }, !!area);
+  }
+
+  /** How gradually an area rises or falls; a setting of the lasso, or of the selected area. */
+  private softField(parent: HTMLElement, area: AreaItem | null) {
+    const now = Math.round((area ? softnessOf(area) : this.softness) * 100);
+    this.rangeField(parent, 'Softness', 'How gradually the ground rises or falls from the edge', now, 100, 5, '%', (v) => {
+      if (area) area.slope = slopeFor(area.points, v / 100);
+      else this.softness = v / 100;
+    }, !!area);
+  }
+
+  private rangeField(parent: HTMLElement, label: string, title: string, value: number, max: number, step: number, unit: string, set: (v: number) => void, commit: boolean, min = 0) {
+    const input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), title });
+    const out = el('i', {}, `${value} ${unit}`);
+    input.addEventListener('input', () => {
+      out.textContent = `${input.valueAsNumber} ${unit}`;
+      set(input.valueAsNumber);
+    });
+    input.addEventListener('change', () => {
+      input.blur();
+      if (commit) this.commit();
+    });
+    parent.append(el('label', { className: 'ed-range' }, el('span', {}, label), input, out));
+  }
+
+  /** Committing rebuilds the panel, so put the focus back into the same field. */
+  private commitKeepingFocus(label: string) {
+    const had = this.props.contains(document.activeElement);
+    this.commit();
+    if (!had) return;
+    for (const l of this.props.querySelectorAll('label')) if (l.firstElementChild?.textContent === label) l.querySelector('input')?.focus();
+  }
+
+  private refreshFields() {
+    for (const f of this.fields) if (f.input.value !== f.get()) f.input.value = f.get();
+  }
+
+  private button(label: string, run: () => void, title = ''): HTMLButtonElement {
+    const b = el('button', { type: 'button', title }, label);
+    if (label) b.ariaLabel = label; // else the tooltip names it
+    b.addEventListener('click', () => {
+      b.blur(); // so Space and Enter don't press it again
+      run();
+    });
+    return b;
+  }
+
+  private toast(text: string, error = false) {
+    this.toastEl.textContent = text;
+    this.toastEl.className = error ? 'show error' : 'show';
+    clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => (this.toastEl.className = ''), error ? 6000 : 2500);
+  }
+
+  private buildUi(): HTMLElement {
+    this.nameInput.addEventListener('change', () => {
+      this.set.name = this.nameInput.value.trim() || 'Untitled level';
+      this.commit();
+    });
+    for (const s of SNAPS) this.snapSelect.append(el('option', { value: String(s) }, `${s} m`));
+    this.snapSelect.value = String(this.snapStep);
+    this.snapSelect.addEventListener('change', () => {
+      this.snapStep = Number(this.snapSelect.value);
+      this.snapSelect.blur();
+      this.host.level.grid = this.snapStep;
+      this.refresh();
+    });
+    this.file.hidden = true;
+    this.file.addEventListener('change', () => void this.importFile());
+
+    const pics = thumbnails(PRESETS.map((p) => p.make()));
+    PRESETS.forEach((p, i) => {
+      const b = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${p.label} (${p.key})`);
+      b.append(el('img', { src: pics[i], alt: '', draggable: false }), el('span', {}, p.label), el('kbd', {}, p.key));
+      this.palette.append(b);
+    });
+
+    for (const a of GROUND_TOOLS) {
+      const area = a.tool === 'rect' || a.tool === 'lasso';
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : 'Sculpt ground: '}${a.label.toLowerCase()} (${a.key})`);
+      b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
+      b.append(el('span', {}, a.label), el('kbd', {}, a.key));
+      (area ? this.areaTiles : this.brushTiles).append(b);
+      this.groundTiles.set(a.tool, b);
+    }
+
+    const play = this.button('▶ Play', () => this.play(), 'Playtest from the first spawn (F2)');
+    play.classList.add('primary');
+    const gap = () => el('span', { className: 'ed-gap' });
+    const key = (k: string, t: string) => el('span', {}, el('b', {}, k), ` ${t}`);
+    return el('div', { id: 'editor' },
+      el('div', { id: 'ed-top' },
+        this.nameInput,
+        this.button('New', () => this.replace(emptyLevel(), 'New level. Undo brings the old one back.')),
+        this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
+        this.button('Castle', () => this.replace(parseLevel(castleLevel()), 'Castle loaded. Undo brings the old one back.'), 'Sample level with water, lanterns and lit windows'),
+        this.button('Import', () => this.file.click(), 'Open a level file'),
+        this.button('Export', () => this.exportFile(), 'Save the level as a file'),
+        gap(), this.undoBtn, this.redoBtn, gap(),
+        el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
+        el('span', { className: 'ed-fill' }), this.status,
+        play, this.button('Exit', () => this.host.onExit(), 'Back to the game')),
+      el('div', { id: 'ed-palette' }, el('h3', {}, 'Select ground'), this.areaTiles, el('h3', {}, 'Sculpt ground'), this.brushTiles, el('h3', {}, 'Objects'), this.palette),
+      el('div', { id: 'ed-side' }, this.props, this.checks, this.stats),
+      el('div', { id: 'ed-help' },
+        key('Right-drag', 'orbit'), key('Middle-drag / WASD', 'pan'), key('Wheel', 'zoom'), key('F', 'focus'), key('Shift', 'multi-select'),
+        key('R', 'rotate'), key('Alt', 'no snapping'), key('Esc', 'stop placing'), key('F2', 'play'), key('P', 'play from the mouse')),
+      this.boxEl, this.toastEl, this.file);
+  }
+}
+
+const isEmpty = (i: Item) => i.kind === 'area' && i.h === 0 && !i.tex;
+const outlineKey = (a: AreaItem) => `${a.x}/${a.z}/${a.points.join()}`;
+
+const slopeFor = (points: Pt[], softness: number) => (softness > 0 ? round3(Math.min(LIMITS.slopeMax, loopDepth(points) * softness)) : 0);
+const softnessOf = (a: AreaItem) => (a.slope > 0 ? Math.min(1, a.slope / Math.min(LIMITS.slopeMax, Math.max(0.01, loopDepth(a.points)))) : 0);
+
+/** Shape of a hole, for showing where it runs. */
+function tube(h: HoleDef): THREE.BufferGeometry {
+  const pts = h.points.map(([x, y, z]) => new THREE.Vector3(x, y + HOLE_RISE * h.r, z));
+  if (pts.length === 1) return new THREE.SphereGeometry(h.r, 20, 12).translate(pts[0].x, pts[0].y, pts[0].z);
+  const path = new THREE.CurvePath<THREE.Vector3>();
+  for (let i = 1; i < pts.length; i++) path.add(new THREE.LineCurve3(pts[i - 1], pts[i]));
+  return new THREE.TubeGeometry(path as unknown as THREE.Curve<THREE.Vector3>, Math.min(200, pts.length * 2), h.r, 14);
+}
+
+/** Flat see-through overlay on the ground. */
+function sheet(color: number, opacity: number, vertexColors = false): THREE.Mesh {
+  const m = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color, vertexColors, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+  m.visible = false;
+  return m;
+}
+
+/** Cells covered by any of the areas, so overlapping highlights don't add up. */
+function mergeMasks(t: Terrain, areas: AreaItem[]): Mask {
+  const all: Mask = { x0: 0, z0: 0, w: t.n, d: t.n, f: new Float32Array(t.n * t.n) };
+  for (const a of areas) {
+    const m = t.mask(a);
+    for (let z = 0; z < m.d; z++) for (let x = 0; x < m.w; x++) {
+      const i = m.x0 + x + t.n * (m.z0 + z);
+      all.f[i] = Math.max(all.f[i], m.f[x + m.w * z]);
+    }
+  }
+  return all;
+}
+
+const counts = new Map<string, number>();
+function voxelCount(type: TargetType, res: number): number {
+  const key = `${type}:${res}`;
+  let n = counts.get(key);
+  if (n === undefined) counts.set(key, (n = targetShape(type, 0, res).colors.reduce((s, c) => s + Number(c !== 0), 0)));
+  return n;
+}

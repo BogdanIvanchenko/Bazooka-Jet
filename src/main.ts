@@ -1,0 +1,861 @@
+import * as THREE from 'three';
+import { cut } from './cutaway';
+import { Level } from './level';
+import { Lighting, type PlacedBox } from './light';
+import { Post } from './post';
+import { Weather, airLight, windOf } from './weather';
+import { Fires, fireAir } from './fire';
+import { CAMERA, DEFAULT_LEVEL, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
+import { Editor } from './editor/editor';
+import { Effects } from './effects';
+import { Character } from './character';
+import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit } from './weapons';
+import { Motor, MOVE, type RamHit } from './motor';
+import { Dashes } from './dashes';
+import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
+import type { RemovedVoxel, VoxelTarget } from './voxel';
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap; // light.ts filters the shadows
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.getElementById('app')!.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0f12);
+const fog = new THREE.Fog(0x0d0f12, 32, 62);
+scene.fog = fog;
+
+const camera = new THREE.PerspectiveCamera(CAMERA.fov[0], innerWidth / innerHeight, 0.1, 200);
+const camOffset = new THREE.Vector3(); // from what it follows, see setView
+let shadowReach = 22;
+
+const lighting = new Lighting(scene);
+const post = new Post(renderer);
+const muzzleLight = new THREE.PointLight(0xffb050, 0, 7, 1.5);
+scene.add(muzzleLight);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- world ----------
+const level = new Level(scene, DEFAULT_LEVEL);
+const effects = new Effects(scene);
+const weather = new Weather(scene);
+weather.onStrike = (p) => effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), 40, 0xcfe0ff);
+const fires = new Fires(scene);
+fires.onOut = (f) => effects.dustBurst(new THREE.Vector3(f.x, f.y + 0.2, f.z), new THREE.Vector3(0, 1.2, 0), 40, 3, 0xc8ccd0, 0.12);
+/** Weather for this frame. Returns the light with what it does to it. */
+function updateWeather(dt: number, w: WeatherDef | null, light: LightingDef, focus: THREE.Vector3, reach: number, sea: number): LightingDef {
+  const now = weather.update(dt, w, light, focus, reach, level.sky, sea);
+  post.drift.copy(weather.drift);
+  fireAir.uTime.value += dt;
+  windOf(w, fireAir.uWind.value);
+  airLight(now, fireAir.uLit.value);
+  return now;
+}
+
+let softBoxes: PlacedBox[] = [];
+/** Hangs up the soft boxes of the level, and lights its fires. */
+function hangSoftBoxes() {
+  fires.show(level.data.fires.map((f, id) => ({ ...f, id, y: level.terrain.floorOf(f) })));
+  weather.clear();
+  softBoxes = level.data.softBoxes.map((b, id) => ({ ...b, id, y: level.terrain.floorOf(b) + b.up }));
+  lighting.show(softBoxes);
+}
+hangSoftBoxes();
+const guns = GUNS.map((spec) => new Gun(spec));
+let slot = 0;
+let drawDelay = 0; // s until a freshly drawn gun can fire
+const motor = new Motor(level);
+const net = new Net();
+
+let player = new Character(net.color);
+scene.add(player.root);
+player.root.position.copy(level.spawnPoint(0));
+let nadeCooldown = 0;
+let nadeCounter = 0;
+
+const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
+(window as unknown as { game: object }).game = { level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get player() { return player; }, get editor() { return editor; } }; // console debugging
+
+// ---------- destruction (shared by local and remote events) ----------
+const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
+const queued = new Set<number>();
+const UP = new THREE.Vector3(0, 1, 0);
+
+/** Applies an impact to everything it reaches. Same result on every client. */
+function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
+  const c = new THREE.Vector3(...m.p);
+  const removed: RemovedVoxel[] = [];
+  for (const t of level.targets) {
+    if (!t.alive) continue;
+    if (t.box.distanceToPoint(c) > m.r * 1.25) continue;
+    t.carve(c, m.r, m.s, fx ? removed : undefined);
+  }
+  // a slide only rams targets; fire and blasts also break walls and ground
+  if (m.k !== 'r') {
+    level.damageStatic(c, m.r, m.s, fx ? removed : undefined);
+    effects.groundChanged(c, m.r * 1.2);
+  }
+  if (fx) {
+    const w = m.k === 'r' ? null : level.waterAt(m.k === 'b' ? c : c.clone().setY(c.y - 0.4));
+    if (w) {
+      const top = new THREE.Vector3(c.x, w.top, c.z), big = m.k !== 'b';
+      effects.splash(top, hexOf(w.color), big ? 160 : 7, big ? 9 : 3.5, big ? m.r * 0.6 : 0.06);
+    }
+    if (m.k === 'g') {
+      effects.explosion(c, m.r * 0.85);
+      effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 11, 900);
+    } else if (m.k === 'x') {
+      effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 10, 800);
+    } else if (m.k === 'r') {
+      // slide ram: chunks are punched out the far side
+      const d = m.d ? new THREE.Vector3(...m.d) : UP;
+      effects.voxelDebris(removed, c.clone().addScaledVector(d, -0.9).setY(c.y - 0.3), 9, 500);
+      effects.dustBurst(c, d.clone().setY(0.4), 14, 4);
+      effects.trauma = Math.min(1, effects.trauma + 0.3);
+    } else {
+      const n = normal ?? UP;
+      effects.impact(c, n);
+      effects.voxelDebris(removed, c.clone().sub(n).setY(c.y - 0.2), 4, 24);
+    }
+  }
+  level.touched(c, m.r * 1.25);
+  checkExplosions(fx);
+}
+
+function checkExplosions(fx: boolean) {
+  for (const t of level.targets) {
+    if (!t.shouldExplode || queued.has(t.id)) continue;
+    queued.add(t.id);
+    if (fx) pendingExplosions.push({ t, delay: 0.12 + Math.random() * 0.12 });
+    else explodeTarget(t, false);
+  }
+}
+
+/** >60% of voxels gone: the rest bursts, and the blast carves its neighbours. */
+function explodeTarget(t: VoxelTarget, fx: boolean) {
+  if (!t.alive) return;
+  const rest: RemovedVoxel[] = [];
+  t.shatter(fx ? rest : undefined);
+  level.released(t);
+  level.touched(t.center, t.box.getSize(new THREE.Vector3()).length() / 2);
+  const c = t.center.clone();
+  c.y = Math.min(c.y, t.origin.y + 1.0);
+  if (fx) {
+    effects.voxelDebris(rest, c.clone().setY(t.origin.y), 10, 1100);
+    effects.explosion(c, 2.2);
+  }
+  // Derived locally on every client (deterministic seed), so it is never sent.
+  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: 2.2, s: t.id * 7919 + 13, k: 'x' }, fx);
+}
+
+const hexOf = (c: string) => parseInt(c.slice(1), 16);
+
+/** Drops around the feet of a player who walks through water. */
+function wade(p: THREE.Vector3, moving: boolean, dt: number) {
+  const w = level.waterAt(p), d = w ? w.top - p.y : 0;
+  if (!w || !moving || d < 0.05 || d > 1.7 || Math.random() > dt * 22) return;
+  effects.splash(new THREE.Vector3(p.x, w.top, p.z), hexOf(w.color), 3, 2.4, 0.35);
+}
+
+const seed = () => (Math.random() * 1e9) | 0;
+
+function onBulletHit(h: BulletHit, crater: number) {
+  const p = h.point.clone().addScaledVector(h.dir, 0.06);
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b' };
+  applyImpact(m, true, h.normal);
+  net.send(m);
+}
+
+function onBulletEnd(p: THREE.Vector3) {
+  if (p.y < level.terrain.under(p.x, p.z, p.y) + 0.25) effects.groundPuff(p);
+}
+
+function onNadeDetonate(id: string, p: THREE.Vector3) {
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id };
+  applyImpact(m, true);
+  net.send(m);
+}
+
+function onRam(h: RamHit) {
+  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z] };
+  applyImpact(m, true);
+  net.send(m);
+}
+
+/** Particles land on this level's ground and match its voxel size. */
+function syncEffects() {
+  effects.ground = level.terrain;
+  effects.voxel = 1 / level.data.objectRes;
+}
+syncEffects();
+
+function resetLevel() {
+  level.reset();
+  projectiles.clear();
+  effects.clear();
+  syncEffects();
+  pendingExplosions.length = 0;
+  queued.clear();
+  buildBars();
+  hangSoftBoxes(); // relights the fires
+}
+
+// ---------- co-op ----------
+interface Remote {
+  ch: Character;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  moving: boolean;
+  a: number;
+}
+const remotes = new Map<number, Remote>();
+const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2]);
+
+function addRemote(id: number, color: number) {
+  if (remotes.has(id)) return;
+  const ch = new Character(color);
+  const at = level.spawnPoint(id);
+  ch.root.position.copy(at);
+  scene.add(ch.root);
+  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0 });
+}
+
+function clearRemotes() {
+  for (const r of remotes.values()) scene.remove(r.ch.root);
+  remotes.clear();
+}
+
+net.onStatus = (s) => (hud.net.textContent = s);
+net.onMessage = (m: NetMsg) => {
+  switch (m.t) {
+    case 'welcome': {
+      scene.remove(player.root);
+      player = new Character(m.color);
+      player.setWeapon(slot);
+      scene.add(player.root);
+      clearRemotes();
+      resetLevel();
+      respawn(level.spawnPoint(m.id));
+      for (const imp of m.impacts) applyImpact(imp, false); // catch up silently
+      level.settle();
+      for (const p of m.players) addRemote(p.id, p.color);
+      break;
+    }
+    case 'join':
+      addRemote(m.id, m.color);
+      break;
+    case 'leave': {
+      const r = remotes.get(m.id);
+      if (r) scene.remove(r.ch.root);
+      remotes.delete(m.id);
+      break;
+    }
+    case 'state': {
+      const r = remotes.get(m.from);
+      if (!r) break;
+      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0 });
+      if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
+      break;
+    }
+    case 'shot': {
+      const spec = GUNS[m.w ?? 0] ?? GUNS[0];
+      const o = v3(m.o), e = v3(m.e);
+      projectiles.fire(spec, o, e, false, 0, m.x ?? 0);
+      effects.muzzle(o, e.clone().sub(o).normalize());
+      const r = remotes.get(m.from);
+      if (r) r.ch.kick = 1;
+      break;
+    }
+    case 'nade':
+      projectiles.throwNade(m.id, v3(m.o), v3(m.e), m.T, false);
+      break;
+    case 'impact':
+      if (m.gid) projectiles.removeNade(m.gid);
+      applyImpact(m, true);
+      break;
+    case 'reset':
+      resetLevel();
+      break;
+  }
+};
+
+// ---------- game / level editor / playtest ----------
+type Mode = 'game' | 'edit' | 'test';
+let mode: Mode = 'game';
+const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
+
+/** Fresh start for the local player at `at`. */
+function respawn(at: THREE.Vector3) {
+  player.root.position.copy(at);
+  camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+  cut.r.value = 0;
+  motor.reset();
+  for (const g of guns) g.refill();
+  nadeCooldown = 0;
+}
+
+function setMode(m: Mode) {
+  cut.r.value = 0;
+  mode = m;
+  const edit = m === 'edit';
+  document.body.classList.toggle('editing', edit);
+  editBtn.textContent = m === 'test' ? 'Back to editor (F2)' : 'Level editor (F2)';
+  // drop held input so nothing keeps firing or walking after the switch
+  keys.clear();
+  firing = jumpRequest = shiftRequest = nadeAiming = nadeRelease = false;
+  muzzleLight.intensity = 0;
+  for (const o of [cross, aimLine, player.root]) o.visible = !edit;
+  reloadRing.visible = nadeArc.mesh.visible = nadeRing.mesh.visible = false;
+  if (!edit) renderer.domElement.style.cursor = '';
+}
+
+/** Camera and distance fog of the level, or of the editor, whose camera sits far outside that fog. */
+function setView() {
+  const edit = mode === 'edit', { angle, fov, dist } = level.data.camera, a = THREE.MathUtils.degToRad(angle);
+  camOffset.set(0, Math.sin(a), Math.cos(a)).multiplyScalar(dist);
+  camera.fov = edit ? CAMERA.fov[0] : fov;
+  camera.updateProjectionMatrix();
+  fog.near = edit ? 1000 : dist + 15;
+  fog.far = edit ? 2000 : dist + 45;
+  const wide = (dist * Math.tan(THREE.MathUtils.degToRad(fov / 2))) / (CAMERA.dist[0] * Math.tan(THREE.MathUtils.degToRad(CAMERA.fov[0] / 2)));
+  shadowReach = THREE.MathUtils.clamp(22 * wide, 22, 45);
+}
+
+function startLevel(data: LevelData) {
+  level.load(data);
+  setView();
+  resetLevel();
+}
+
+function openEditor() {
+  net.close('Playtest · co-op is off');
+  clearRemotes();
+  setMode('edit');
+  startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], softBoxes: [] });
+  editor.open();
+}
+
+const editor = new Editor({
+  renderer, scene, camera, level,
+  onPlay(data, at) {
+    editor.close();
+    setMode('test');
+    startLevel(data);
+    respawn(at ? level.standAt(at) : level.spawnPoint(0));
+  },
+  onExit() {
+    editor.close();
+    setMode('game');
+    startLevel(DEFAULT_LEVEL);
+    respawn(level.spawnPoint(0));
+    net.open();
+  },
+});
+
+editBtn.addEventListener('click', () => {
+  editBtn.blur();
+  openEditor();
+});
+addEventListener('keydown', (e) => {
+  if (e.code !== 'F2' || e.repeat) return;
+  e.preventDefault();
+  if (mode === 'edit') editor.play();
+  else openEditor();
+});
+
+// ---------- input ----------
+const keys = new Set<string>();
+const mouse = new THREE.Vector2(0, 0);
+let firing = false;
+let jumpRequest = false;
+let shiftRequest = false;
+let nadeAiming = false; // RMB / G held: show the arc
+let nadeRelease = false; // released: throw
+
+function selectWeapon(i: number) {
+  if (i === slot || i < 0 || i >= guns.length) return;
+  guns[slot].holster();
+  slot = i;
+  player.setWeapon(i);
+  drawDelay = 0.2;
+  updateSlots();
+}
+
+addEventListener('keydown', (e) => {
+  if (mode === 'edit') return;
+  keys.add(e.code);
+  if (e.code === 'Space') e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Space') jumpRequest = true;
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftRequest = true;
+  if (e.code === 'KeyR') guns[slot].reload();
+  if (e.code === 'KeyG') nadeAiming = true;
+  const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+  if (digit) selectWeapon(Number(digit[1]) - 1);
+  if (e.code === 'Enter') {
+    if (net.online) net.send({ t: 'reset' });
+    else resetLevel();
+  }
+});
+addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'KeyG' && nadeAiming) {
+    nadeAiming = false;
+    nadeRelease = true;
+  }
+});
+addEventListener('blur', () => {
+  keys.clear();
+  firing = false;
+  nadeAiming = false; // cancel a held grenade
+});
+addEventListener('pointermove', (e) => {
+  mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+});
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (mode === 'edit') return;
+  if (e.button === 0) firing = true;
+  if (e.button === 2) nadeAiming = true;
+});
+addEventListener('pointerup', (e) => {
+  if (e.button === 0) firing = false;
+  if (e.button === 2 && nadeAiming) {
+    nadeAiming = false;
+    nadeRelease = true;
+  }
+});
+addEventListener('contextmenu', (e) => e.preventDefault());
+let wheelAcc = 0;
+addEventListener('wheel', (e) => {
+  if (mode === 'edit') return;
+  wheelAcc += e.deltaY;
+  if (Math.abs(wheelAcc) < 40) return; // trackpads send many tiny steps
+  const n = guns.length;
+  selectWeapon((slot + (wheelAcc > 0 ? 1 : n - 1)) % n);
+  wheelAcc = 0;
+}, { passive: true });
+
+// ---------- crosshair "X" + aim line ----------
+function crossTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.lineCap = 'round';
+  const draw = (w: number, style: string) => {
+    g.strokeStyle = style;
+    g.lineWidth = w;
+    g.beginPath();
+    g.moveTo(28, 28); g.lineTo(100, 100);
+    g.moveTo(100, 28); g.lineTo(28, 100);
+    g.stroke();
+  };
+  draw(22, 'rgba(0,0,0,0.6)');
+  draw(10, '#ffffff');
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const crossMat = new THREE.SpriteMaterial({ map: crossTexture(), depthTest: false, depthWrite: false, transparent: true });
+const cross = new THREE.Sprite(crossMat);
+cross.scale.setScalar(0.75);
+cross.renderOrder = 1000;
+scene.add(cross);
+
+/**
+ * Reload ring shown beside the X while a reload runs. Same canvas size, sprite
+ * scale and outline as the X, so both read as one 94 px-wide mark.
+ */
+const reloadCanvas = document.createElement('canvas');
+reloadCanvas.width = reloadCanvas.height = 128;
+const reloadTex = new THREE.CanvasTexture(reloadCanvas);
+reloadTex.colorSpace = THREE.SRGBColorSpace;
+const reloadMat = new THREE.SpriteMaterial({ map: reloadTex, depthTest: false, depthWrite: false, transparent: true, color: 0xffa030 });
+const reloadRing = new THREE.Sprite(reloadMat);
+reloadRing.scale.setScalar(0.75);
+reloadRing.renderOrder = 1000;
+reloadRing.visible = false;
+scene.add(reloadRing);
+let reloadDrawn = -1;
+/** Redraws the ring for progress k (0→1), in 64 steps so the texture isn't re-uploaded every frame. */
+function drawReloadRing(k: number) {
+  const step = Math.round(k * 64);
+  if (step === reloadDrawn) return;
+  reloadDrawn = step;
+  const g = reloadCanvas.getContext('2d')!;
+  const R = 36; // ring centre-line; with the 22 px outline it spans 17..111 px like the X
+  g.clearRect(0, 0, 128, 128);
+  g.lineCap = 'round';
+  const arc = (from: number, to: number, w: number, style: string) => {
+    g.strokeStyle = style;
+    g.lineWidth = w;
+    g.beginPath();
+    g.arc(64, 64, R, from, to);
+    g.stroke();
+  };
+  arc(0, Math.PI * 2, 22, 'rgba(0,0,0,0.6)');
+  arc(0, Math.PI * 2, 10, 'rgba(255,255,255,0.22)'); // track
+  if (step > 0) arc(-Math.PI / 2, -Math.PI / 2 + (step / 64) * Math.PI * 2, 10, '#ffffff'); // fills clockwise from 12 o'clock
+  reloadTex.needsUpdate = true;
+}
+const camRight = new THREE.Vector3();
+
+const lineGeo = new THREE.BufferGeometry();
+lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3).setUsage(THREE.DynamicDrawUsage));
+lineGeo.setIndex([0, 1, 2, 2, 1, 3]);
+const aimLine = new THREE.Mesh(
+  lineGeo,
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
+);
+aimLine.frustumCulled = false;
+aimLine.renderOrder = 999;
+scene.add(aimLine);
+
+function setAimLine(a: THREE.Vector3, b: THREE.Vector3) {
+  const dir = b.clone().sub(a);
+  const side = dir.clone().cross(camera.position.clone().sub(a)).normalize().multiplyScalar(0.025);
+  const arr = lineGeo.attributes.position.array as Float32Array;
+  arr.set([a.x - side.x, a.y - side.y, a.z - side.z, a.x + side.x, a.y + side.y, a.z + side.z,
+           b.x - side.x, b.y - side.y, b.z - side.z, b.x + side.x, b.y + side.y, b.z + side.z]);
+  lineGeo.attributes.position.needsUpdate = true;
+}
+
+// grenade preview: dashed arc + dashed blast-radius ring where it goes off
+const nadeArc = new Dashes(160, 0xffffff, 0.85, 0.055, 0.16, 0.12);
+const nadeRing = new Dashes(80, 0xffa040, 0.7, 0.06, 0.26, 0.18);
+scene.add(nadeArc.mesh, nadeRing.mesh);
+const arcPts: THREE.Vector3[] = [];
+const ringPts: THREE.Vector3[] = [];
+
+const raycaster = new THREE.Raycaster();
+let aimTarget: VoxelTarget | null = null;
+let inTunnel = false;
+
+const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player
+/** Opens the view into the tunnel the player is in, and closes it again outside. */
+function updateCut(dt: number, pos: THREE.Vector3) {
+  const roof = level.terrain.ceiling(pos.x, pos.z, 0.1, pos.y + 1);
+  inTunnel = roof < Infinity;
+  const y = Math.min(roof - 0.01, pos.y + 2.2);
+  if (inTunnel) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : 0, 8, dt);
+  if (!inTunnel && cut.r.value < 0.3) cut.r.value = 0;
+  cut.at.value.copy(pos).y += 1;
+}
+
+/** Point under the mouse: first voxel, wall or the floor. Also sets aimTarget. */
+function aimPoint(): THREE.Vector3 {
+  raycaster.setFromCamera(mouse, camera);
+  const { origin, direction } = raycaster.ray;
+  if (inTunnel && direction.y < 0 && origin.y > cut.y.value) {
+    // look past the ground that isn't drawn, see cutaway.ts
+    origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
+    if (level.terrain.solid(origin)) {
+      aimTarget = null; // on the rock beside the tunnel: aim at it, level with the gun
+      return origin.addScaledVector(direction, Math.max(0, (player.root.position.y + 1.1 - origin.y) / direction.y));
+    }
+  }
+  let best = Math.min(200, level.raycastStatic(origin, direction, 200));
+  aimTarget = null;
+  for (const t of level.targets) {
+    const h = t.raycast(origin, direction, best);
+    if (h && h.t < best) {
+      best = h.t;
+      aimTarget = t;
+    }
+  }
+  const p = origin.clone().addScaledVector(direction, best);
+  // the X sits on the floor inside a damaged target's footprint: still aiming at it
+  if (!aimTarget) aimTarget = level.targets.find((t) => t.alive && t.box.distanceToPoint(p) < 0.3) ?? null;
+  return p;
+}
+
+/** How far past the X a round may fly: through the aimed target, else nowhere. */
+function rangeExtra(): number {
+  if (!aimTarget) return 0;
+  const s = aimTarget.box.getSize(new THREE.Vector3());
+  return Math.hypot(s.x, s.z);
+}
+
+/** Where a grenade thrown now would be aimed: the X, clamped to max range. */
+function nadeThrow(pos: THREE.Vector3) {
+  const to = aim.clone();
+  const flat = new THREE.Vector2(to.x - pos.x, to.z - pos.z);
+  if (flat.length() > GRENADE.maxRange) {
+    flat.setLength(GRENADE.maxRange);
+    to.set(pos.x + flat.x, -Infinity, pos.z + flat.y);
+  }
+  to.y = Math.max(to.y, level.terrain.under(to.x, to.z, Number.isFinite(to.y) ? to.y : pos.y + 1) + 0.12);
+  const from = muzzle.clone().setY(pos.y + 1.4);
+  return { from, to, T: nadeFlightTime(flat.length()) };
+}
+
+// ---------- HUD ----------
+const $ = (id: string) => document.getElementById(id)!;
+const hud = {
+  slots: $('slots'),
+  gunLabel: $('gun-label'),
+  ammo: $('ammo-cur'),
+  ammoMax: $('ammo-max'),
+  reload: $('reload-bar'),
+  nade: $('nade-bar'),
+  nadeText: $('nade-text'),
+  sprint: $('sprint-bar'),
+  sprintText: $('sprint-text'),
+  targets: $('targets'),
+  net: $('net'),
+  fps: $('fps'),
+  bars: $('bars'),
+  banner: $('banner'),
+};
+GUNS.forEach((spec, i) => {
+  const el = document.createElement('div');
+  el.className = 'slot';
+  el.innerHTML = `<b>${i + 1}</b>${spec.name.split(' ').pop()!.toUpperCase()}`;
+  el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    selectWeapon(i);
+  });
+  hud.slots.appendChild(el);
+});
+function updateSlots() {
+  [...hud.slots.children].forEach((el, i) => el.classList.toggle('active', i === slot));
+  const s = GUNS[slot];
+  hud.gunLabel.textContent = `${s.name.toUpperCase()} · ${s.rpm} RPM${s.spreadDeg ? '' : ' · NO SPREAD'}`;
+  hud.ammoMax.textContent = ` / ${s.magazine}`;
+}
+updateSlots();
+
+let bars: { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget }[] = [];
+function buildBars() {
+  hud.bars.innerHTML = '';
+  bars = level.targets.map((t) => {
+    const el = document.createElement('div');
+    el.className = 'hp';
+    el.innerHTML = '<i></i><b></b>';
+    el.title = t.name;
+    hud.bars.appendChild(el);
+    return { el, fill: el.querySelector('i')!, t };
+  });
+}
+buildBars();
+
+const proj = new THREE.Vector3();
+function updateHud(dt: number) {
+  const g = guns[slot];
+  hud.ammo.textContent = g.reloading ? '··' : String(g.ammo);
+  hud.reload.classList.toggle('reloading', g.reloading);
+  hud.reload.style.width = `${(g.reloading ? 1 - g.reloadLeft / g.spec.reloadTime : g.ammo / g.spec.magazine) * 100}%`;
+  hud.nade.classList.toggle('cooling', nadeCooldown > 0);
+  hud.nade.style.width = `${(1 - nadeCooldown / GRENADE.cooldown) * 100}%`;
+  hud.nadeText.textContent = nadeCooldown > 0 ? `${nadeCooldown.toFixed(1)} s` : nadeAiming ? 'Release!' : 'Ready';
+  const sprinting = motor.sprintLeft > 0;
+  hud.sprint.classList.toggle('active', sprinting);
+  hud.sprint.classList.toggle('cooling', !sprinting && motor.sprintCd > 0);
+  hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / MOVE.sprintTime : 1 - motor.sprintCd / MOVE.sprintCooldown) * 100}%`;
+  hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : 'Ready';
+  const alive = level.aliveCount;
+  hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
+  hud.banner.classList.toggle('hidden', alive > 0 || !level.targets.length);
+  if (alive === 0) hud.banner.innerHTML = `ALL TARGETS DESTROYED<small>Press Enter to reset the level${mode === 'test' ? ' or F2 to go back to the editor' : ''}</small>`;
+  if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game`;
+  for (const b of bars) {
+    const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
+    if (!b.t.alive || hidden) {
+      b.el.style.display = 'none';
+      continue;
+    }
+    proj.set(b.t.center.x, b.t.box.max.y + 0.45, b.t.center.z).project(camera);
+    if (proj.z > 1) {
+      b.el.style.display = 'none';
+      continue;
+    }
+    b.el.style.display = '';
+    b.el.style.transform = `translate(${((proj.x + 1) / 2) * innerWidth}px, ${((1 - proj.y) / 2) * innerHeight}px)`;
+    const k = b.t.integrity;
+    b.fill.style.width = `${k * 100}%`;
+    b.fill.style.background = k > 0.6 ? '#7fd36f' : k > 0.45 ? '#ffc040' : '#ff5a3c';
+  }
+  fpsAcc += dt;
+  fpsFrames++;
+  if (fpsAcc > 0.5) {
+    hud.fps.textContent = `${Math.round(fpsFrames / fpsAcc)} fps · debris ${effects.debris.active}`;
+    fpsAcc = 0;
+    fpsFrames = 0;
+  }
+}
+let fpsAcc = 0, fpsFrames = 0;
+
+// ---------- main loop ----------
+setView();
+const clock = new THREE.Clock();
+const camFocus = new THREE.Vector3(0, 0, 18);
+const muzzle = new THREE.Vector3();
+let netTimer = 0;
+let aim = new THREE.Vector3(0, 0, -10);
+const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mode === 'edit') {
+    editor.update(dt);
+    const light = updateWeather(dt, editor.weather, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
+    lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
+    post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
+    return;
+  }
+  const pos = player.root.position;
+
+  // movement (screen-relative: camera looks towards -Z), jump, sprint, slide
+  const mv = new THREE.Vector2(
+    Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')),
+    Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp')),
+  );
+  if (mv.lengthSq() > 0) mv.normalize();
+  const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
+  if (jumpRequest) motor.jump();
+  if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing);
+  jumpRequest = shiftRequest = false;
+  const falling = motor.vy;
+  motor.update(dt, pos, mv, facing, onRam);
+  const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
+  if (pool && pool.top > pos.y + 0.05) effects.splash(new THREE.Vector3(pos.x, pool.top, pos.z), hexOf(pool.color), 40, 5, 0.4);
+  player.stepOffset -= motor.stepped;
+  const moving = mv.lengthSq() > 0;
+  wade(pos, moving, dt);
+
+  updateCut(dt, pos);
+
+  // aim (while sliding the body faces the slide)
+  aim = aimPoint();
+  player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
+  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding });
+  player.muzzle(muzzle);
+
+  // current gun (no shooting mid-slide or while drawing)
+  drawDelay = Math.max(0, drawDelay - dt);
+  const gun = guns[slot];
+  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0);
+  const extra = rangeExtra();
+  for (let i = 0; i < shots; i++) {
+    projectiles.fire(gun.spec, muzzle, aim, true, gun.spec.spreadDeg, extra);
+    net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [aim.x, aim.y, aim.z], x: extra, w: slot });
+  }
+  if (shots) {
+    effects.muzzle(muzzle, aim.clone().sub(muzzle).normalize());
+    muzzleLight.position.copy(muzzle);
+    muzzleLight.intensity = 6;
+    player.kick = 1;
+    effects.trauma = Math.min(1, effects.trauma + (slot === 1 ? 0.09 : 0.03));
+  }
+  muzzleLight.intensity *= Math.max(0, 1 - dt * 30);
+
+  // grenade: hold to see the arc, release to throw (every 40 s)
+  nadeCooldown = Math.max(0, nadeCooldown - dt);
+  const showArc = nadeAiming;
+  nadeArc.mesh.visible = nadeRing.mesh.visible = showArc;
+  if (showArc) {
+    const { from, to, T } = nadeThrow(pos);
+    const end = predictNade(level, from, to, T, arcPts);
+    nadeArc.set(arcPts, camera.position);
+    ringPts.length = 0;
+    for (let i = 0; i <= 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      ringPts.push(new THREE.Vector3(end.x + Math.cos(a) * GRENADE.radius, Math.max(end.y, level.data.water?.level ?? -Infinity) + 0.03, end.z + Math.sin(a) * GRENADE.radius));
+    }
+    nadeRing.set(ringPts, null);
+    const ready = nadeCooldown <= 0;
+    nadeArc.material.color.set(ready ? 0xffffff : 0xff5a3c);
+    nadeArc.material.opacity = ready ? 0.85 : 0.4;
+    nadeRing.material.opacity = ready ? 0.7 : 0.25;
+  }
+  if (nadeRelease && nadeCooldown <= 0) {
+    const { from, to, T } = nadeThrow(pos);
+    const id = `${net.id}-${nadeCounter++}`;
+    projectiles.throwNade(id, from, to, T, true);
+    net.send({ t: 'nade', id, o: [from.x, from.y, from.z], e: [to.x, to.y, to.z], T });
+    nadeCooldown = GRENADE.cooldown;
+  }
+  nadeRelease = false;
+
+  projectiles.update(dt);
+
+  for (let i = 0; i < pendingExplosions.length; i++) {
+    const p = pendingExplosions[i];
+    p.delay -= dt;
+    if (p.delay <= 0) {
+      pendingExplosions.splice(i--, 1);
+      explodeTarget(p.t, true);
+    }
+  }
+  for (const t of level.targets) if (t.alive && t.dirty) t.rebuild();
+  effects.crumble(level.settle());
+  level.updateAir(dt);
+  fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
+
+  effects.update(dt);
+
+  // remote players
+  const k = 1 - Math.exp(-15 * dt);
+  for (const r of remotes.values()) {
+    const p = r.ch.root.position;
+    p.x += (r.x - p.x) * k;
+    p.y += (r.y - p.y) * k;
+    p.z += (r.z - p.z) * k;
+    let dy = r.yaw - r.ch.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    r.ch.yaw += dy * k;
+    wade(p, r.moving, dt);
+    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3 });
+  }
+
+  // camera: follow with a slight lead towards the crosshair, plus shake
+  const lead = new THREE.Vector3(aim.x - pos.x, 0, aim.z - pos.z).multiplyScalar(0.22);
+  if (lead.length() > 4) lead.setLength(4);
+  camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
+  camera.position.copy(camFocus).add(camOffset);
+  camera.lookAt(camFocus);
+  const shake = effects.trauma * effects.trauma * 0.45;
+  if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
+  camera.updateMatrixWorld();
+  sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
+  const light = updateWeather(dt, level.data.weather, level.data.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
+  lighting.update(dt, light, [...softBoxes, ...fires.lights], level.panels, camFocus, shadowReach);
+  lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
+
+  // crosshair X on the aim point, joined to the gun by a faint line (the bullet range)
+  cross.position.copy(aim);
+  crossMat.color.set(gun.reloading ? 0xffa030 : 0xffffff);
+  reloadRing.visible = gun.reloading;
+  if (gun.reloading) {
+    drawReloadRing(1 - gun.reloadLeft / gun.spec.reloadTime);
+    // to the right of the X on screen, one crosshair-width plus a small gap away
+    camRight.setFromMatrixColumn(camera.matrixWorld, 0);
+    reloadRing.position.copy(aim).addScaledVector(camRight, 0.75 * 1.1);
+  }
+  aimLine.visible = !showArc;
+  setAimLine(muzzle, aim);
+
+  netTimer += dt;
+  if (netTimer > 0.05) {
+    netTimer = 0;
+    const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a });
+  }
+
+  updateHud(dt);
+  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim });
+}
+if (new URLSearchParams(location.search).has('edit')) openEditor();
+requestAnimationFrame(frame);

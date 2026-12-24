@@ -1,0 +1,352 @@
+import * as THREE from 'three';
+import type { Level } from './level';
+
+export interface GunSpec {
+  name: string;
+  rpm: number;
+  magazine: number;
+  reloadTime: number; // s
+  spreadDeg: number; // random cone half-angle
+  craterRadius: number; // m of voxels removed per hit
+  tracer: number; // tracer colour
+  tracerWidth: number;
+}
+
+export const RIFLE: GunSpec = {
+  name: 'Assault rifle',
+  rpm: 1000,
+  magazine: 30,
+  reloadTime: 1.0,
+  spreadDeg: 2.2,
+  craterRadius: 0.4, // ~1 magazine per target
+  tracer: 0xffe08a,
+  tracerWidth: 0.035,
+};
+
+export const PISTOL: GunSpec = {
+  name: 'Pistol',
+  rpm: 200,
+  magazine: 8,
+  reloadTime: 1.0,
+  spreadDeg: 0, // dead accurate
+  craterRadius: 0.5,
+  tracer: 0xbfe6ff,
+  tracerWidth: 0.05,
+};
+
+/** Weapon slots: index i is bound to key i+1. */
+export const GUNS = [RIFLE, PISTOL];
+
+export const BULLET_SPEED = 110; // m/s
+
+export const GRENADE = {
+  cooldown: 40,
+  radius: 2.6,
+  maxRange: 18,
+};
+
+export const NADE_GRAVITY = 22;
+
+export interface BulletHit {
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  dir: THREE.Vector3;
+}
+
+interface Bullet {
+  pos: THREE.Vector3;
+  dir: THREE.Vector3;
+  left: number; // distance left before the crosshair limit
+  local: boolean;
+  crater: number;
+  mesh: THREE.Mesh;
+  travelled: number;
+}
+
+interface Nade {
+  id: string;
+  from: THREE.Vector3;
+  vel: THREE.Vector3;
+  pos: THREE.Vector3;
+  t: number;
+  T: number;
+  local: boolean;
+  mesh: THREE.Mesh;
+  landed: number; // time waiting at the end (remote only)
+}
+
+/** Magazine, fire rate and reload of one gun. */
+export class Gun {
+  ammo: number;
+  reloadLeft = 0;
+  private cooldown = 0;
+
+  constructor(readonly spec: GunSpec) {
+    this.ammo = spec.magazine;
+  }
+
+  get reloading() {
+    return this.reloadLeft > 0;
+  }
+
+  reload() {
+    if (!this.reloading && this.ammo < this.spec.magazine) this.reloadLeft = this.spec.reloadTime;
+  }
+
+  /** Full magazine, ready to fire. */
+  refill() {
+    this.ammo = this.spec.magazine;
+    this.reloadLeft = this.cooldown = 0;
+  }
+
+  /** Put away: an unfinished reload is lost. */
+  holster() {
+    this.reloadLeft = 0;
+  }
+
+  /** Advances timers; returns how many rounds to fire this frame. */
+  update(dt: number, trigger: boolean): number {
+    if (this.reloadLeft > 0) {
+      this.reloadLeft -= dt;
+      if (this.reloadLeft <= 0) {
+        this.reloadLeft = 0;
+        this.ammo = this.spec.magazine;
+      }
+    }
+    const interval = 60 / this.spec.rpm;
+    this.cooldown = Math.max(-interval, this.cooldown - dt);
+    let shots = 0;
+    while (trigger && !this.reloading && this.cooldown <= 0 && this.ammo > 0) {
+      this.cooldown += interval;
+      this.ammo--;
+      shots++;
+    }
+    if (!trigger && this.cooldown < 0) this.cooldown = 0;
+    if (this.ammo === 0 && !this.reloading) this.reload(); // auto-reload on empty
+    return shots;
+  }
+}
+
+// ---------- grenade ballistics (shared by the flight and the aim preview) ----------
+
+/** Launch velocity that lands on `to` after T seconds. */
+export function nadeVelocity(from: THREE.Vector3, to: THREE.Vector3, T: number): THREE.Vector3 {
+  const v = to.clone().sub(from).divideScalar(T);
+  v.y += 0.5 * NADE_GRAVITY * T;
+  return v;
+}
+
+/** Flight time for a throw of horizontal length `dist`. */
+export function nadeFlightTime(dist: number): number {
+  return 0.45 + dist * 0.035;
+}
+
+export function nadeAt(from: THREE.Vector3, vel: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 {
+  return out.copy(from).addScaledVector(vel, t).setY(from.y + vel.y * t - 0.5 * NADE_GRAVITY * t * t);
+}
+
+/** A grenade's centre never gets closer to the ground than this. */
+const NADE_RADIUS = 0.12;
+
+function aboveGround(level: Level, p: THREE.Vector3): THREE.Vector3 {
+  p.y = Math.max(p.y, level.terrain.under(p.x, p.z, p.y) + NADE_RADIUS);
+  return p;
+}
+
+/** First contact (target voxel, wall or floor) on the segment a→b, or null. */
+export function nadeSegmentHit(level: Level, a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 | null {
+  const seg = b.clone().sub(a);
+  const len = seg.length();
+  if (len < 1e-6) return null;
+  seg.divideScalar(len);
+  let best = level.raycastSolids(a, seg, len);
+  // stop just short of a cliff, so the point stays on the near side of it
+  const ground = level.terrain.raycast(a.clone().setY(a.y - NADE_RADIUS), seg, len);
+  best = Math.min(best, Math.max(0, ground - 0.02));
+  for (const t of level.targets) {
+    const h = t.raycast(a, seg, Math.min(len, best));
+    if (h && h.t < best) best = h.t;
+  }
+  if (best > len) return null;
+  const p = a.clone().addScaledVector(seg, best);
+  return aboveGround(level, p);
+}
+
+/**
+ * Samples the throw from→to (flight time T) into `out` and returns where it
+ * goes off: on the first contact, or at the end of its flight.
+ */
+export function predictNade(level: Level, from: THREE.Vector3, to: THREE.Vector3, T: number, out: THREE.Vector3[], steps = 48): THREE.Vector3 {
+  const vel = nadeVelocity(from, to, T);
+  out.length = 0;
+  out.push(from.clone());
+  let prev = from.clone();
+  for (let i = 1; i <= steps; i++) {
+    const p = nadeAt(from, vel, (T * i) / steps, new THREE.Vector3());
+    const hit = nadeSegmentHit(level, prev, p);
+    if (hit) {
+      out.push(hit);
+      return hit;
+    }
+    out.push(p);
+    prev = p;
+  }
+  return aboveGround(level, out[out.length - 1]);
+}
+
+/** Simulates bullets (with tracers) and grenades in flight. */
+export class Projectiles {
+  private bullets: Bullet[] = [];
+  private pools = new Map<GunSpec | null, THREE.Mesh[]>();
+  private nades: Nade[] = [];
+  private tracerGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0, -0.5);
+  private tracerMats = new Map<number, THREE.Material>();
+  private nadeGeo = new THREE.SphereGeometry(0.12, 12, 8);
+  private nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d5a2a, emissive: 0x220800 });
+  private tmp = new THREE.Vector3();
+
+  constructor(
+    private scene: THREE.Scene,
+    private level: Level,
+    private onBulletHit: (h: BulletHit, crater: number) => void,
+    private onBulletEnd: (p: THREE.Vector3) => void,
+    private onNadeDetonate: (id: string, p: THREE.Vector3) => void,
+  ) {}
+
+  private tracer(spec: GunSpec): THREE.Mesh {
+    let mat = this.tracerMats.get(spec.tracer);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color: spec.tracer, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
+      this.tracerMats.set(spec.tracer, mat);
+    }
+    const pool = this.pools.get(spec) ?? [];
+    this.pools.set(spec, pool);
+    const m = pool.pop() ?? new THREE.Mesh(this.tracerGeo, mat);
+    m.userData.spec = spec;
+    return m;
+  }
+
+  /**
+   * Fires one round from `from` towards `to`; it stops at `to` (the crosshair),
+   * or `extra` metres further when the crosshair sits on a target, so the
+   * rounds can keep chewing through the object they were aimed at.
+   */
+  fire(spec: GunSpec, from: THREE.Vector3, to: THREE.Vector3, local: boolean, spreadDeg = spec.spreadDeg, extra = 0) {
+    const dir = to.clone().sub(from);
+    const dist = dir.length();
+    if (dist < 0.05) return;
+    dir.divideScalar(dist);
+    if (spreadDeg > 0) {
+      const s = THREE.MathUtils.degToRad(spreadDeg);
+      dir.applyAxisAngle(THREE.Object3D.DEFAULT_UP, (Math.random() - 0.5) * 2 * s);
+      dir.y += (Math.random() - 0.5) * 2 * s;
+      dir.normalize();
+    }
+    const mesh = this.tracer(spec);
+    mesh.position.copy(from);
+    mesh.scale.set(spec.tracerWidth, spec.tracerWidth, 0.01);
+    mesh.lookAt(this.tmp.copy(from).add(dir)); // +Z forward; geometry trails along -Z
+    this.scene.add(mesh);
+    this.bullets.push({ pos: from.clone(), dir, left: dist + 0.25 + extra, local, crater: spec.craterRadius, mesh, travelled: 0 });
+  }
+
+  throwNade(id: string, from: THREE.Vector3, to: THREE.Vector3, T: number, local: boolean) {
+    const mesh = new THREE.Mesh(this.nadeGeo, this.nadeMat);
+    mesh.castShadow = true;
+    mesh.position.copy(from);
+    this.scene.add(mesh);
+    this.nades.push({ id, from: from.clone(), vel: nadeVelocity(from, to, T), pos: from.clone(), t: 0, T, local, mesh, landed: 0 });
+  }
+
+  /** Removes a remote grenade once its detonation arrives. */
+  removeNade(id: string) {
+    const i = this.nades.findIndex((n) => n.id === id);
+    if (i >= 0) {
+      this.scene.remove(this.nades[i].mesh);
+      this.nades.splice(i, 1);
+    }
+  }
+
+  clear() {
+    for (const b of this.bullets) this.scene.remove(b.mesh);
+    for (const n of this.nades) this.scene.remove(n.mesh);
+    this.bullets = [];
+    this.nades = [];
+  }
+
+  update(dt: number) {
+    for (let i = 0; i < this.bullets.length; i++) {
+      const b = this.bullets[i];
+      const step = Math.min(BULLET_SPEED * dt, b.left);
+      // nearest obstacle on this frame's segment
+      let hitT = this.level.raycastSolids(b.pos, b.dir, step);
+      let hitNormal: THREE.Vector3 | null = null;
+      for (const t of this.level.targets) {
+        const h = t.raycast(b.pos, b.dir, Math.min(step, hitT));
+        if (h && h.t < hitT) {
+          hitT = h.t;
+          hitNormal = h.normal;
+        }
+      }
+      const floorT = this.level.terrain.raycast(b.pos, b.dir, step);
+      let ended = false;
+      if (hitT <= step && hitT <= floorT) {
+        b.pos.addScaledVector(b.dir, hitT);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone() }, b.crater);
+        ended = true;
+      } else if (floorT <= step) {
+        b.pos.addScaledVector(b.dir, floorT);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: new THREE.Vector3(0, 1, 0), dir: b.dir.clone() }, b.crater);
+        ended = true;
+      } else {
+        b.pos.addScaledVector(b.dir, step);
+        b.left -= step;
+        b.travelled += step;
+        if (b.left <= 1e-4) {
+          this.onBulletEnd(b.pos.clone());
+          ended = true;
+        }
+      }
+      if (ended) {
+        this.scene.remove(b.mesh);
+        this.pools.get(b.mesh.userData.spec as GunSpec)?.push(b.mesh);
+        this.bullets.splice(i, 1);
+        i--;
+        continue;
+      }
+      b.mesh.position.copy(b.pos);
+      b.mesh.scale.z = Math.min(2.2, b.travelled);
+    }
+
+    for (let i = 0; i < this.nades.length; i++) {
+      const n = this.nades[i];
+      let detonate = false;
+      if (n.t < n.T) {
+        n.t = Math.min(n.T, n.t + dt);
+        const prev = this.tmp.copy(n.pos);
+        const next = nadeAt(n.from, n.vel, n.t, new THREE.Vector3());
+        const hit = nadeSegmentHit(this.level, prev, next);
+        n.pos.copy(hit ?? next);
+        if (hit || n.t >= n.T) {
+          aboveGround(this.level, n.pos);
+          detonate = true;
+          n.t = n.T;
+        }
+        n.mesh.position.copy(n.pos);
+        n.mesh.rotation.x += dt * 12;
+      } else {
+        n.landed += dt;
+      }
+      if (detonate && n.local) {
+        this.scene.remove(n.mesh);
+        this.nades.splice(i, 1);
+        i--;
+        this.onNadeDetonate(n.id, n.pos.clone());
+      } else if (!n.local && n.t >= n.T && n.landed > 1.5) {
+        this.scene.remove(n.mesh); // remote grenade: its impact message never came
+        this.nades.splice(i, 1);
+        i--;
+      }
+    }
+  }
+}

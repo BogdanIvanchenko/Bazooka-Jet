@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Voxel Co-op Shooter — prototype</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="hud">
+      <div id="bars"></div>
+      <div class="panel" id="top-left">
+        <div class="title">VOXEL CO-OP · PROTOTYPE</div>
+        <div id="targets">Targets 10 / 10</div>
+        <div id="net" class="dim">Connecting…</div>
+        <button id="edit-btn" type="button">Level editor (F2)</button>
+      </div>
+      <div class="panel" id="top-right">
+        <div id="fps" class="dim">-- fps</div>
+      </div>
+      <div class="panel" id="bottom-left">
+        <div id="slots"></div>
+        <div class="label" id="gun-label">ASSAULT RIFLE · 1000 RPM</div>
+        <div id="ammo"><span id="ammo-cur">30</span><span class="dim" id="ammo-max"> / 30</span></div>
+        <div class="bar"><div id="reload-bar"></div></div>
+        <div class="row">
+          <div>
+            <div class="label">GRENADE</div>
+            <div class="bar"><div id="nade-bar"></div></div>
+            <div id="nade-text" class="dim">Ready</div>
+          </div>
+          <div>
+            <div class="label">SPRINT</div>
+            <div class="bar"><div id="sprint-bar"></div></div>
+            <div id="sprint-text" class="dim">Ready</div>
+          </div>
+        </div>
+      </div>
+      <div class="panel" id="bottom-right">
+        <div><b>WASD</b> move · <b>Mouse</b> aim</div>
+        <div><b>Space</b> jump · <b>Shift</b> sprint</div>
+        <div><b>Space</b> → land → <b>Shift</b> slide-ram</div>
+        <div><b>LMB</b> fire · <b>R</b> reload</div>
+        <div><b>1 / 2</b> or <b>wheel</b> switch weapon</div>
+        <div><b>Hold RMB / G</b> aim grenade, release to throw</div>
+        <div><b>Enter</b> reset level</div>
+      </div>
+      <div id="banner" class="hidden"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

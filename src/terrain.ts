@@ -1,0 +1,1029 @@
+import * as THREE from 'three';
+import type { AreaDef, TerrainDef } from './leveldata';
+import { addGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
+import { cutaway } from './cutaway';
+import { paintColor, paintNoise, type TextureDef } from './paint';
+import { hash3, type RemovedVoxel } from './voxel';
+import { bounced } from './light';
+import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
+
+/** Fire can dig this far below the floor, or below the bottom of a pit, metres. Players can jump out of it. */
+export const DIG_DEPTH = 1.25;
+const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
+const DIG_SQUASH = 0.5; // craters are this much flatter than the blast that made them
+
+/** Gaps without the heights from–to. */
+function fillGap(g: Gaps, from: number, to: number): Gaps {
+  const out: Gaps = [];
+  for (let k = 0; k < g.length; k += 2) {
+    if (g[k] < from) out.push(g[k], Math.min(g[k + 1], from));
+    if (g[k + 1] > to) out.push(Math.max(g[k], to), g[k + 1]);
+  }
+  return out;
+}
+
+/** Which cells an area covers, and how much of its height each one gets (0–1). */
+export interface Mask {
+  x0: number;
+  z0: number;
+  w: number;
+  d: number;
+  f: Float32Array;
+}
+
+/**
+ * The ground: a square grid of columns, `res` per metre. Every area adds its
+ * height to the columns inside its outline, so areas can be stacked. The sculpted
+ * heights come on top and the sum is rounded to whole voxels. Without either it is
+ * the flat floor at y = 0.
+ *
+ * Holes make columns hollow: `h` is always the topmost surface, and `caves` lists the
+ * closed gaps below it. Nothing floats: ground that a hole cuts off completely is gone.
+ */
+export class Terrain {
+  readonly half: number;
+  readonly cell: number;
+  readonly n: number;
+  readonly h: Float32Array;
+  flat: boolean;
+  /** Painted colour of every column (RGB, and how much of it), if there is any. */
+  paint: Uint8Array<ArrayBuffer> | null = null;
+  private readonly caves = new Map<number, Gaps>();
+  /** Damage, once there is any. */
+  private damage: {
+    base: Float32Array;
+    floor: Float32Array;
+    loss: Int32Array;
+    caves: Map<number, Gaps>; // before the damage
+    near: Uint8Array | null; // columns where blasts cut out pockets …
+    cuts: Map<number, Gaps>; // … and what they took
+  } | null = null;
+  /** Voxels of cut-off ground on their way down, for whoever draws them. */
+  readonly fallen: RemovedVoxel[] = [];
+  private loose = false; // damaged since the last collapse()
+  private keep: Uint8Array | null = null; // how many standing objects hold each cell
+
+  /** `exact` leaves the heights unrounded. */
+  constructor(arena: number, readonly def: Pick<TerrainDef, 'res' | 'areas'> & Partial<TerrainDef>, sculpt: Sculpt | null, exact = false) {
+    this.half = arena / 2;
+    this.cell = 1 / def.res;
+    this.n = Math.ceil(arena * def.res - 1e-6);
+    this.h = new Float32Array(this.n * this.n);
+    let flat = true;
+    for (const a of def.areas) {
+      if (!a.h && !a.tex) continue;
+      const m = this.mask(a);
+      if (a.tex) this.layPaint(a.tex, m, a);
+      if (!a.h) continue;
+      for (let z = 0; z < m.d; z++)
+        for (let x = 0; x < m.w; x++) this.h[m.x0 + x + this.n * (m.z0 + z)] += a.h * m.f[x + m.w * z];
+    }
+    const limit = (v: number) => Math.min(GROUND_MAX, Math.max(GROUND_MIN, v));
+    const c = this.cell, extra = sculpt && !sculpt.empty ? sculpt : null;
+    for (let i = 0; i < this.h.length; i++) {
+      let v = limit(this.h[i]);
+      if (extra) v = limit(v + extra.at(((i % this.n) + 0.5) * c - this.half, (Math.floor(i / this.n) + 0.5) * c - this.half));
+      this.h[i] = exact ? v : Math.round(v * def.res) / def.res;
+      if (this.h[i]) flat = false;
+    }
+    this.flat = flat;
+    if (!def.holes?.length) return;
+    for (const [i, gaps] of holeGaps(def.holes, this.half, def.res, this.n)) this.setColumn(i, this.h[i], gaps);
+    if (def.rounds?.length) this.round(def.rounds);
+    this.dropLoose();
+  }
+
+  /**
+   * Evens out the ground in space, for the edges of holes: a voxel stays (or appears) if more than
+   * half of the voxels around it are ground. How far around depends on all the spots
+   * there together, so strokes blend. Works in tiles, all of them on the ground as it was.
+   */
+  private round(spots: RoundDef[]) {
+    const { n, cell: c, half } = this, size = Math.max(16, Math.round(8 / c));
+    const tiles = new Map<number, RoundDef[]>(), across = Math.ceil(n / size);
+    for (const s of spots) {
+      const at = (v: number) => Math.floor(this.clampIndex(v) / size);
+      for (let tz = at(s[2] - s[3]); tz <= at(s[2] + s[3]); tz++)
+        for (let tx = at(s[0] - s[3]); tx <= at(s[0] + s[3]); tx++) {
+          const k = tx + across * tz, list = tiles.get(k);
+          if (list) list.push(s);
+          else tiles.set(k, [s]);
+        }
+    }
+    const done: [number, number, Gaps | null][] = [];
+    for (const [k, list] of tiles) {
+      const x0 = (k % across) * size, z0 = Math.floor(k / across) * size;
+      const w = Math.min(size, n - x0), d = Math.min(size, n - z0);
+      const y0 = Math.floor(Math.min(...list.map((s) => s[1] - s[3])) / c), t = Math.ceil(Math.max(...list.map((s) => s[1] + s[3])) / c) - y0;
+      // how far around each voxel to look, in voxels
+      const reach = new Float32Array(w * d * t);
+      let pad = 0;
+      for (const [sx, sy, sz, r, softness, amount] of list) {
+        const b: Brush = { mode: 'smooth', radius: r, softness };
+        const lo = (v: number, from: number) => Math.max(0, Math.floor((v - r) / c) - from), hi = (v: number, from: number, m: number) => Math.min(m - 1, Math.ceil((v + r) / c) - from);
+        for (let z = lo(sz + half, z0); z <= hi(sz + half, z0, d); z++)
+          for (let x = lo(sx + half, x0); x <= hi(sx + half, x0, w); x++) {
+            const flat = Math.hypot((x0 + x + 0.5) * c - half - sx, (z0 + z + 0.5) * c - half - sz);
+            if (flat >= r) continue;
+            for (let y = lo(sy, y0); y <= hi(sy, y0, t); y++) {
+              const most = roundLimit(r) / c, i = x + w * (z + d * y);
+              const v = (amount / c) * brushWeight(b, Math.hypot(flat, (y0 + y + 0.5) * c - sy));
+              if (!v) continue;
+              if (reach[i] < most) reach[i] = most - (most - reach[i]) * (1 - v / most);
+              if (reach[i] > pad) pad = reach[i];
+            }
+          }
+      }
+      pad = Math.ceil(pad);
+      if (!pad) continue;
+      // running sums of the ground in the tile and around it
+      const W = w + 2 * pad + 1, D = d + 2 * pad + 1, H = t + 2 * pad + 1, sum = new Int32Array(W * D * H);
+      for (let z = 1; z < D; z++)
+        for (let x = 1; x < W; x++) {
+          const i = Math.min(n - 1, Math.max(0, x0 + x - 1 - pad)) + n * Math.min(n - 1, Math.max(0, z0 + z - 1 - pad));
+          const h = this.h[i], g = this.caves.get(i), o = x + W * z, layer = W * D;
+          let column = 0; // of this column alone
+          for (let y = 1; y < H; y++) {
+            if (this.solidIn(h, g, (y0 + y - 0.5 - pad) * c)) column++;
+            const q = o + layer * y;
+            sum[q] = column + sum[q - 1] + sum[q - W] - sum[q - W - 1];
+          }
+        }
+      const part = (x: number, y: number, z: number, m: number, l: number, k: number) => {
+        const ax = x + pad - m, bx = x + pad + m + 1, az = (z + pad - k) * W, bz = (z + pad + k + 1) * W, ay = (y + pad - l) * W * D, by = (y + pad + l + 1) * W * D;
+        return (sum[bx + bz + by] - sum[ax + bz + by] - sum[bx + az + by] + sum[ax + az + by] - sum[bx + bz + ay] + sum[ax + bz + ay] + sum[bx + az + ay] - sum[ax + az + ay]) / ((2 * m + 1) * (2 * l + 1) * (2 * k + 1));
+      };
+      // three crossed boxes are nearly a ball
+      const share = (x: number, y: number, z: number, m: number) => {
+        const k = Math.round(m * 0.65);
+        return (part(x, y, z, m, k, k) + part(x, y, z, k, m, k) + part(x, y, z, k, k, m)) / 3;
+      };
+      for (let z = 0; z < d; z++)
+        for (let x = 0; x < w; x++) {
+          const i = x0 + x + n * (z0 + z), g = this.caves.get(i);
+          let top = this.h[i], gaps: Gaps | null = null; // copies, once something changes
+          for (let y = 0; y < t; y++) {
+            const v = reach[x + w * (z + d * y)];
+            if (v < 0.5) continue;
+            const m = Math.floor(v), f = v - m, mid = (y0 + y + 0.5) * c, was = this.solidIn(this.h[i], g, mid);
+            const v1 = share(x, y, z, m) * (1 - f) + (f ? share(x, y, z, m + 1) * f : 0), now = v1 > 0.5;
+            if (now === was || Math.abs(v1 - 0.5) < 0.035) continue; // slopes keep their steps
+            gaps ??= g ? g.slice() : [];
+            const from = (y0 + y) * c, to = from + c;
+            if (!now) addGap(gaps, from, to);
+            else {
+              if (from >= top) {
+                if (from > top) addGap(gaps, top, from);
+                top = to;
+              } else gaps = fillGap(gaps, from, to);
+            }
+          }
+          if (gaps) done.push([i, top, gaps]);
+        }
+    }
+    for (const [i, top, gaps] of done) {
+      this.h[i] = top;
+      this.setColumn(i, top, gaps!);
+      this.flat = false;
+    }
+  }
+
+  private static patterns = new Map<string, Float32Array>();
+
+  /** Lays a texture on the ground: its colours, and its relief. Fades out in single voxels where the area does. */
+  private layPaint(t: TextureDef, m: Mask, a: Omit<AreaDef, 'h'>) {
+    const n = this.n, c = this.cell, cell = { x: c, y: c, z: c };
+    const key = [this.half, this.def.res, a.x, a.z, a.points.join(), t.size, t.grain, t.seed].join('/');
+    let noise = Terrain.patterns.get(key);
+    if (!noise) {
+      if (Terrain.patterns.size > 60) Terrain.patterns.clear();
+      Terrain.patterns.set(key, (noise = new Float32Array(m.w * m.d)));
+      for (let z = 0; z < m.d; z++) for (let x = 0; x < m.w; x++) noise[x + m.w * z] = paintNoise(t, (m.x0 + x + 0.5) * c - this.half, 0, (m.z0 + z + 0.5) * c - this.half, cell);
+    }
+    this.paint ??= new Uint8Array(n * n * 4);
+    for (let z = 0; z < m.d; z++)
+      for (let x = 0; x < m.w; x++) {
+        const f = m.f[x + m.w * z], v = noise[x + m.w * z], i = m.x0 + x + n * (m.z0 + z);
+        if (!f) continue;
+        this.h[i] += (v - 0.5) * t.relief * f;
+        const k = t.blend * Math.min(1, Math.max(0, f * 2.2 - hash3(m.x0 + x, 3, m.z0 + z, t.seed)));
+        if (k <= 0) continue;
+        const rgb = paintColor(t, v), p = this.paint, old = p[4 * i + 3] / 255, now = k + old * (1 - k);
+        const mix = (o: number, v: number) => Math.round((v * k + p[4 * i + o] * old * (1 - k)) / now);
+        p[4 * i] = mix(0, rgb >> 16);
+        p[4 * i + 1] = mix(1, (rgb >> 8) & 255);
+        p[4 * i + 2] = mix(2, rgb & 255);
+        p[4 * i + 3] = Math.round(now * 255);
+      }
+  }
+
+  /** Adds the heights from–to that are ground at a place. */
+  runs(x: number, z: number, out: number[]) {
+    const i = this.cellAt(x, z), c = i < 0 ? undefined : this.caves.get(i);
+    out.push(-Infinity, ...(c ?? []), i < 0 ? 0 : this.h[i]);
+  }
+
+  /** True if there are tunnels or caves. */
+  get hollow(): boolean {
+    return this.caves.size > 0;
+  }
+
+  /** Looks the same as another ground with the same grid? */
+  same(t: Terrain): boolean {
+    if (this.caves.size !== t.caves.size || this.h.some((v, i) => v !== t.h[i])) return false;
+    for (const [i, c] of this.caves) if (!sameGaps(c, t.caves.get(i))) return false;
+    return true;
+  }
+
+  /** A column of height `top` without the gaps; true if that changed it. */
+  private setColumn(i: number, top: number, gaps: Gaps): boolean {
+    const { h, caves } = openColumn(top, gaps), old = this.caves.get(i);
+    if (h === this.h[i] && sameGaps(caves ?? undefined, old)) return false;
+    this.h[i] = h;
+    if (caves) this.caves.set(i, caves);
+    else this.caves.delete(i);
+    this.flat = false;
+    return true;
+  }
+
+  private cellAt(x: number, z: number): number {
+    const ix = this.index(x), iz = this.index(z);
+    return ix < 0 || iz < 0 || ix >= this.n || iz >= this.n ? -1 : ix + this.n * iz;
+  }
+
+  /** Calls f for every column a circle touches. */
+  private around(x: number, z: number, r: number, f: (i: number) => void) {
+    const c = this.cell;
+    for (let iz = this.clampIndex(z - r); iz <= this.clampIndex(z + r); iz++) {
+      const z0 = iz * c - this.half, dz = z - Math.min(z0 + c, Math.max(z0, z));
+      for (let ix = this.clampIndex(x - r); ix <= this.clampIndex(x + r); ix++) {
+        const x0 = ix * c - this.half, dx = x - Math.min(x0 + c, Math.max(x0, x));
+        if (dx * dx + dz * dz < r * r) f(ix + this.n * iz);
+      }
+    }
+  }
+
+  private solidIn(h: number, c: Gaps | undefined, y: number): boolean {
+    if (y >= h) return false;
+    if (c) for (let k = 0; k < c.length; k += 2) if (y >= c[k] && y < c[k + 1]) return false;
+    return true;
+  }
+
+  /** Is this point inside the ground? */
+  solid(p: { x: number; y: number; z: number }): boolean {
+    const i = this.cellAt(p.x, p.z);
+    return i < 0 ? p.y < 0 : this.solidIn(this.h[i], this.caves.get(i), p.y);
+  }
+
+  /** Ground below a point: the floor of the tunnel it is in, else the same as `at`. */
+  under(x: number, z: number, y: number): number {
+    const i = this.caves.size ? this.cellAt(x, z) : -1, c = this.caves.get(i);
+    if (!c) return this.at(x, z);
+    let top = this.h[i];
+    for (let k = c.length - 2; k >= 0; k -= 2) {
+      // a point that is just inside the ceiling still belongs to the tunnel
+      if (y >= Math.min(c[k + 1] + 0.3, (c[k + 1] + top) / 2)) break;
+      top = c[k];
+    }
+    return top;
+  }
+
+  /** Height of the floor an object of a level stands on. */
+  floorOf(d: { x: number; z: number; y?: number }): number {
+    return d.y === undefined ? this.at(d.x, d.z) : this.under(d.x, d.z, d.y + 0.5);
+  }
+
+  /** Is there a tunnel or cave below this point? */
+  hollowAt(x: number, z: number): boolean {
+    return this.caves.has(this.cellAt(x, z));
+  }
+
+  /** The same ground with the tunnels cut open from above and the hills around them sloped back, to look into them. */
+  opened(): Terrain {
+    if (!this.caves.size) return this;
+    const t = new Terrain(this.half * 2, { res: this.def.res, areas: [] }, null);
+    t.h.set(this.h);
+    t.paint = this.paint;
+    t.flat = false;
+    // highest the ground may stay: a rim of 1 m, then rising 1 m every 2 m away from the tunnel
+    const n = this.n, cap = new Float32Array(n * n).fill(Infinity);
+    for (const [i, c] of this.caves) cap[i] = c[c.length - 2] + 1;
+    const from = (i: number, x: number, z: number, dx: number, dz: number) => {
+      if (x + dx < 0 || x + dx >= n || z + dz < 0 || z + dz >= n) return;
+      cap[i] = Math.min(cap[i], cap[i + dx + n * dz] + Math.hypot(dx, dz) * this.cell * 0.5);
+    };
+    for (const s of [-1, 1])
+      for (let k = 0; k < n * n; k++) {
+        const i = s < 0 ? k : n * n - 1 - k, x = i % n, z = Math.floor(i / n);
+        from(i, x, z, s, 0);
+        for (const dx of [-1, 0, 1]) from(i, x, z, dx, s);
+      }
+    for (let i = 0; i < cap.length; i++) if (cap[i] < t.h[i]) t.h[i] = Math.round(cap[i] * this.def.res) / this.def.res;
+    for (const [i, c] of this.caves) t.h[i] = c[c.length - 2];
+    return t;
+  }
+
+  /** Lowest ceiling over a circle, for a body whose middle is at height y; Infinity under the open sky. */
+  ceiling(x: number, z: number, r: number, y: number): number {
+    let best = Infinity;
+    if (this.caves.size) this.around(x, z, r, (i) => {
+      const c = this.caves.get(i);
+      if (c) for (let k = 0; k < c.length; k += 2) if (y >= c[k] && y < c[k + 1]) best = Math.min(best, c[k + 1]);
+    });
+    return best;
+  }
+
+  /** Is there ground between the heights y0 and y1 under a circle? */
+  blocks(x: number, z: number, r: number, y0: number, y1: number): boolean {
+    if (!this.caves.size) return this.highest(x, z, r) > y0;
+    let hit = false;
+    this.around(x, z, r, (i) => {
+      if (hit || this.h[i] <= y0) return;
+      const c = this.caves.get(i);
+      let free = false;
+      if (c) for (let k = 0; k < c.length; k += 2) if (c[k] <= y0 + 1e-6 && c[k + 1] >= y1 - 1e-6) free = true;
+      hit = !free;
+    });
+    return hit;
+  }
+
+  /** Lowest tunnel floor and highest ceiling in a rectangle, or null without tunnels. */
+  caveRange(minX: number, maxX: number, minZ: number, maxZ: number): [number, number] | null {
+    if (!this.caves.size) return null;
+    let lo = Infinity, hi = -Infinity;
+    const e = 1e-4;
+    for (let z = this.clampIndex(minZ + e); z <= this.clampIndex(maxZ - e); z++)
+      for (let x = this.clampIndex(minX + e); x <= this.clampIndex(maxX - e); x++) {
+        const c = this.caves.get(x + this.n * z);
+        if (!c) continue;
+        lo = Math.min(lo, c[0]);
+        hi = Math.max(hi, c[c.length - 1]);
+      }
+    return lo < Infinity ? [lo, hi] : null;
+  }
+
+  /** After damage, once per frame: lets cut-off ground fall. */
+  collapse() {
+    if (this.loose) this.dropLoose();
+    this.loose = false;
+  }
+
+  /**
+   * Removes ground that hangs in the air: parts above a gap that no neighbour connects to the
+   * ground below. Like the damage itself, the result doesn't depend on the order of the hits.
+   */
+  private dropLoose() {
+    const { caves, h, n } = this;
+    if (!caves.size) return;
+    /** Part k of a column (0 = the ground below all gaps): from, to. */
+    const from = (c: Gaps | undefined, k: number) => (k ? c![2 * k - 1] : -Infinity);
+    const to = (i: number, c: Gaps | undefined, k: number) => (c && 2 * k < c.length ? c[2 * k] : h[i]);
+    const held = new Map<number, Uint8Array>();
+    const queue: [number, number][] = [];
+    const hold = (i: number, k: number) => {
+      let s = held.get(i);
+      if (!s) held.set(i, (s = new Uint8Array(caves.get(i)!.length / 2 + 1)));
+      if (s[k]) return;
+      s[k] = 1;
+      queue.push([i, k]);
+    };
+    const near = [0, 0, 0, 0]; // neighbours of the cell given to look(), -1 outside
+    const look = (i: number) => {
+      const x = i % n;
+      near[0] = x ? i - 1 : -1;
+      near[1] = x < n - 1 ? i + 1 : -1;
+      near[2] = i >= n ? i - n : -1;
+      near[3] = i < n * (n - 1) ? i + n : -1;
+    };
+    for (const [i, c] of caves) {
+      look(i);
+      let deep = -Infinity;
+      for (const j of near) if (j >= 0) deep = Math.max(deep, to(j, caves.get(j), 0));
+      for (let k = 1; k <= c.length / 2; k++) if (this.keep?.[i] || from(c, k) < deep) hold(i, k);
+    }
+    for (let q = queue.pop(); q; q = queue.pop()) {
+      const [i, k] = q, c = caves.get(i), a = from(c, k), b = to(i, c, k);
+      look(i);
+      for (const j of near) {
+        const d = caves.get(j);
+        if (d) for (let m = 1; m <= d.length / 2; m++) if (from(d, m) < b && to(j, d, m) > a) hold(j, m);
+      }
+    }
+    for (const [i, c] of [...caves]) {
+      const s = held.get(i);
+      if (s && s.indexOf(0, 1) < 0) continue;
+      const gaps = c.slice();
+      let lost = false;
+      for (let k = 1; k <= c.length / 2; k++) {
+        if (s?.[k]) continue;
+        lost = true;
+        const a = from(c, k), b = to(i, c, k);
+        addGap(gaps, a, b);
+        if (!this.damage) continue;
+        let cuts = this.damage.cuts.get(i);
+        if (!cuts) this.damage.cuts.set(i, (cuts = []));
+        addGap(cuts, a, b);
+        this.crumbs(i, this.fallen, (y) => y > a && y < b);
+      }
+      if (lost) this.setColumn(i, h[i], gaps);
+    }
+  }
+
+  /** Loose voxels for the parts of a column that `gone` picks. */
+  private crumbs(i: number, out: RemovedVoxel[], gone: (y: number) => boolean, top = this.h[i], low = -Infinity) {
+    const c = this.cell, x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
+    const base = this.damage?.base[i] ?? top;
+    for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - DIG_DEPTH - 1); y -= c) {
+      if (!gone(y)) continue;
+      const shade = 0.8 + 0.4 * Math.random();
+      const p = this.paint, own = p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
+      const [R, G, B] = own ?? (y > base - c ? [74, 77, 83] : [96, 84, 70]);
+      for (let e = 0; e < 2; e++)
+        out.push({
+          x: x + (Math.random() - 0.5) * c, y, z: z + (Math.random() - 0.5) * c,
+          color: (Math.round(R * shade) << 16) | (Math.round(G * shade) << 8) | Math.round(B * shade),
+        });
+    }
+  }
+
+  private index(v: number): number {
+    return Math.floor((v + this.half) / this.cell);
+  }
+  private clampIndex(v: number): number {
+    return Math.min(this.n - 1, Math.max(0, this.index(v)));
+  }
+
+  /** Ground height at a point (0 outside the arena). */
+  at(x: number, z: number): number {
+    if (this.flat) return 0;
+    const ix = this.index(x), iz = this.index(z);
+    return ix < 0 || iz < 0 || ix >= this.n || iz >= this.n ? 0 : this.h[ix + this.n * iz];
+  }
+
+  /** Lowest and highest ground in a rectangle. */
+  range(minX: number, maxX: number, minZ: number, maxZ: number): [number, number] {
+    if (this.flat) return [0, 0];
+    let lo = Infinity, hi = -Infinity;
+    const e = 1e-4; // a rectangle that only touches a cell doesn't cover it
+    for (let z = this.clampIndex(minZ + e); z <= this.clampIndex(maxZ - e); z++)
+      for (let x = this.clampIndex(minX + e); x <= this.clampIndex(maxX - e); x++) {
+        const v = this.h[x + this.n * z];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    return [lo, hi];
+  }
+
+  /** Highest surface under a circle that is no higher than `limit` (tunnel floors count), or -Infinity. */
+  highest(x: number, z: number, r: number, limit = Infinity): number {
+    if (this.flat) return limit >= 0 ? 0 : -Infinity;
+    let best = -Infinity;
+    const c = this.cell;
+    for (let iz = this.clampIndex(z - r); iz <= this.clampIndex(z + r); iz++) {
+      const z0 = iz * c - this.half, dz = z - Math.min(z0 + c, Math.max(z0, z));
+      for (let ix = this.clampIndex(x - r); ix <= this.clampIndex(x + r); ix++) {
+        let v = this.h[ix + this.n * iz];
+        if (v > limit && this.caves.size) {
+          const g = this.caves.get(ix + this.n * iz);
+          if (g) for (let k = g.length - 2; k >= 0 && v > limit; k -= 2) v = g[k];
+        }
+        if (v <= best || v > limit) continue;
+        const x0 = ix * c - this.half, dx = x - Math.min(x0 + c, Math.max(x0, x));
+        if (dx * dx + dz * dz < r * r) best = v;
+      }
+    }
+    return best;
+  }
+
+  /** Distance along a ray to the ground (top or side of a column), or Infinity. */
+  raycast(o: THREE.Vector3, d: THREE.Vector3, max: number): number {
+    const plane = d.y < 0 ? Math.max(0, -o.y / d.y) : Infinity; // the floor outside the grid, y = 0
+    if (this.flat) return plane <= max ? plane : Infinity;
+    let t0 = 0, t1 = max;
+    for (const [p, v] of [[o.x, d.x], [o.z, d.z]]) {
+      if (Math.abs(v) < 1e-9) {
+        if (Math.abs(p) >= this.half) return plane <= max ? plane : Infinity;
+        continue;
+      }
+      const a = (-this.half - p) / v, b = (this.half - p) / v;
+      t0 = Math.max(t0, Math.min(a, b));
+      t1 = Math.min(t1, Math.max(a, b));
+    }
+    if (t0 >= t1 || plane < t0) return plane <= max ? plane : Infinity;
+    // walk the columns under the ray
+    const c = this.cell;
+    let x = this.clampIndex(o.x + d.x * (t0 + 1e-6)), z = this.clampIndex(o.z + d.z * (t0 + 1e-6));
+    const sx = d.x > 0 ? 1 : -1, sz = d.z > 0 ? 1 : -1;
+    const dx = Math.abs(d.x) < 1e-9 ? Infinity : c / Math.abs(d.x), dz = Math.abs(d.z) < 1e-9 ? Infinity : c / Math.abs(d.z);
+    let nx = dx === Infinity ? Infinity : ((x + (sx > 0 ? 1 : 0)) * c - this.half - o.x) / d.x;
+    let nz = dz === Infinity ? Infinity : ((z + (sz > 0 ? 1 : 0)) * c - this.half - o.z) / d.z;
+    let t = t0;
+    while (t < t1) {
+      const h = this.h[x + this.n * z];
+      const end = Math.min(nx, nz, t1);
+      const gaps = this.caves.size ? this.caves.get(x + this.n * z) : undefined;
+      const y = o.y + d.y * t;
+      if (gaps && y < h - 1e-5) {
+        let k = 0;
+        while (k < gaps.length && (y < gaps[k] - 1e-5 || y > gaps[k + 1] + 1e-5)) k += 2;
+        if (k === gaps.length) return t; // side of a column
+        const y1 = o.y + d.y * end;
+        if (d.y < 0 && y1 <= gaps[k]) return Math.max(t, (gaps[k] - o.y) / d.y); // floor of a tunnel
+        if (d.y > 0 && y1 >= gaps[k + 1]) return Math.max(t, (gaps[k + 1] - o.y) / d.y); // its ceiling
+      } else if (y < h - 1e-5) return t; // side of a column
+      else if (d.y < 0 && o.y + d.y * end <= h) return Math.max(t, (h - o.y) / d.y); // its top
+      t = end;
+      if (nx < nz) {
+        x += sx;
+        nx += dx;
+      } else {
+        z += sz;
+        nz += dz;
+      }
+      if (x < 0 || z < 0 || x >= this.n || z >= this.n) break;
+    }
+    return t1 < max && plane <= max ? Math.max(plane, t1) : Infinity;
+  }
+
+  // ---------- damage ----------
+
+  /**
+   * Blows a crater. Columns that reach over the blast sink by the height of what it took
+   * out, so cliffs crumble instead of getting caves. Only close to a tunnel does it cut out
+   * a pocket, else shooting in a tunnel would lower the hill above it.
+   *
+   * Every column only remembers the deepest crater bottom (`floor`) and the total height
+   * blown out of it (`loss`), so the result doesn't depend on the order of the hits.
+   */
+  dig(c: THREE.Vector3, radius: number, seed: number, out?: RemovedVoxel[]): boolean {
+    const n = this.n;
+    const d = (this.damage ??= {
+      base: this.h.slice(), floor: new Float32Array(n * n).fill(Infinity), loss: new Int32Array(n * n),
+      caves: new Map(this.caves), near: this.nearCaves(), cuts: new Map(),
+    });
+    const r = Math.max(radius, 1.25 * this.cell), reach = r * 1.2; // at least one voxel deep
+    if (Math.abs(c.x) > this.half + reach || Math.abs(c.z) > this.half + reach) return false;
+    let changed = false;
+    for (let iz = this.clampIndex(c.z - reach); iz <= this.clampIndex(c.z + reach); iz++)
+      for (let ix = this.clampIndex(c.x - reach); ix <= this.clampIndex(c.x + reach); ix++) {
+        const lim = r * (0.8 + 0.4 * hash3(ix, iz, 0, seed));
+        const x = (ix + 0.5) * this.cell - this.half, z = (iz + 0.5) * this.cell - this.half;
+        const k = lim * lim - (x - c.x) ** 2 - (z - c.z) ** 2;
+        if (k <= 0) continue;
+        const i = ix + n * iz, tall = Math.sqrt(k);
+        const before = this.h[i], gaps = this.caves.get(i);
+        if (d.near?.[i]) {
+          let cuts = d.cuts.get(i);
+          if (!cuts) d.cuts.set(i, (cuts = []));
+          addGap(cuts, c.y - tall * DIG_SQUASH, c.y + tall);
+          if (!this.settle(i)) continue;
+          changed = true;
+          if (out) this.crumbs(i, out, (y) => this.solidIn(before, gaps, y) && !this.solidIn(this.h[i], this.caves.get(i), y), before, c.y - reach);
+          continue;
+        }
+        if (c.y - tall > d.base[i]) continue; // went off above it
+        d.floor[i] = Math.min(d.floor[i], c.y - tall * DIG_SQUASH);
+        d.loss[i] += Math.round(tall * 2000); // whole millimetres add up the same in any order
+        if (!this.settle(i)) continue;
+        changed = true;
+        if (out) this.crumbs(i, out, () => true, before, this.h[i]);
+      }
+    if (changed) this.loose = true;
+    return changed;
+  }
+
+  /** Columns within CARVE_NEAR of a tunnel. */
+  private nearCaves(): Uint8Array | null {
+    if (!this.caves.size) return null;
+    const n = this.n, r = Math.round(CARVE_NEAR / this.cell);
+    const row = new Uint8Array(n * n), out = new Uint8Array(n * n);
+    for (const i of this.caves.keys()) {
+      const x = i % n;
+      row.fill(1, i - Math.min(r, x), i + Math.min(r, n - 1 - x) + 1);
+    }
+    for (let x = 0; x < n; x++)
+      for (let z = 0, until = -1; z < n; z++) {
+        for (let k = z === 0 ? 0 : z + r; k <= Math.min(n - 1, z + r); k++) if (row[x + n * k]) until = k + r;
+        if (z <= until) out[x + n * z] = 1;
+      }
+    return out;
+  }
+
+  /** Recomputes a damaged column; true if its height changed. */
+  private settle(i: number): boolean {
+    const d = this.damage!;
+    const b = d.base[i];
+    if (d.near?.[i]) {
+      const caves = d.caves.get(i), cuts = d.cuts.get(i), gaps = caves?.slice() ?? [];
+      if (cuts && !this.keep?.[i]) {
+        const deepest = Math.min(0, b, caves?.[0] ?? 0) - DIG_DEPTH, res = this.def.res;
+        for (let k = 0; k < cuts.length; k += 2) addGap(gaps, Math.round(Math.max(deepest, cuts[k]) * res) / res, Math.round(cuts[k + 1] * res) / res);
+      }
+      return this.setColumn(i, b, gaps);
+    }
+    let v = b;
+    if (d.floor[i] < b && !this.keep?.[i]) {
+      v = Math.max(d.floor[i], b - d.loss[i] / 1000, Math.min(0, b) - DIG_DEPTH);
+      v = Math.min(b, Math.round(v * this.def.res) / this.def.res);
+    }
+    if (v === this.h[i]) return false;
+    this.h[i] = v;
+    this.flat = false;
+    return true;
+  }
+
+  /** An object starts (+1) or stops (-1) standing here. The ground under it holds while it does. */
+  hold(box: THREE.Box3, by: 1 | -1) {
+    this.keep ??= new Uint8Array(this.n * this.n);
+    const e = 1e-4;
+    for (let z = this.clampIndex(box.min.z + e); z <= this.clampIndex(box.max.z - e); z++)
+      for (let x = this.clampIndex(box.min.x + e); x <= this.clampIndex(box.max.x - e); x++) {
+        const i = x + this.n * z;
+        this.keep[i] += by;
+        if (this.damage) this.settle(i);
+      }
+    if (by < 0 && this.damage) this.loose = true;
+  }
+
+  /** Undoes all damage and forgets the objects. */
+  restore() {
+    if (this.damage) {
+      this.h.set(this.damage.base);
+      this.caves.clear();
+      for (const [i, c] of this.damage.caves) this.caves.set(i, c);
+      this.flat = !this.caves.size && this.h.every((v) => v === 0);
+    }
+    this.damage = this.keep = null;
+    this.fallen.length = 0;
+    this.loose = false;
+  }
+
+  // ---------- areas ----------
+
+  private static cache = new Map<string, Mask>();
+
+  mask(a: Omit<AreaDef, 'h'>): Mask {
+    const key = `${this.half}/${this.def.res}/${a.x}/${a.z}/${a.slope}/${a.points.join()}`;
+    let m = Terrain.cache.get(key);
+    if (!m) {
+      if (Terrain.cache.size > 200) Terrain.cache.clear();
+      Terrain.cache.set(key, (m = this.buildMask(a)));
+    }
+    return m;
+  }
+
+  /** The ground a sculpting brush at (x, z) reaches. */
+  brushMask(b: Brush, x: number, z: number): Mask {
+    const x0 = this.clampIndex(x - b.radius), z0 = this.clampIndex(z - b.radius);
+    const w = this.clampIndex(x + b.radius) - x0 + 1, d = this.clampIndex(z + b.radius) - z0 + 1;
+    const f = new Float32Array(w * d), at = (i: number) => (i + 0.5) * this.cell - this.half;
+    for (let k = 0; k < d; k++) for (let i = 0; i < w; i++) f[i + w * k] = brushWeight(b, Math.hypot(at(x0 + i) - x, at(z0 + k) - z));
+    return { x0, z0, w, d, f };
+  }
+
+  private buildMask(a: Omit<AreaDef, 'h'>): Mask {
+    const pts = a.points.map(([x, z]) => [x + a.x, z + a.z]);
+    const c = this.cell, half = this.half;
+    const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+    const x0 = Math.max(0, this.index(Math.min(...xs))), z0 = Math.max(0, this.index(Math.min(...zs)));
+    const w = Math.max(0, Math.min(this.n - 1, this.index(Math.max(...xs))) - x0 + 1);
+    const d = Math.max(0, Math.min(this.n - 1, this.index(Math.max(...zs))) - z0 + 1);
+    const f = new Float32Array(w * d);
+    for (let iz = 0; iz < d; iz++) {
+      // scan line through the cell centres; non-zero winding, so crossing loops stay filled
+      const z = (z0 + iz + 0.5) * c - half;
+      const cross: [number, number][] = [];
+      pts.forEach(([ax, az], i) => {
+        const [bx, bz] = pts[(i + 1) % pts.length];
+        if (az <= z !== bz <= z) cross.push([ax + ((z - az) / (bz - az)) * (bx - ax), bz > az ? 1 : -1]);
+      });
+      cross.sort((p, q) => p[0] - q[0]);
+      let k = 0, wind = 0;
+      for (let ix = 0; ix < w; ix++) {
+        const x = (x0 + ix + 0.5) * c - half;
+        while (k < cross.length && cross[k][0] <= x) wind += cross[k++][1];
+        if (wind) f[ix + w * iz] = a.slope > 0 ? smooth(Math.min(1, edgeDistance(pts, x, z) / a.slope)) : 1;
+      }
+    }
+    // round off the creases where the falloffs of different edges meet
+    if (a.slope > 0) blurInside(f, w, d, Math.round((a.slope * 0.2) / c));
+    return { x0, z0, w, d, f };
+  }
+
+  // ---------- meshes ----------
+
+  /** Part of the ground: tops merged into big rectangles, plus the cliffs between cells; with `rim` also those towards the floor around the arena. */
+  geometry(cx0: number, cx1: number, cz0: number, cz1: number, rim = false): THREE.BufferGeometry {
+    const q = new Quads();
+    const { n, h, half, cell } = this;
+    const edge = (i: number) => Math.min(half, i * cell - half);
+    const w = cx1 - cx0;
+    const done = new Uint8Array(w * (cz1 - cz0));
+    for (let z = cz0; z < cz1; z++)
+      for (let x = cx0; x < cx1; x++) {
+        const at = (a: number, b: number) => a - cx0 + w * (b - cz0);
+        if (done[at(x, z)]) continue;
+        const y = h[x + n * z];
+        let x1 = x + 1;
+        while (x1 < cx1 && !done[at(x1, z)] && h[x1 + n * z] === y) x1++;
+        let z1 = z + 1;
+        grow: for (; z1 < cz1; z1++) for (let k = x; k < x1; k++) if (done[at(k, z1)] || h[k + n * z1] !== y) break grow;
+        for (let k = z; k < z1; k++) done.fill(1, at(x, k), at(x1, k));
+        q.top(edge(x), edge(x1), edge(z), edge(z1), y);
+      }
+    for (const alongZ of [true, false]) {
+      const [i0, i1, k0, k1] = alongZ ? [cx0, cx1, cz0, cz1] : [cz0, cz1, cx0, cx1];
+      for (let i = rim ? i0 : Math.max(1, i0); i < i1 + Number(rim && i1 === n); i++) {
+        // cliffs on grid line i, merged while both sides keep their height
+        const cell = (i: number, k: number) => (i < 0 || i >= n ? -1 : alongZ ? i + n * k : k + n * i); // -1: outside
+        const low = (k: number) => h[cell(i - 1, k)] ?? 0;
+        const high = (k: number) => h[cell(i, k)] ?? 0;
+        for (let k = k0; k < k1; ) {
+          if (this.caves.size) {
+            const p = cell(i - 1, k), o = cell(i, k);
+            const c = this.caves.get(p), e = this.caves.get(o);
+            if (c || e) {
+              hollowSide(low(k), c, high(k), e, (y0, y1) => q.side(alongZ, edge(i), edge(k), edge(k + 1), y0, y1, 1));
+              hollowSide(high(k), e, low(k), c, (y0, y1) => q.side(alongZ, edge(i), edge(k), edge(k + 1), y0, y1, -1));
+              k++;
+              continue;
+            }
+          }
+          const a = low(k), b = high(k), from = k;
+          do k++;
+          while (k < k1 && low(k) === a && high(k) === b && !(this.caves.size && (this.caves.has(cell(i - 1, k)) || this.caves.has(cell(i, k)))));
+          if (a !== b) q.side(alongZ, edge(i), edge(from), edge(k), Math.min(a, b), Math.max(a, b), a > b ? 1 : -1);
+        }
+      }
+    }
+    if (this.caves.size)
+      for (let z = cz0; z < cz1; z++)
+        for (let x = cx0; x < cx1; ) {
+          const c = this.caves.get(x + n * z), from = x++;
+          if (!c) continue;
+          while (x < cx1 && sameGaps(c, this.caves.get(x + n * z))) x++;
+          for (let k = 0; k < c.length; k += 2) {
+            q.top(edge(from), edge(x), edge(z), edge(z + 1), c[k]);
+            q.bottom(edge(from), edge(x), edge(z), edge(z + 1), c[k + 1]);
+          }
+        }
+    return q.build();
+  }
+
+  /** The cells whose gaps differ from an earlier state. */
+  changedCaves(old: ReadonlyMap<number, Gaps>): number[] {
+    const out: number[] = [];
+    for (const [i, c] of this.caves) if (!sameGaps(c, old.get(i))) out.push(i);
+    for (const i of old.keys()) if (!this.caves.has(i)) out.push(i);
+    return out;
+  }
+  get gaps(): ReadonlyMap<number, Gaps> {
+    return this.caves;
+  }
+
+  /** Square sheet of cell tops with a texture stretched over it (scorch marks). */
+  drape(cx: number, y: number, cz: number, size: number, lift: number): THREE.BufferGeometry {
+    const q = new Quads();
+    const uv: number[] = [];
+    const lo = (c: number) => this.clampIndex(c - size), hi = (c: number) => this.clampIndex(c + size);
+    for (let z = lo(cz); z <= hi(cz); z++)
+      for (let x = lo(cx); x <= hi(cx); x++) {
+        const a = Math.max(cx - size, x * this.cell - this.half), b = Math.min(cx + size, (x + 1) * this.cell - this.half);
+        const c = Math.max(cz - size, z * this.cell - this.half), d = Math.min(cz + size, (z + 1) * this.cell - this.half);
+        if (b <= a || d <= c) continue;
+        q.top(a, b, c, d, this.under((x + 0.5) * this.cell - this.half, (z + 0.5) * this.cell - this.half, y + 0.3) + lift);
+        const U = (v: number) => (v - cx + size) / (2 * size), V = (v: number) => (v - cz + size) / (2 * size);
+        uv.push(U(a), V(c), U(a), V(d), U(b), V(d), U(b), V(c));
+      }
+    return q.build().setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  }
+
+  /** Thin sheet lying on the ground over an area (editor highlight), fainter where the area has less effect. */
+  patch(m: Mask, lift: number): THREE.BufferGeometry {
+    const q = new Quads();
+    const shade: number[] = [];
+    const { cell, half, n } = this;
+    for (let z = 0; z < m.d; z++)
+      for (let x = 0; x < m.w; ) {
+        if (!m.f[x + m.w * z]) {
+          x++;
+          continue;
+        }
+        const level = (i: number) => Math.ceil(m.f[i + m.w * z] * 12);
+        const from = x, y = this.h[m.x0 + x + n * (m.z0 + z)], k = level(x);
+        while (x < m.w && level(x) === k && this.h[m.x0 + x + n * (m.z0 + z)] === y) x++;
+        const z0 = (m.z0 + z) * cell - half;
+        q.top((m.x0 + from) * cell - half, (m.x0 + x) * cell - half, z0, z0 + cell, y + lift);
+        for (let i = 0; i < 4; i++) shade.push(1, 1, 1, 0.15 + (0.85 * k) / 12);
+      }
+    return q.build().setAttribute('color', new THREE.Float32BufferAttribute(shade, 4));
+  }
+}
+
+const TILE = 64; // cells per side
+
+/** The meshes of the ground. Only tiles whose heights changed are built again. */
+export class GroundMesh {
+  readonly group = new THREE.Group();
+  private tiles: THREE.Mesh[] = [];
+  private built = new Float32Array(0);
+  private builtCaves: ReadonlyMap<number, Gaps> = new Map();
+  private layout = '';
+
+  constructor(private readonly mat: THREE.Material) {}
+
+  private add(g: THREE.BufferGeometry): THREE.Mesh {
+    const m = new THREE.Mesh(g, this.mat);
+    m.receiveShadow = m.castShadow = true;
+    this.group.add(m);
+    return m;
+  }
+
+  /** With `rim`, the arena has no walls around it and the floor goes on. */
+  sync(t: Terrain, rim: boolean) {
+    const { n, h, half } = t;
+    const layout = `${half}/${n}/${rim}`, fresh = layout !== this.layout;
+    const across = Math.ceil(n / TILE);
+    if (fresh) {
+      for (const m of this.group.children) (m as THREE.Mesh).geometry.dispose();
+      this.group.clear();
+      this.layout = layout;
+      this.tiles = Array.from({ length: across * across }, () => this.add(new THREE.BufferGeometry()));
+      // floor under and behind the outer walls
+      const q = new Quads(), out = half + (rim ? 150 : 4);
+      q.top(-out, out, -out, -half, 0);
+      q.top(-out, out, half, out, 0);
+      q.top(-out, -half, -half, half, 0);
+      q.top(half, out, -half, half, 0);
+      this.add(q.build()).castShadow = false;
+    }
+    const old = this.built;
+    const caves = new Set<number>(); // tiles with changed tunnels, and those that draw the sides towards them
+    if (!fresh)
+      for (const i of t.changedCaves(this.builtCaves)) {
+        const x = i % n, z = Math.floor(i / n), tile = (a: number, b: number) => caves.add(Math.floor(a / TILE) + across * Math.floor(b / TILE));
+        tile(x, z);
+        if (x + 1 < n) tile(x + 1, z);
+        if (z + 1 < n) tile(x, z + 1);
+      }
+    this.tiles.forEach((m, i) => {
+      const x0 = (i % across) * TILE, z0 = Math.floor(i / across) * TILE;
+      const x1 = Math.min(n, x0 + TILE), z1 = Math.min(n, z0 + TILE);
+      // a tile also draws the cliffs towards the cells before it
+      const changed = () => {
+        for (let z = Math.max(0, z0 - 1); z < z1; z++) for (let k = Math.max(0, x0 - 1) + n * z; k < x1 + n * z; k++) if (old[k] !== h[k]) return true;
+        return false;
+      };
+      if (!fresh && !caves.has(i) && !changed()) return;
+      m.geometry.dispose();
+      m.geometry = t.geometry(x0, x1, z0, z1, rim);
+    });
+    this.built = h.slice();
+    this.builtCaves = new Map(t.gaps);
+  }
+}
+
+/** Heights where column a has ground and its neighbour b has none. */
+function hollowSide(ha: number, a: Gaps | undefined, hb: number, b: Gaps | undefined, face: (y0: number, y1: number) => void) {
+  const parts = (h: number, c: Gaps = []) => [-Infinity, ...c, h];
+  const air = [...(b ?? []), hb, Infinity], ground = parts(ha, a);
+  for (let i = 0; i < ground.length; i += 2)
+    for (let k = 0; k < air.length; k += 2) {
+      const y0 = Math.max(ground[i], air[k]), y1 = Math.min(ground[i + 1], air[k + 1]);
+      if (y1 > y0) face(y0, y1);
+    }
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** Box blur (two passes) that keeps the outline and the peak of the mask. */
+function blurInside(f: Float32Array, w: number, d: number, r: number) {
+  if (r < 1) return;
+  const inside = f.map((v) => (v > 0 ? 1 : 0));
+  const peak = f.reduce((m, v) => Math.max(m, v), 0);
+  const line = new Float32Array(Math.max(w, d));
+  const run = (start: number, step: number, n: number) => {
+    let sum = 0;
+    for (let i = 0; i < Math.min(r, n); i++) sum += f[start + i * step];
+    for (let i = 0; i < n; i++) {
+      if (i + r < n) sum += f[start + (i + r) * step];
+      if (i - r - 1 >= 0) sum -= f[start + (i - r - 1) * step];
+      line[i] = sum / (2 * r + 1);
+    }
+    for (let i = 0; i < n; i++) f[start + i * step] = line[i];
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (let z = 0; z < d; z++) run(z * w, 1, w);
+    for (let x = 0; x < w; x++) run(x, w, d);
+  }
+  let top = 0;
+  for (let i = 0; i < f.length; i++) {
+    f[i] = inside[i] ? Math.max(1e-4, f[i]) : 0; // still part of the area, however low
+    top = Math.max(top, f[i]);
+  }
+  if (top) for (let i = 0; i < f.length; i++) f[i] *= peak / top;
+}
+
+/** Distance from a point to the nearest edge of a closed outline. */
+export function edgeDistance(pts: number[][], x: number, z: number): number {
+  let best = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[(i + 1) % pts.length];
+    const vx = bx - ax, vz = bz - az;
+    const len = vx * vx + vz * vz;
+    const t = len ? Math.min(1, Math.max(0, ((x - ax) * vx + (z - az) * vz) / len)) : 0;
+    best = Math.min(best, (ax + vx * t - x) ** 2 + (az + vz * t - z) ** 2);
+  }
+  return Math.sqrt(best);
+}
+
+export class Quads {
+  private readonly pos: number[] = [];
+  private readonly nor: number[] = [];
+
+  top(x0: number, x1: number, z0: number, z1: number, y: number) {
+    if (x1 <= x0 || z1 <= z0) return;
+    this.pos.push(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0);
+    for (let i = 0; i < 4; i++) this.nor.push(0, 1, 0);
+  }
+  /** The same, seen from below. */
+  bottom(x0: number, x1: number, z0: number, z1: number, y: number) {
+    if (x1 <= x0 || z1 <= z0) return;
+    this.pos.push(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1);
+    for (let i = 0; i < 4; i++) this.nor.push(0, -1, 0);
+  }
+  /** Vertical face on x = at (alongZ) or z = at, from a to b along the other axis; `sign` is where it looks. */
+  side(alongZ: boolean, at: number, a: number, b: number, y0: number, y1: number, sign: number) {
+    if (alongZ !== sign > 0) [a, b] = [b, a]; // keeps the front face outside
+    const p = (u: number, y: number) => (alongZ ? [at, y, u] : [u, y, at]);
+    this.pos.push(...p(a, y0), ...p(a, y1), ...p(b, y1), ...p(b, y0));
+    for (let i = 0; i < 4; i++) this.nor.push(alongZ ? sign : 0, 0, alongZ ? 0 : sign);
+  }
+  build(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    const idx: number[] = [];
+    for (let v = 0; v < this.pos.length / 3; v += 4) idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
+    g.setIndex(idx);
+    return g;
+  }
+}
+
+/**
+ * Ground material. The texture, hazard stripe, lamp pools and editor grid are all
+ * drawn from the world position, so they follow the terrain; raised and dug
+ * ground also shows its voxels.
+ */
+export function groundMaterial(map: THREE.Texture) {
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 } };
+  const mat = new THREE.MeshLambertMaterial({ map });
+  mat.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, uniforms, bounced);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vP; varying vec3 vN; uniform float uHalf;')
+      .replace('#include <uv_vertex>', `#include <uv_vertex>
+        vP = position; vN = normal;
+        vec2 gUv = abs(normal.y) > 0.5 ? position.xz : vec2(position.x + position.z, position.y);
+        vMapUv = (gUv + uHalf + 4.0) * uHalf / (2.0 * uHalf + 8.0);`);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted; // cells per side
+        float gridLine(vec2 p) {
+          vec2 d = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), 1e-5);
+          return 1.0 - min(min(d.x, d.y), 1.0);
+        }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        if (vN.y < 0.5 || abs(vP.y) > 0.01) {
+          vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001);
+          float r = fract(sin(dot(c, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+          vec3 tint = vN.y < 0.5 ? vec3(3.4, 2.9, 2.4) : vec3(clamp(1.35 + vP.y * 0.12, 0.6, 2.2));
+          diffuseColor.rgb *= tint * (0.82 + 0.36 * r);
+        }
+        if (uPainted > 0 && vN.y > -0.5 && max(abs(vP.x), abs(vP.z)) < uHalf + 0.001) {
+          vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001);
+          ivec2 last = ivec2(uPainted - 1);
+          vec4 p = texelFetch(uPaint, clamp(ivec2(c.xz), ivec2(0), last), 0);
+          if (vN.y < 0.5) {
+            // cliffs show the pattern of the ground behind them
+            vec4 q = texelFetch(uPaint, clamp(ivec2(c.xz - vN.xz * abs(mod(c.y, 16.0) - 8.0)), ivec2(0), last), 0);
+            if (q.a > 0.3) p.rgb = q.rgb;
+            p.rgb *= 0.88;
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, p.rgb, p.a);
+        }`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        if (vN.y > 0.5) {
+          vec2 a = abs(vP.xz);
+          float m = max(a.x, a.y);
+          if (m > uHalf - 0.85 && m < uHalf - 0.6) gl_FragColor.rgb = vec3(0.1441, 0.0908, 0.0060) * uSun[2].w;
+          vec2 q = abs(a - uHalf * 0.54545);
+          if (min(length(q), length(a)) < 3.2) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.0423, 0.1441, 0.2159) * uSun[2].w, 0.08);
+          if (uGrid > 0.0 && m < uHalf) {
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.4), 0.09 * gridLine(vP.xz / uGrid));
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 0.32, 0.05), 0.12 * (1.0 - min(min(a.x / fwidth(vP.x), a.y / fwidth(vP.z)), 1.0)));
+          }
+        }`);
+  };
+  return { mat: cutaway(mat, 'ground'), uniforms };
+}

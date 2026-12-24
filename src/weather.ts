@@ -1,0 +1,252 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { LightingDef, WeatherDef } from './leveldata';
+import { LAMPS, bounced, hazeLamps } from './light';
+import { SKYLINE, type Skyline } from './skyline';
+
+const MOST = 14000; // drops at full amount
+const MOST_SPLASHES = 2600;
+const HIGH = 18; // metres of air that is filled with it
+const FLASH = 0.55; // seconds
+
+/** Colour of light that falls on things in the air. */
+export function airLight(def: LightingDef, out: THREE.Color): THREE.Color {
+  return out.set(def.ambientColor).multiplyScalar(0.6 * def.ambient).add(new THREE.Color(def.sunColor).multiplyScalar(0.5 * def.sun));
+}
+
+/** Where the wind blows to, metres per second. */
+export function windOf(w: WeatherDef | null, out = new THREE.Vector3()): THREE.Vector3 {
+  if (!w) return out.set(0, 0, 0);
+  const a = THREE.MathUtils.degToRad(w.turn);
+  return out.set(Math.sin(a) * w.wind, 0, Math.cos(a) * w.wind);
+}
+
+function cloud(n: number, shape: THREE.BufferGeometry): THREE.InstancedBufferGeometry {
+  const g = new THREE.InstancedBufferGeometry(), seeds = new Float32Array(n * 4);
+  for (let i = 0; i < seeds.length; i++) seeds[i] = Math.random();
+  g.index = shape.index;
+  g.setAttribute('position', shape.getAttribute('position'));
+  g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+  g.instanceCount = 0;
+  return g;
+}
+
+/** Rain, snow, sand and lightning. The drops fill a block of air that moves with the view. */
+export class Weather {
+  private readonly shared = {
+    uSky: bounced.uSky, uSkyK: bounced.uSkyK, uLamp: { value: hazeLamps.data }, uCount: { value: 0 }, uMid: { value: new THREE.Vector3() }, uRoom: { value: new THREE.Vector3(1, HIGH, 1) },
+    uLit: { value: new THREE.Color() }, uColor: { value: new THREE.Color() }, uTime: { value: 0 }, uSea: { value: -1e6 }, uSize: { value: 1 },
+  };
+  private readonly drops: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly splashes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private bolt: THREE.Mesh | null = null;
+  private readonly boltMat = new THREE.MeshBasicMaterial();
+  private wait = 1.5; // until the next lightning
+  private age = 99; // of the last one
+  private readonly wind = new THREE.Vector3();
+  /** How far the wind has carried the mist. */
+  readonly drift = new THREE.Vector3();
+  /** Lightning struck here. */
+  onStrike: (p: THREE.Vector3) => void = () => {};
+
+  constructor(private readonly scene: THREE.Scene) {
+    const quad = new THREE.PlaneGeometry(1, 1);
+    const common = { transparent: true, depthWrite: false, side: THREE.DoubleSide };
+    const lamps = /* glsl */ `
+      ${LAMPS}
+      ${SKYLINE}
+      uniform vec3 uMid, uRoom, uLit, uColor; uniform float uTime, uSea, uSize;
+      vec3 litAt(vec3 p) {
+        vec3 c = uLit;
+        for (int i = 0; i < int(uCount); i++) {
+          vec3 v = p - uLamp[i * 3].xyz;
+          float d2 = dot(v, v), r = uLamp[i * 3].w;
+          if (d2 < r * r) c += uLamp[i * 3 + 1].rgb * beam(i, p) * 0.05 / (d2 + 1.0);
+        }
+        return c * uColor;
+      }`;
+    const end = /* glsl */ `
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>`;
+    this.drops = new THREE.Mesh(cloud(MOST, quad), new THREE.ShaderMaterial({
+      ...common,
+      uniforms: { ...this.shared, uShift: { value: new THREE.Vector3() }, uWay: { value: new THREE.Vector3(0, -1, 0) }, uLong: { value: 0.5 }, uWide: { value: 0.02 }, uSway: { value: 0 }, uAlpha: { value: 0.4 } },
+      vertexShader: /* glsl */ `
+        attribute vec4 aSeed; varying vec4 vColor;
+        uniform vec3 uShift, uWay; uniform float uLong, uWide, uSway, uAlpha;
+        ${lamps}
+        void main() {
+          vec3 p = aSeed.xyz * uRoom + uShift * (0.8 + 0.4 * aSeed.w), from = uMid - uRoom * 0.5;
+          p = mod(p - from, uRoom) + from;
+          p += uSway * vec3(sin(uTime * 1.3 + aSeed.w * 40.0), 0.3 * sin(uTime * 1.9 + aSeed.x * 40.0), cos(uTime * 1.1 + aSeed.y * 40.0));
+          vec3 to = p - cameraPosition; float away = length(to);
+          vec2 e = abs(p.xz - uMid.xz) / (uRoom.xz * 0.5);
+          float a = smoothstep(5.0, 11.0, away) * (1.0 - smoothstep(0.8, 1.0, max(e.x, e.y)));
+          if (a <= 0.0 || p.y < max(skyAt(p.xz), uSea)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          float s = uSize * (0.7 + 0.6 * aSeed.w);
+          vec3 up = uWay, side;
+          if (uLong <= uWide * 1.01) { up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); side = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); }
+          else side = normalize(cross(uWay, to));
+          vColor = vec4(litAt(p), a * uAlpha);
+          gl_Position = projectionMatrix * viewMatrix * vec4(p + (up * position.y * uLong + side * position.x * max(uWide, away * 0.0011 / uSize)) * s, 1.0);
+        }`,
+      fragmentShader: `varying vec4 vColor; void main() { gl_FragColor = vColor;
+${end}
+}`,
+    }));
+    this.splashes = new THREE.Mesh(cloud(MOST_SPLASHES, quad.clone().rotateX(-Math.PI / 2)), new THREE.ShaderMaterial({
+      ...common,
+      uniforms: { ...this.shared },
+      vertexShader: /* glsl */ `
+        attribute vec4 aSeed; varying vec4 vColor; varying vec3 vAt;
+        ${lamps}
+        float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+          float t = uTime * (2.2 + aSeed.w) + aSeed.z * 9.0, turn = floor(t), k = fract(t);
+          vec2 p = (vec2(rnd(aSeed.xy + turn * 0.013), rnd(aSeed.yx + turn * 0.017)) - 0.5) * uRoom.xz + uMid.xz;
+          float y = max(skyAt(p), uSea) + 0.03;
+          vAt = vec3(position.xz * 2.0, k);
+          vColor = vec4(litAt(vec3(p.x, y, p.y)), 0.5 * (1.0 - k));
+          gl_Position = projectionMatrix * viewMatrix * vec4(vec3(p.x, y, p.y) + position * uSize * (0.08 + 0.26 * k), 1.0);
+        }`,
+      fragmentShader: `varying vec4 vColor; varying vec3 vAt; void main() {
+        float r = max(abs(vAt.x), abs(vAt.y)); // a square ring that opens up
+        if (r < vAt.z * 0.75) discard;
+        gl_FragColor = vColor;
+${end}
+}`,
+    }));
+    for (const m of [this.drops, this.splashes]) {
+      m.frustumCulled = m.visible = false;
+      m.renderOrder = 20;
+      scene.add(m);
+    }
+  }
+
+  /** Forgets lightning that is under way. */
+  clear() {
+    this.age = 99;
+    this.wait = 1.5;
+    this.dropBolt();
+  }
+
+  /** Call every frame. Returns the light of the level with what the weather does to it. */
+  update(dt: number, w: WeatherDef | null, def: LightingDef, focus: THREE.Vector3, reach: number, sky: Skyline, sea: number): LightingDef {
+    windOf(w, this.wind);
+    this.drift.addScaledVector(this.wind, dt);
+    const s = this.shared, cover = bounced.uCover.value;
+    cover.w = w?.cover ?? 0;
+    this.drops.visible = !!w && w.amount > 0;
+    this.splashes.visible = !!w && w.kind === 'rain' && w.amount > 0;
+    if (!w) {
+      this.dropBolt();
+      return def;
+    }
+    const c = new THREE.Color(w.kind === 'rain' ? 0 : w.color);
+    cover.set(c.r, c.g, c.b, w.cover);
+    bounced.uWet.value = Number(w.kind === 'rain');
+
+    const now = this.mix(def, w);
+    this.lightning(dt, w, focus, sky, now);
+    s.uTime.value += dt;
+    s.uCount.value = hazeLamps.count;
+    s.uSea.value = sea;
+    s.uSize.value = w.size;
+    s.uColor.value.set(w.color);
+    airLight(now, s.uLit.value);
+    s.uRoom.value.set(2 * reach, HIGH, 2 * reach);
+    s.uMid.value.set(focus.x, focus.y + HIGH / 2 - 2, focus.z - reach * 0.1);
+    const u = this.drops.material.uniforms, v = this.wind.clone();
+    v.y = -w.speed * { rain: 17, snow: 1.5, sand: 0.5 }[w.kind];
+    if (w.kind === 'sand') v.multiply(new THREE.Vector3(w.speed, 1, w.speed));
+    u.uShift.value.addScaledVector(v, dt);
+    u.uWay.value.copy(v).normalize();
+    u.uLong.value = { rain: 0.55 * Math.sqrt(w.speed), snow: 0.075, sand: 0.05 + 0.02 * Math.hypot(v.x, v.z) }[w.kind];
+    u.uWide.value = { rain: 0.018, snow: 0.075, sand: 0.035 }[w.kind];
+    u.uSway.value = { rain: 0, snow: 0.3, sand: 0.35 }[w.kind];
+    u.uAlpha.value = { rain: 0.38, snow: 0.95, sand: 0.75 }[w.kind];
+    this.drops.geometry.instanceCount = Math.round(MOST * w.amount);
+    this.splashes.geometry.instanceCount = Math.round(MOST_SPLASHES * w.amount);
+    return now;
+  }
+
+  /** Dust, or rain and snow in the air, as mist. */
+  private mix(def: LightingDef, w: WeatherDef): LightingDef {
+    if (!w.haze) return { ...def };
+    const share = w.haze / (w.haze + def.fog), color = new THREE.Color(def.fogColor).lerp(new THREE.Color(w.color), share);
+    return {
+      ...def, fog: 1 - (1 - def.fog) * (1 - w.haze), fogHeight: Math.max(def.fogHeight, w.kind === 'sand' ? 9 : 6),
+      fogPatches: THREE.MathUtils.lerp(def.fogPatches, w.kind === 'sand' ? 0.75 : 0.35, share), fogColor: `#${color.getHexString()}`,
+    };
+  }
+
+  private lightning(dt: number, w: WeatherDef, focus: THREE.Vector3, sky: Skyline, now: LightingDef) {
+    this.age += dt;
+    if (w.bolts) {
+      this.wait = Math.min(this.wait, 100 / w.bolts) - dt;
+      if (this.wait <= 0) {
+        this.wait = (60 / w.bolts) * (0.4 + 1.2 * Math.random());
+        this.strike(focus, sky);
+      }
+    } else this.dropBolt();
+    if (this.age > FLASH || !w.bolts) {
+      this.dropBolt();
+      return;
+    }
+    // two or three quick pulses that die away
+    const t = this.age / FLASH, k = (1 - t) ** 2 * (0.55 + 0.45 * Math.cos(this.age * 42)) * w.boltPower;
+    const blend = (a: string, x: number) => `#${new THREE.Color(a).lerp(new THREE.Color(w.boltColor), Math.min(1, x)).getHexString()}`;
+    now.ambient += 1.6 * k;
+    now.sun += 2.2 * k;
+    now.ambientColor = blend(now.ambientColor, k * 1.5);
+    now.sunColor = blend(now.sunColor, k * 2);
+    now.background = blend(now.background, k * 0.25);
+    if (this.bolt) {
+      this.bolt.visible = this.age < 0.4 && k > 0.12 * w.boltPower;
+      this.boltMat.color.set(w.boltColor).multiplyScalar(2 + 10 * k);
+    }
+  }
+
+  private dropBolt() {
+    if (!this.bolt) return;
+    this.scene.remove(this.bolt);
+    this.bolt.geometry.dispose();
+    this.bolt = null;
+  }
+
+  /** A crooked line of blocks from the sky to a place in view. */
+  private strike(focus: THREE.Vector3, sky: Skyline) {
+    this.dropBolt();
+    const lim = Math.max(1, sky.half - 1), near = (v: number, r: number) => THREE.MathUtils.clamp(v + (Math.random() - 0.5) * 2 * r, -lim, lim);
+    const x = near(focus.x, 13), z = near(focus.z - 4, 10), hit = new THREE.Vector3(x, Math.max(sky.at(x, z), this.shared.uSea.value), z);
+    const parts: THREE.BufferGeometry[] = [], up = new THREE.Vector3(0, 1, 0);
+    const line = (from: THREE.Vector3, climb: number, thick: number, lean: THREE.Vector3) => {
+      const p = from.clone();
+      for (let y = 0; y < climb; ) {
+        const step = 0.7 + Math.random() * 1.1, q = p.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.6 + lean.x, step, (Math.random() - 0.5) * 1.6 + lean.z));
+        const way = q.clone().sub(p), long = way.length();
+        parts.push(new THREE.BoxGeometry(thick, long + thick * 0.6, thick)
+          .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, way.normalize())).translate((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2));
+        // thin side arms point down again
+        if (thick > 0.1 && Math.random() < 0.3) {
+          const arm = q.clone(), side = new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
+          for (let i = 0; i < 3; i++) {
+            const e = arm.clone().addScaledVector(side, 0.5 + Math.random() * 0.6).add(new THREE.Vector3(0, -0.5 - Math.random() * 0.5, 0)), d = e.clone().sub(arm), l = d.length();
+            parts.push(new THREE.BoxGeometry(0.05, l, 0.05).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, d.normalize())).translate((arm.x + e.x) / 2, (arm.y + e.y) / 2, (arm.z + e.z) / 2));
+            arm.copy(e);
+          }
+        }
+        p.copy(q);
+        y += step;
+      }
+    };
+    line(hit, 26, 0.13, new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, -0.35));
+    this.bolt = new THREE.Mesh(mergeGeometries(parts), this.boltMat);
+    this.bolt.frustumCulled = false;
+    this.scene.add(this.bolt);
+    for (const g of parts) g.dispose();
+    this.age = 0;
+    this.onStrike(hit);
+
+  }
+}

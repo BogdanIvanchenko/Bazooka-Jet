@@ -1,0 +1,433 @@
+import * as THREE from 'three';
+import { VoxelTarget, type RemovedVoxel } from './voxel';
+import { VoxelWall, type WallMaterials } from './wall';
+import { glowMaterial, glowUniforms, type GlowPanel } from './glow';
+import { paintedShape } from './shapes';
+import { applyPaint } from './paint';
+import { Flow } from './flow';
+import { Skyline } from './skyline';
+import { WALL_COLOR, type LevelData, type SpawnDef, type TerrainDef, type WallDef } from './leveldata';
+import { Sculpt } from './sculpt';
+import { DIG_DEPTH, GroundMesh, Terrain, groundMaterial } from './terrain';
+import { PLAYER_RADIUS } from './character';
+import { cutaway } from './cutaway';
+
+/** Walls lower than this get no glowing trim. */
+const TRIM_MIN_HEIGHT = 0.6;
+/** Does a wall have the orange strip? */
+export const hasTrim = (d: WallDef) => d.trim !== false && d.h >= TRIM_MIN_HEIGHT && d.glow?.style !== 'all' && !d.tex?.relief;
+/** Highest ledge a player walks up without jumping, metres. */
+export const STEP = 0.25;
+/** Room a player needs above their feet, metres. */
+export const BODY = 1.6;
+
+/** Water deeper than this carries players, or stops them, metres. */
+export const DEEP = 1.1;
+
+/** Indestructible boxes: the outer walls. */
+export interface Solid {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  bottom: number;
+  /** World height of its top. */
+  height: number;
+}
+
+function overlaps(s: Solid, x: number, z: number, r: number): boolean {
+  if (x + r <= s.minX || x - r >= s.maxX || z + r <= s.minZ || z - r >= s.maxZ) return false;
+  const cx = Math.max(s.minX, Math.min(x, s.maxX));
+  const cz = Math.max(s.minZ, Math.min(z, s.maxZ));
+  return (cx - x) ** 2 + (cz - z) ** 2 < r * r;
+}
+
+function floorTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#2b2e33';
+  g.fillRect(0, 0, 256, 256);
+  // metal plates with seams and a few rivets / stains
+  for (let y = 0; y < 2; y++)
+    for (let x = 0; x < 2; x++) {
+      const v = 40 + Math.floor(Math.random() * 10);
+      g.fillStyle = `rgb(${v},${v + 3},${v + 7})`;
+      g.fillRect(x * 128 + 3, y * 128 + 3, 122, 122);
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      for (const [rx, ry] of [[10, 10], [118, 10], [10, 118], [118, 118]]) g.fillRect(x * 128 + rx - 2, y * 128 + ry - 2, 4, 4);
+    }
+  for (let i = 0; i < 1400; i++) {
+    g.fillStyle = `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,255,255'},${Math.random() * 0.05})`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+export class Level {
+  readonly targets: VoxelTarget[] = [];
+  readonly walls: VoxelWall[] = [];
+  private solids: Solid[] = [];
+  /** Half-size of the playable square, metres. */
+  arena = 22;
+  data!: LevelData;
+  terrain!: Terrain;
+  /** The ground that is drawn: `terrain`, or the same with its tunnels cut open (editor). */
+  view!: Terrain;
+  private terrainHit = false;
+  /** Water that flows from the water blocks. */
+  readonly flow: Flow;
+  readonly sky = new Skyline();
+  private skyWait = 0; // until it is worked out again, once something changed
+  private skyOld = true;
+  private skyFlow = 0;
+  private readonly outer = new THREE.Group(); // outer walls
+  private readonly group = new THREE.Group(); // inner walls
+  private readonly targetMat = cutaway(new THREE.MeshLambertMaterial({ vertexColors: true }), 'lambert');
+  private readonly floor = groundMaterial(floorTexture());
+  private readonly ground = new GroundMesh(this.floor.mat);
+  private readonly trimMat = cutaway(new THREE.MeshBasicMaterial({ color: 0xff8a2a }), 'basic');
+  private readonly outerMat = new THREE.MeshLambertMaterial({ color: WALL_COLOR });
+  private readonly wallMats = new Map<string, THREE.MeshLambertMaterial>();
+  private readonly glowMats: THREE.Material[] = [];
+  private readonly scene: THREE.Scene;
+
+  constructor(scene: THREE.Scene, data: LevelData) {
+    this.scene = scene;
+    this.flow = new Flow(scene);
+    scene.add(this.ground.group, this.outer, this.group);
+    this.load(data);
+  }
+
+  /** Replaces everything with another level, undamaged. */
+  load(data: LevelData) {
+    this.data = data;
+    this.clearTargets();
+    this.clearWalls();
+    for (const m of this.wallMats.values()) m.dispose();
+    this.wallMats.clear();
+    for (const m of this.glowMats) m.dispose();
+    this.glowMats.length = 0;
+    this.arena = data.arena / 2;
+    this.setTerrain(data.terrain);
+    this.buildWalls();
+    this.spawnTargets();
+    this.runWater();
+  }
+
+  /** Lets the water blocks flow until all of it is where it ends up. */
+  private runWater() {
+    this.skyOld = true;
+    this.skyWait = 0;
+    this.flow.start(
+      { half: this.arena, solids: (x, z) => this.solidsAt(x, z), sea: this.data.water?.level ?? -Infinity },
+      this.data.springs.map((s) => ({ ...s, base: this.terrain.floorOf(s) })),
+    );
+    this.flow.solve(400);
+  }
+
+  /** Heights from–to that are solid at a place. */
+  private solidsAt(x: number, z: number): number[] {
+    const out: number[] = [];
+    this.terrain.runs(x, z, out);
+    for (const w of this.walls) w.runs(x, z, out);
+    for (const t of this.targets) t.runs(x, z, out);
+    return out;
+  }
+
+  /** Something was damaged around c: water may find a new way, and rain gets to new places. */
+  touched(c: THREE.Vector3, r: number) {
+    this.flow.invalidate(c, r);
+    this.skyOld = true;
+  }
+
+  /** Call every frame in play. */
+  updateAir(dt: number) {
+    this.flow.update(dt);
+    this.skyWait -= dt;
+    if (!this.data.weather || !(this.skyOld || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
+    this.skyFlow = this.flow.version;
+    this.skyOld = false;
+    this.skyWait = 0.3;
+    const tops = [...this.walls, ...this.targets.filter((t) => t.alive)];
+    this.sky.build(this.arena, (x, z) => this.terrain.at(x, z), tops.map((t) => ({ box: t.box, top: (x: number, z: number) => {
+      const runs: number[] = [];
+      t.runs(x, z, runs);
+      return runs.at(-1) ?? -Infinity;
+    } })), this.flow);
+  }
+
+  /** Rebuilds the ground and outer walls. The editor uses this alone, on a level without objects. */
+  setTerrain(def: TerrainDef, sculpt = Sculpt.decode(def.sculpt), openTunnels = false) {
+    for (const o of this.outer.children) (o as THREE.Mesh).geometry.dispose();
+    this.outer.clear();
+    const A = this.arena;
+    const t = (this.terrain = new Terrain(A * 2, def, sculpt));
+    this.floor.uniforms.uHalf.value = A;
+    this.floor.uniforms.uCell.value = t.cell;
+    this.floor.uniforms.uPaint.value?.dispose();
+    this.floor.uniforms.uPaint.value = null;
+    this.floor.uniforms.uPainted.value = t.paint ? t.n : 0;
+    if (t.paint) {
+      const p = new THREE.DataTexture(t.paint, t.n, t.n);
+      p.colorSpace = THREE.SRGBColorSpace;
+      p.needsUpdate = true;
+      this.floor.uniforms.uPaint.value = p;
+    }
+    this.view = openTunnels ? t.opened() : t;
+    this.ground.sync(this.view, !this.data.border);
+    this.terrainHit = false;
+
+    this.solids = [];
+    if (!this.data.border) return;
+    // outer walls stay 2.4 m above the ground next to them and reach down into pits and craters
+    const w = 1, L = A * 2 + w * 2, e = t.cell;
+    const side = (x: number, z: number, sx: number, sz: number, near: [number, number]) =>
+      this.addBox({ x, z, sx, sz }, Math.min(0, near[0]) - DIG_DEPTH, Math.max(0, near[1]) + 2.4);
+    const near = (...at: [number, number, number, number]): [number, number] => {
+      const [lo, hi] = t.range(...at);
+      return [Math.min(lo, t.caveRange(...at)?.[0] ?? lo), hi];
+    };
+    this.solids = [
+      side(0, -A - w / 2, L, w, near(-A, A, -A, -A + e)),
+      side(0, A + w / 2, L, w, near(-A, A, A - e, A)),
+      side(-A - w / 2, 0, w, L, near(-A, -A + e, -A, A)),
+      side(A + w / 2, 0, w, L, near(A - e, A, -A, A)),
+    ];
+  }
+
+  /** How far the water reaches from the middle: up to the outer walls, else out of sight. */
+  get shore(): number {
+    return this.data.border ? this.arena : 1000;
+  }
+
+  /** Editor grid drawn on the ground, metres between lines (0 = off). */
+  set grid(step: number) {
+    this.floor.uniforms.uGrid.value = step;
+  }
+
+  private buildWalls() {
+    for (const d of this.data.walls) {
+      const w = this.makeWall(d);
+      this.walls.push(w);
+      this.group.add(w.group);
+    }
+  }
+
+  /** Light of the glowing walls. */
+  get panels(): GlowPanel[] {
+    return this.walls.flatMap((w) => w.panels);
+  }
+
+  private clearWalls() {
+    for (const w of this.walls) w.dispose();
+    this.walls.length = 0;
+    this.group.clear();
+  }
+
+  /**
+   * A wall stands on the ground at its centre and is filled down to the lowest ground under
+   * it. Its foundation goes as deep as fire can dig there, so craters don't leave it hanging. Above
+   * a tunnel it ends at the ceiling instead, and the ground under it holds.
+   */
+  private makeWall(d: WallDef): VoxelWall {
+    let mat = this.wallMats.get(d.color);
+    if (!mat) this.wallMats.set(d.color, (mat = cutaway(new THREE.MeshLambertMaterial({ color: d.color }), 'lambert')));
+    const base = this.terrain.floorOf(d), inside = base < this.terrain.at(d.x, d.z);
+    const at = [d.x - d.sx / 2, d.x + d.sx / 2, d.z - d.sz / 2, d.z + d.sz / 2] as const;
+    const [low] = this.terrain.range(...at), caves = this.terrain.caveRange(...at);
+    const roof = caves?.[1] ?? Infinity, above = !inside && roof <= low;
+    const bottom = above ? roof : Math.min(0, low, base, inside ? caves![0] : 0) - DIG_DEPTH, top = base + d.h;
+    const box = new THREE.Box3(new THREE.Vector3(d.x - d.sx / 2, bottom, d.z - d.sz / 2), new THREE.Vector3(d.x + d.sx / 2, top, d.z + d.sz / 2));
+    if (above) this.terrain.hold(box, 1);
+    const mats: WallMaterials = { body: mat, voxels: this.targetMat, trim: this.trimMat }, u = glowUniforms();
+    if (d.glow || d.tex) {
+      mats.body = cutaway(glowMaterial(u, { color: d.color }), 'glow');
+      mats.voxels = cutaway(glowMaterial(u, { vertexColors: true }), 'glow');
+      this.glowMats.push(mats.body, mats.voxels);
+    }
+    const w = new VoxelWall(box, parseInt(d.color.slice(1), 16), 1 / this.data.objectRes, mats, hasTrim(d) ? top - 0.3 - bottom : null, d.glow, base, d.tex);
+    w.glow?.apply(u);
+    applyPaint(u, d.tex);
+    u.uGlowMin.value.copy(w.origin);
+    u.uGlowCell.value.copy(w.cell);
+    return w;
+  }
+
+  /** One outer wall. */
+  private addBox(d: { x: number; z: number; sx: number; sz: number }, bottom: number, top: number): Solid {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(d.sx, top - bottom, d.sz), this.outerMat);
+    m.position.set(d.x, (top + bottom) / 2, d.z);
+    m.castShadow = m.receiveShadow = true;
+    const t = new THREE.Mesh(new THREE.BoxGeometry(d.sx + 0.02, 0.08, d.sz + 0.02), this.trimMat);
+    t.position.set(d.x, top - 0.3, d.z);
+    this.outer.add(m, t);
+    return { minX: d.x - d.sx / 2, maxX: d.x + d.sx / 2, minZ: d.z - d.sz / 2, maxZ: d.z + d.sz / 2, bottom, height: top };
+  }
+
+  /** Ids follow the order in the level file, so they are identical on every client. */
+  private spawnTargets() {
+    const voxel = 1 / this.data.objectRes;
+    this.data.targets.forEach((d, i) => {
+      const shape = paintedShape(d.type, d.rot, this.data.objectRes, d.tex);
+      const origin = new THREE.Vector3(d.x - (shape.nx * voxel) / 2, this.terrain.floorOf(d), d.z - (shape.nz * voxel) / 2);
+      const t = new VoxelTarget(i, shape.name, shape.nx, shape.ny, shape.nz, origin, shape.colors.slice(), this.targetMat, voxel);
+      t.rebuild();
+      this.targets.push(t);
+      this.terrain.hold(t.box, 1);
+      this.scene.add(t.mesh);
+    });
+  }
+
+  private clearTargets() {
+    for (const t of this.targets) {
+      this.scene.remove(t.mesh);
+      t.mesh.geometry.dispose();
+    }
+    this.targets.length = 0;
+  }
+
+  reset() {
+    this.clearTargets();
+    this.clearWalls();
+    this.terrain.restore();
+    this.ground.sync(this.terrain, !this.data.border);
+    this.terrainHit = false;
+    this.buildWalls();
+    this.spawnTargets();
+    this.runWater();
+  }
+
+  // ---------- damage to walls and ground ----------
+
+  /** Carves walls and ground around c. The result doesn't depend on the order of the hits. */
+  damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
+    for (const w of this.walls) if (w.box.distanceToPoint(c) <= r * 1.25) w.carve(c, r, seed, out);
+    if (this.terrain.dig(c, r, seed, out)) this.terrainHit = true;
+  }
+
+  /** The ground under a destroyed target no longer holds. */
+  released(t: VoxelTarget) {
+    this.terrain.hold(t.box, -1);
+    this.terrainHit = true;
+  }
+
+  /** Once per frame: lets cut-off pieces of walls fall (returned) and updates the meshes. */
+  settle(): RemovedVoxel[] {
+    this.terrain.collapse();
+    const fallen = this.terrain.fallen.splice(0);
+    for (const w of this.walls) {
+      if (!w.dirty) continue;
+      w.collapse(fallen);
+      w.rebuild();
+    }
+    if (this.terrainHit) this.ground.sync(this.terrain, !this.data.border);
+    this.terrainHit = false;
+    if (fallen.length) {
+      this.flow.invalidate();
+      this.skyOld = true;
+    }
+    return fallen;
+  }
+
+  /** Start position of player number i (on top of whatever stands there). */
+  spawnPoint(i: number): THREE.Vector3 {
+    const s = this.data.spawns;
+    return this.standAt(s.length ? s[i % s.length] : { x: 0, z: 0 });
+  }
+
+  /** Point inside the arena where a player can stand at (x, z), never inside an object. */
+  standAt(p: SpawnDef): THREE.Vector3 {
+    const m = this.arena - 0.5;
+    const x = THREE.MathUtils.clamp(p.x, -m, m), z = THREE.MathUtils.clamp(p.z, -m, m);
+    const floor = this.terrain.floorOf({ x, z, y: p.y });
+    return new THREE.Vector3(x, this.groundAt(x, z, PLAYER_RADIUS, floor < this.terrain.at(x, z) ? floor + 0.25 : 100), z);
+  }
+
+  get aliveCount() {
+    return this.targets.reduce((n, t) => n + Number(t.alive), 0);
+  }
+
+  /**
+   * True if a body standing at height `feet` with its circle at (x,z) overlaps
+   * higher ground, walls, cover or a target's voxels. Anything lower than feet + STEP is
+   * stepped over (or stood on), so jumping clears cover.
+   */
+  blocked(x: number, z: number, r: number, feet = 0): boolean {
+    let head = feet + BODY;
+    if (this.terrain.hollow) head += Math.max(0, this.terrain.highest(x, z, r * 0.6, feet + STEP) - feet); // stepping up needs headroom
+    if (this.terrain.blocks(x, z, r, feet + STEP, head)) return true;
+    for (const s of this.solids)
+      if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
+    for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
+    for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
+    return false;
+  }
+
+  /** Height of the highest surface under a circle that is no higher than feet + STEP. */
+  groundAt(x: number, z: number, r: number, feet: number): number {
+    let g = this.terrain.highest(x, z, r, feet + STEP);
+    if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
+    for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
+    for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
+    for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
+    const w = this.data.water;
+    if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));
+    // a deep water block carries players too, and lifts them up little by little
+    const f = this.flow.at(x, z, g + 0.05);
+    if (f?.src && g < f.top - DEEP) g = Math.max(g, Math.min(f.top - DEEP, feet + 0.08, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));
+    return g;
+  }
+
+  /** The water around something, still or flowing: height of its surface, and its colour. */
+  waterAt(p: THREE.Vector3): { top: number; color: string } | null {
+    const f = this.flow.at(p.x, p.z, p.y + 0.02), w = this.data.water;
+    if (w && w.level > p.y && w.level >= (f?.top ?? -Infinity)) return { top: w.level, color: w.color };
+    return f && f.top > p.y ? f : null;
+  }
+
+  /** How deep something at height y is under the water of the level, metres (0 = dry). */
+  depth(y: number): number {
+    return this.data.water ? Math.max(0, this.data.water.level - y) : 0;
+  }
+
+  /** Is the water at (x, z) too deep to stand in, for someone at height `feet`? */
+  tooDeep(x: number, z: number, r: number, feet: number): boolean {
+    const w = this.data.water;
+    return !!w && !w.swim && this.groundAt(x, z, r, feet) < w.level - DEEP - 1e-3;
+  }
+
+  /** Ray vs walls and ground; returns hit distance or Infinity. */
+  raycastStatic(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
+    return Math.min(this.raycastSolids(o, d, maxDist), this.terrain.raycast(o, d, maxDist));
+  }
+
+  /** Ray vs all walls; returns hit distance or Infinity. */
+  raycastSolids(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
+    let best = Infinity;
+    for (const s of this.solids) {
+      let t0 = 0, t1 = maxDist;
+      const mins = [s.minX, s.bottom, s.minZ], maxs = [s.maxX, s.height, s.maxZ];
+      const os = [o.x, o.y, o.z], ds = [d.x, d.y, d.z];
+      let ok = true;
+      for (let a = 0; a < 3 && ok; a++) {
+        if (Math.abs(ds[a]) < 1e-9) {
+          if (os[a] < mins[a] || os[a] > maxs[a]) ok = false;
+          continue;
+        }
+        let ta = (mins[a] - os[a]) / ds[a], tb = (maxs[a] - os[a]) / ds[a];
+        if (ta > tb) [ta, tb] = [tb, ta];
+        t0 = Math.max(t0, ta);
+        t1 = Math.min(t1, tb);
+        if (t0 > t1) ok = false;
+      }
+      if (ok && t0 < best) best = t0;
+    }
+    for (const w of this.walls) best = Math.min(best, w.raycast(o, d, Math.min(best, maxDist))?.t ?? Infinity);
+    return best;
+  }
+}

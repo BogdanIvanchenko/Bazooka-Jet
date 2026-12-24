@@ -1,0 +1,235 @@
+import * as THREE from 'three';
+import { PLAYER_RADIUS } from '../character';
+import { BODY, DEEP, STEP } from '../level';
+import type { WaterDef } from '../leveldata';
+import { MOVE } from '../motor';
+import type { Terrain } from '../terrain';
+import { itemBox, itemName, type FireItem, type Item, type LightItem, type Prop, type SpringItem } from './items';
+
+export interface Issue {
+  text: string;
+  ids: number[]; // items to select when the issue is clicked
+}
+
+export interface CheckResult {
+  issues: Issue[];
+  /** Floor strips no player can get to: x from, x to, z, ground height, in metres. */
+  unreachable: Strip[];
+  /** Floor strips players can get into but not out of. */
+  traps: Strip[];
+  cell: number;
+}
+
+export type Strip = [number, number, number, number];
+
+const CELL = 0.25;
+/** Highest wall a player gets onto from the surface below it (jump apex + step, minus frame-rate loss). */
+export const MAX_CLIMB = MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity) + STEP - 0.15;
+
+const EPS = 0.01;
+const overlap = (a: THREE.Box3, b: THREE.Box3) =>
+  a.min.x < b.max.x - EPS && a.max.x > b.min.x + EPS && a.min.z < b.max.z - EPS && a.max.z > b.min.z + EPS;
+const inside = (a: THREE.Box3, b: THREE.Box3) =>
+  a.min.x >= b.min.x - EPS && a.max.x <= b.max.x + EPS && a.min.z >= b.min.z - EPS && a.max.z <= b.max.z + EPS && a.max.y <= b.max.y + EPS;
+
+/** These don't stand in the way. */
+type Airy = LightItem | FireItem | SpringItem;
+const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring';
+
+/** Why two items can't stay where they are, or null. Walls may cross each other to form corners. */
+export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name: (i: Prop) => string = itemName): string | null {
+  if (airy(a) || airy(b) || !overlap(ba, bb)) return null;
+  // one in a tunnel, one on the hill above
+  if ((a.y !== undefined || b.y !== undefined) && (ba.max.y <= bb.min.y + EPS || bb.max.y <= ba.min.y + EPS)) return null;
+  if (a.kind === 'wall' && b.kind === 'wall') return inside(ba, bb) || inside(bb, ba) ? 'A wall is hidden inside another wall' : null;
+  if (a.kind === 'spawn' && b.kind === 'spawn') return 'Two player spawns overlap';
+  if (a.kind === 'spawn' || b.kind === 'spawn') {
+    const [s, o] = a.kind === 'spawn' ? [a, b] : [b, a];
+    if (o.kind === 'wall' && o.h <= STEP) return null; // low enough to stand on
+    return `${name(s)} is blocked by ${name(o).toLowerCase()}`;
+  }
+  return `${name(a)} overlaps ${name(b).toLowerCase()}`;
+}
+
+export function outside(b: THREE.Box3, half: number): boolean {
+  return b.min.x < -half - EPS || b.max.x > half + EPS || b.min.z < -half - EPS || b.max.z > half + EPS;
+}
+
+export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null): CheckResult {
+  const items = all.filter((i): i is Exclude<Prop, Airy> => i.kind !== 'area' && !airy(i));
+  const issues: Issue[] = [];
+  const half = arena / 2;
+  const boxes = items.map((i) => itemBox(i, undefined, terrain.floorOf(i)));
+  const inTunnel = items.map((i) => terrain.floorOf(i) < terrain.at(i.x, i.z));
+  const spawns = items.filter((i) => i.kind === 'spawn');
+  const targets = items.filter((i) => i.kind === 'target');
+  // spawns are numbered like the labels in the 3D view
+  const name = (i: Prop) => (i.kind === 'spawn' ? `Player spawn ${spawns.indexOf(i) + 1}` : itemName(i));
+  if (!spawns.length) issues.push({ text: 'No player spawn: players will start in the centre', ids: [] });
+  if (!targets.length) issues.push({ text: 'No targets: the level can’t be completed', ids: [] });
+  items.forEach((a, i) => {
+    if (inTunnel[i]) {
+      if (a.kind !== 'wall' && !fits(terrain, boxes[i])) issues.push({ text: `${name(a)} doesn’t fit in the tunnel`, ids: [a.id] });
+    } else if (a.kind === 'target' && !terrain.flat) {
+      const b = boxes[i];
+      const [lo, hi] = terrain.range(b.min.x, b.max.x, b.min.z, b.max.z);
+      if (hi - lo > 0.5) issues.push({ text: `${name(a)} stands on uneven ground`, ids: [a.id] });
+    }
+    if (outside(boxes[i], half)) issues.push({ text: `${name(a)} is outside the arena`, ids: [a.id] });
+    for (let j = i + 1; j < items.length; j++) {
+      const text = conflict(a, items[j], boxes[i], boxes[j], name);
+      if (text) issues.push({ text, ids: [a.id, items[j].id] });
+    }
+  });
+
+  for (const l of all) {
+    if (!airy(l)) continue;
+    const b = itemBox(l, undefined, terrain.floorOf(l));
+    if (outside(b, half)) issues.push({ text: `${itemName(l)} is outside the arena`, ids: [l.id] });
+    else if (l.kind === 'light' && terrain.solid(b.getCenter(new THREE.Vector3()))) issues.push({ text: `${itemName(l)} is inside the ground`, ids: [l.id] });
+  }
+
+  const deepest = water ? water.level - DEEP : -Infinity; // players don't get lower than this
+  for (const s of spawns) if (water && !water.swim && terrain.floorOf(s) < deepest) issues.push({ text: `${name(s)} is in deep water`, ids: [s.id] });
+
+  // Reachability: flood fill from the first spawn over a height map of ground and walls.
+  // Targets are ignored because players can destroy them.
+  const n = Math.floor(arena / CELL) + 1;
+  const h = new Float32Array(n * n); // what a player standing there stands on
+  const wall = new Uint8Array(n * n);
+  const at = (v: number) => Math.min(n - 1, Math.max(0, Math.round((v + half) / CELL)));
+  const pos = (i: number) => i * CELL - half;
+  const r = PLAYER_RADIUS;
+  if (!terrain.flat) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) h[x + n * z] = terrain.highest(pos(x), pos(z), r);
+  items.forEach((w, k) => {
+    if (w.kind !== 'wall') return;
+    const b = boxes[k];
+    for (let iz = at(b.min.z - r - CELL); iz <= at(b.max.z + r + CELL); iz++)
+      for (let ix = at(b.min.x - r - CELL); ix <= at(b.max.x + r + CELL); ix++) {
+        const x = pos(ix), z = pos(iz);
+        const dx = x - Math.min(b.max.x, Math.max(b.min.x, x)), dz = z - Math.min(b.max.z, Math.max(b.min.z, z));
+        if (dx * dx + dz * dz >= r * r || b.max.y <= h[ix + n * iz]) continue;
+        h[ix + n * iz] = b.max.y;
+        wall[ix + n * iz] = 1;
+      }
+  });
+  const tunnels = tunnelFloors(terrain, n, pos, items.flatMap((w, k) => (w.kind === 'wall' ? [boxes[k]] : [])));
+  const m = Math.ceil(0.5 / CELL); // players are kept 0.5 m away from the outer walls
+  const start = spawns[0] ?? { x: 0, z: 0 };
+  const lim = (i: number) => Math.min(n - 1 - m, Math.max(m, i));
+  let first = lim(at(start.x)) + n * lim(at(start.z));
+  /** Tunnel floors at an item, up to `pad` metres around it. */
+  const floorsAt = (k: number, pad: number): number[] => {
+    const b = boxes[k], out: number[] = [];
+    for (let iz = at(b.min.z - pad); iz <= at(b.max.z + pad); iz++)
+      for (let ix = at(b.min.x - pad); ix <= at(b.max.x + pad); ix++)
+        for (const t of tunnels.at.get(ix + n * iz) ?? []) if (Math.abs(tunnels.y[t] - b.min.y) < 1) out.push(t);
+    return out;
+  };
+  if (spawns.length && inTunnel[items.indexOf(spawns[0])]) {
+    const away = (t: number) => Math.hypot(pos(tunnels.cell[t] % n) - start.x, pos(Math.floor(tunnels.cell[t] / n)) - start.z);
+    const near = floorsAt(items.indexOf(spawns[0]), 0.5).sort((a, b) => away(a) - away(b));
+    if (near.length) first = n * n + near[0];
+  }
+  /** Everything connected to the first spawn: going there, or (back) able to return to it. */
+  const flood = (back: boolean): Uint8Array => {
+    // places are the cells (standing on h), then the tunnel floors
+    const seen = new Uint8Array(n * n + tunnels.y.length);
+    const queue = [first];
+    seen[first] = 1;
+    const roof = (c: number) => (c < n * n ? Infinity : tunnels.roof[c - n * n]);
+    const floorY = (c: number) => (c < n * n ? h[c] : tunnels.y[c - n * n]);
+    const y = (c: number) => (water?.swim ? Math.max(floorY(c), Math.min(deepest, roof(c) - BODY)) : floorY(c));
+    const deep = (c: number) => !water?.swim && floorY(c) < deepest;
+    while (queue.length) {
+      const c = queue.pop()!;
+      const cell = c < n * n ? c : tunnels.cell[c - n * n];
+      const x = cell % n, z = (cell - x) / n;
+      const go = (d: number) => {
+        if (seen[d] || (back ? deep(c) && !deep(d) && c !== first : deep(d) && !deep(c)) || (back ? y(c) - y(d) : y(d) - y(c)) > MAX_CLIMB) return;
+        if (Math.min(roof(c), roof(d)) - Math.max(y(c), y(d)) < BODY - EPS) return;
+        seen[d] = 1;
+        queue.push(d);
+      };
+      for (const [nx, nz] of [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
+        if (nx < m || nz < m || nx >= n - m || nz >= n - m) continue;
+        const d = nx + n * nz;
+        go(d);
+        for (const t of tunnels.at.get(d) ?? []) go(n * n + t);
+      }
+    }
+    return seen;
+  };
+  const seen = flood(false), returns = flood(true);
+  const strips = (test: (i: number) => boolean): { list: Strip[]; area: number } => {
+    const list: Strip[] = [];
+    let cells = 0;
+    for (let z = m; z < n - m; z++)
+      for (let x = m; x < n - m; ) {
+        const x0 = x, y = h[x + n * z];
+        while (x < n - m && test(x + n * z) && h[x + n * z] === y) x++;
+        if (x === x0) {
+          x++;
+          continue;
+        }
+        cells += x - x0;
+        list.push([pos(x0) - CELL / 2, pos(x - 1) + CELL / 2, pos(z), y]);
+      }
+    const area = cells * CELL * CELL;
+    return { list: area >= 1 ? list : [], area };
+  };
+  // points right below a cliff or wall count as its top, so leave them out
+  const floor = (i: number) => !wall[i] && (terrain.flat || terrain.at(pos(i % n), pos(Math.floor(i / n))) === h[i]);
+  const far = strips((i) => !seen[i] && floor(i) && (water?.swim || h[i] >= deepest)); // deep water is meant to be out of reach
+  if (far.list.length) issues.push({ text: `About ${Math.round(far.area)} m² of floor can’t be reached (shown in red)`, ids: [] });
+  const trap = strips((i) => !!seen[i] && !returns[i] && floor(i));
+  if (trap.list.length) issues.push({ text: `Players can’t get out of about ${Math.round(trap.area)} m² of floor (shown in yellow)`, ids: [] });
+  items.forEach((t, k) => {
+    if (t.kind === 'wall' || t === spawns[0]) return;
+    const b = boxes[k], pad = t.kind === 'target' ? 0.5 : 0;
+    if (inTunnel[k]) {
+      if (floorsAt(k, pad).some((q) => seen[n * n + q])) return;
+    } else
+    for (let iz = at(b.min.z - pad); iz <= at(b.max.z + pad); iz++)
+      for (let ix = at(b.min.x - pad); ix <= at(b.max.x + pad); ix++) if (seen[ix + n * iz]) return;
+    if (outside(b, half)) return; // already reported
+    issues.push({ text: `${name(t)} can’t be reached from the first spawn`, ids: [t.id] });
+  });
+  return { issues, unreachable: far.list, traps: trap.list, cell: CELL };
+}
+
+/** Where players can stand below other ground: in tunnels, and at their mouths. */
+function tunnelFloors(terrain: Terrain, n: number, pos: (i: number) => number, walls: THREE.Box3[]) {
+  const out = { y: [] as number[], roof: [] as number[], cell: [] as number[], at: new Map<number, number[]>() };
+  if (!terrain.hollow) return out;
+  const r = PLAYER_RADIUS;
+  for (let iz = 0; iz < n; iz++)
+    for (let ix = 0; ix < n; ix++) {
+      const x = pos(ix), z = pos(iz), top = terrain.highest(x, z, r);
+      if (!terrain.caveRange(x - r, x + r, z - r, z + r)) continue;
+      const list: number[] = [];
+      for (let limit = top - EPS; ; ) {
+        // the next floor down, as a player walking there would stand on it
+        const y = terrain.highest(x, z, r, limit);
+        if (y === -Infinity) break;
+        limit = y - EPS;
+        if (terrain.blocks(x, z, r, y + EPS, y + BODY)) continue;
+        if (walls.some((w) => x + r > w.min.x && x - r < w.max.x && z + r > w.min.z && z - r < w.max.z && w.max.y > y + STEP && w.min.y < y + BODY)) continue;
+        list.push(out.y.length);
+        out.y.push(y);
+        out.roof.push(terrain.ceiling(x, z, r, y + EPS));
+        out.cell.push(ix + n * iz);
+      }
+      if (list.length) out.at.set(ix + n * iz, list);
+    }
+  return out;
+}
+
+/** Is there room for a box in the tunnel? */
+function fits(terrain: Terrain, b: THREE.Box3): boolean {
+  const N = 6, mix = (a: number, c: number, i: number) => a + 0.1 + ((c - a - 0.2) * i) / N;
+  for (let z = 0; z <= N; z++)
+    for (let x = 0; x <= N; x++)
+      for (const y of [b.min.y + 0.4, (b.min.y + b.max.y) / 2, b.max.y - 0.15]) if (terrain.solid({ x: mix(b.min.x, b.max.x, x), y, z: mix(b.min.z, b.max.z, z) })) return false;
+  return true;
+}

@@ -1,0 +1,423 @@
+import type { HoleDef, RoundDef } from './caves';
+import defaultJson from './levels/default.json';
+import demoJson from './levels/demo.json';
+import { GROUND_MAX, GROUND_MIN, Sculpt, type SculptDef } from './sculpt';
+import { TEXTURE, type TextureDef } from './paint';
+import { TARGET_TYPES, type TargetType } from './shapes';
+
+export const LEVEL_VERSION = 1;
+/** Limits enforced on every level file, metres. */
+export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12 };
+/** Voxels per metre that can be chosen. */
+export const TERRAIN_RES = [1, 2, 4, 8];
+export const OBJECT_RES = [4, 6, 8, 12, 16, 24];
+export const WALL_COLOR = '#3c424c';
+
+/**
+ * Objects stand on top of the ground. One in a tunnel has `y`, the height of the floor it
+ * stands on; without a tunnel there it stands on top again.
+ */
+
+/** Light of a wall: lit windows, or all of it. */
+export interface GlowDef {
+  style: 'windows' | 'all';
+  color: string; // #rrggbb
+  power: number; // brightness, 1 = normal
+  size: number; // width of a window, metres
+}
+export const defaultGlow = (): GlowDef => ({ style: 'windows', color: '#ffb45a', power: 1, size: 0.6 });
+
+/** Breakable box standing on the floor. x, z is its centre. */
+export interface WallDef {
+  x: number;
+  z: number;
+  sx: number;
+  sz: number;
+  y?: number;
+  h: number;
+  color: string; // #rrggbb
+  glow?: GlowDef;
+  trim?: false; // without the orange strip
+  tex?: TextureDef;
+}
+/** Destructible voxel object. x, z is its centre; rot counts 90° turns. */
+export interface TargetDef {
+  type: TargetType;
+  x: number;
+  z: number;
+  y?: number;
+  rot: number;
+  tex?: TextureDef;
+}
+export interface SpawnDef {
+  x: number;
+  z: number;
+  y?: number;
+}
+
+/**
+ * A glowing box that lights what its front faces. (x, z) is its middle, `up` that middle's height
+ * above the ground. It faces down; `tilt` leans it and `turn` turns it around, both in degrees.
+ */
+export interface SoftBoxDef {
+  x: number;
+  z: number;
+  y?: number;
+  up: number;
+  w: number;
+  d: number;
+  turn: number;
+  tilt: number;
+  color: string; // #rrggbb
+  power: number; // 1 = normal
+  range: number; // metres the light reaches
+  soft: number; // of its shadows; 1 = as its size makes them
+  /** A floating lantern: it shines all round, and is as deep as wide. */
+  lantern?: true;
+  sway?: number; // of a lantern, 0–1
+  flicker?: number; // of a lantern, 0–1
+}
+
+/** Rain, snow or a sandstorm over the whole level, with or without lightning. */
+export interface WeatherDef {
+  kind: 'rain' | 'snow' | 'sand';
+  amount: number; // 0–1
+  size: number; // of the drops, flakes or grains; 1 = normal
+  speed: number; // 1 = normal
+  wind: number; // metres per second
+  turn: number; // where the wind blows to, degrees
+  color: string;
+  haze: number; // how much of it hangs in the air, 0–1
+  cover: number; // how much the ground gets wet or covered, 0–1
+  bolts: number; // lightning per minute, 0 = none
+  boltPower: number; // 1 = normal
+  boltColor: string;
+}
+export const WEATHER: Record<'amount' | 'size' | 'speed' | 'wind' | 'turn' | 'haze' | 'cover' | 'bolts' | 'boltPower', [min: number, max: number]> = {
+  amount: [0, 1], size: [0.3, 3], speed: [0.2, 3], wind: [0, 25], turn: [0, 360], haze: [0, 1], cover: [0, 1], bolts: [0, 40], boltPower: [0.2, 2],
+};
+const still = { size: 1, speed: 1, turn: 60, bolts: 0, boltPower: 1, boltColor: '#cfdcff' };
+/** What each kind starts with. */
+export const WEATHERS: Record<string, WeatherDef> = {
+  Rain: { ...still, kind: 'rain', amount: 0.5, wind: 2, color: '#b8cfe6', haze: 0.12, cover: 0.6 },
+  Snow: { ...still, kind: 'snow', amount: 0.5, wind: 1, color: '#f2f6fc', haze: 0.12, cover: 0.7 },
+  Sandstorm: { ...still, kind: 'sand', amount: 0.8, wind: 13, color: '#c99a5b', haze: 0.45, cover: 0.35 },
+  Thunderstorm: { ...still, kind: 'rain', amount: 0.9, wind: 6, color: '#a9c0dc', haze: 0.2, cover: 0.8, bolts: 10 },
+};
+
+/** A fire on the ground. */
+export interface FireDef {
+  x: number;
+  z: number;
+  y?: number;
+  w: number;
+  h: number;
+  power: number; // 1 = normal
+  color: string;
+  light: number; // that it gives; 1 = normal
+  smoke: number; // 0–1, 0 = none
+  smokeTall: number; // how high it rises, metres
+  smokeColor: string;
+  sparks: number; // 0–1, 0 = none
+  sparkTall: number;
+}
+export const defaultFire = (): Omit<FireDef, 'x' | 'z'> => ({ w: 1, h: 1.5, power: 1, color: '#ff7a1e', light: 1, smoke: 0.4, smokeTall: 4, smokeColor: '#5a5550', sparks: 0.3, sparkTall: 3 });
+
+/** A block of water that keeps flowing, see flow.ts. */
+export interface SpringDef {
+  x: number;
+  z: number;
+  y?: number;
+  up: number; // height above the ground
+  sx: number;
+  sz: number;
+  h: number;
+  color: string;
+  clarity: number; // 0–1
+  reach: number; // how far it flows on level ground, metres; 0 = it stays a block
+  speed: number; // metres per second
+}
+export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, reach: 4, speed: 4 });
+
+/** Water over the whole arena, wherever the ground is lower than its level. */
+export interface WaterDef {
+  level: number; // metres above the normal ground
+  color: string; // #rrggbb
+  clarity: number; // 0 = murky, 1 = clear
+  waves: number; // 0–1
+  shine: number; // how strongly it mirrors, 0–1
+  swim: boolean; // else deep water stops players
+}
+export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f8c', clarity: 0.6, waves: 0.5, shine: 0.6, swim: false });
+
+/** How the player sees the level. */
+export interface CameraDef {
+  angle: number; // down from the horizon, degrees; 90 would be straight from above
+  fov: number; // from the top to the bottom of the picture, degrees
+  dist: number; // to the player, metres
+}
+// at the lowest angle and the widest view, the top of the picture just reaches the horizon
+export const CAMERA: Record<keyof CameraDef, [fallback: number, min: number, max: number]> = { angle: [60, 35, 85], fov: [42, 20, 70], dist: [17, 8, 40] };
+export const defaultCamera = (): CameraDef => ({ angle: CAMERA.angle[0], fov: CAMERA.fov[0], dist: CAMERA.dist[0] });
+
+/** Light of the whole level. */
+export interface LightingDef {
+  sun: number; // 1 = normal
+  ambient: number; // 1 = normal
+  shadow: number; // softness of the sun's shadows, 0–1
+  ao: number; // ambient occlusion, 0–1
+  aoSize: number; // metres
+  glow: number; // 0–1
+  glowSize: number; // 0–1
+  sunTurn: number; // where the sun stands, degrees around the level
+  sunHeight: number; // degrees above the horizon
+  exposure: number; // brightness of the picture; 1 = normal
+  contrast: number; // 1 = normal
+  saturation: number; // 1 = normal, 0 = grey
+  vignette: number; // how dark the edges of the picture get, 0–1
+  fog: number; // mist over the ground, 0–1
+  fogHeight: number; // up to where it reaches, metres
+  fogPatches: number; // how uneven it is, 0–1
+  bounce: number; // light that surfaces throw on each other, 1 = normal, 0 = off
+  blur: number; // of what is away from the player, 0–1
+  blurNear: number; // how far around the player it stays sharp, metres
+  haze: number; // how much the air shines around lights, 0–1
+  sunColor: string; // #rrggbb
+  ambientColor: string;
+  background: string; // distant things fade into it
+  fogColor: string; // of the mist, under white light
+}
+export type LightNumber = { [K in keyof LightingDef]: LightingDef[K] extends number ? K : never }[keyof LightingDef];
+export type LightColor = Exclude<keyof LightingDef, LightNumber>;
+const LIGHT_COLORS: Record<LightColor, string> = { sunColor: '#fff0dc', ambientColor: '#b8cce8', background: '#0d0f12', fogColor: '#c8d0dc' };
+const LIGHTING: Record<LightNumber, [fallback: number, min: number, max: number]> = {
+  sun: [1, 0, 2], ambient: [1, 0, 2], shadow: [0.3, 0, 1], ao: [0.4, 0, 1], aoSize: [1, 0.2, 3], glow: [0.3, 0, 1], glowSize: [0.5, 0, 1],
+  sunTurn: [309, 0, 360], sunHeight: [62, 10, 85], exposure: [1, 0.2, 3], contrast: [1, 0.5, 1.5], saturation: [1, 0, 2], vignette: [0, 0, 1],
+  fog: [0, 0, 1], fogHeight: [2.5, 0.5, 15], fogPatches: [0.6, 0, 1], haze: [0, 0, 1], bounce: [0, 0, 2], blur: [0, 0, 1], blurNear: [5, 2, 25],
+};
+export const defaultLighting = (): LightingDef => ({
+  ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, v]) => [k, v[0]])) as Record<LightNumber, number>), ...LIGHT_COLORS,
+});
+
+/** Ready-made light, as changes to the default. */
+export const MOODS: Record<string, Partial<LightingDef>> = {
+  Day: {},
+  Sunset: { sun: 2, sunColor: '#ff9a55', sunTurn: 285, sunHeight: 25, ambient: 1.1, exposure: 1.3, ambientColor: '#9a8cd8', shadow: 0.5, glow: 0.4, contrast: 1.1, vignette: 0.3, background: '#2a1a24', fog: 0.25, fogHeight: 2, haze: 0.3 },
+  Overcast: { sun: 0.4, sunColor: '#dfe6f0', ambient: 1.6, ambientColor: '#c8d2dc', shadow: 1, ao: 0.7, saturation: 0.7, background: '#3a4048', fog: 0.45, fogHeight: 4, haze: 0.2 },
+  Night: { sun: 0.9, sunColor: '#8fb0ff', sunTurn: 40, sunHeight: 45, ambient: 0.8, exposure: 1.3, ambientColor: '#6078c0', shadow: 0.4, ao: 0.6, contrast: 1.1, vignette: 0.4, background: '#060912', fog: 0.35, haze: 0.35 },
+  Lanterns: { sun: 0.4, sunColor: '#a890e0', sunHeight: 50, ambient: 0.9, ambientColor: '#8a70b8', shadow: 0.6, ao: 0.7, glow: 0.6, glowSize: 0.7, exposure: 1.5, contrast: 1.1, vignette: 0.6, background: '#17171b', fog: 0.4, haze: 0.5 },
+};
+
+/**
+ * Part of the ground raised (h > 0) or dug (h < 0) by h metres. Areas that overlap
+ * add up. `points` is the outline around (x, z); `slope` is how many metres it
+ * takes from the edge inwards to rise smoothly to full height (0 = a cliff).
+ */
+export interface AreaDef {
+  x: number;
+  z: number;
+  h: number;
+  slope: number;
+  points: [number, number][];
+  tex?: TextureDef;
+}
+export interface TerrainDef {
+  res: number; // voxels per metre
+  areas: AreaDef[];
+  sculpt: SculptDef; // hand-sculpted heights, on top of the areas
+  holes: HoleDef[]; // tunnels and caves, taken out of all that
+  rounds: RoundDef[]; // where their edges were smoothed
+}
+
+/** A level file. Target order matters: it gives target ids, which seed their blasts. */
+export interface LevelData {
+  version: number;
+  name: string;
+  arena: number; // full side length of the square floor
+  border: boolean; // walls around it; without them the floor goes on, but players still stay inside
+  camera: CameraDef;
+  objectRes: number; // voxels per metre of the targets
+  terrain: TerrainDef;
+  walls: WallDef[];
+  targets: TargetDef[];
+  spawns: SpawnDef[];
+  softBoxes: SoftBoxDef[];
+  water: WaterDef | null;
+  weather: WeatherDef | null;
+  fires: FireDef[];
+  springs: SpringDef[];
+  lighting: LightingDef;
+}
+
+/** Checks untrusted JSON and returns a clean level; throws an Error that says what is wrong. */
+export function parseLevel(raw: unknown): LevelData {
+  const obj = (v: unknown, what: string): Record<string, unknown> => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error(`${what} is not an object`);
+    return v as Record<string, unknown>;
+  };
+  const num = (v: unknown, what: string, lo: number, hi: number): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${what} is not a number`);
+    if (v < lo || v > hi) throw new Error(`${what} must be between ${lo} and ${hi}`);
+    return v;
+  };
+  const list = <T>(v: unknown, what: string, f: (o: Record<string, unknown>, at: string) => T): T[] => {
+    if (!Array.isArray(v)) throw new Error(`“${what}” is missing or not a list`);
+    if (v.length > LIMITS.items) throw new Error(`“${what}” has more than ${LIMITS.items} entries`);
+    return v.map((e, i) => f(obj(e, `${what}[${i}]`), `${what}[${i}]`));
+  };
+  const C = LIMITS.coord;
+  const height = (v: unknown, at: string) => (v === undefined ? {} : { y: num(v, `${at}.y`, GROUND_MIN, GROUND_MAX) });
+  const l = obj(raw, 'The file');
+  if (l.version !== LEVEL_VERSION) throw new Error(`unsupported level version ${String(l.version)}`);
+  const choice = (v: unknown, what: string, options: number[], fallback: number): number => {
+    if (v === undefined) return fallback; // files from before this setting existed
+    if (!options.includes(v as number)) throw new Error(`${what} must be one of ${options.join(', ')}`);
+    return v as number;
+  };
+  const ground: Record<string, unknown> = l.terrain === undefined ? { areas: [] } : obj(l.terrain, 'terrain');
+  const sculpt = obj(ground.sculpt ?? {}, 'terrain.sculpt');
+  const light = obj(l.lighting ?? {}, 'lighting');
+  const cam = obj(l.camera ?? {}, 'camera');
+  const glow = (v: unknown, at: string): { glow?: GlowDef } => {
+    if (v === undefined) return {};
+    const g = obj(v, at);
+    if (g.style !== 'windows' && g.style !== 'all') throw new Error(`${at}.style “${String(g.style)}” is unknown`);
+    return { glow: { style: g.style, color: hex(g.color, `${at}.color`), power: num(g.power, `${at}.power`, 0, LIMITS.power), size: num(g.size, `${at}.size`, LIMITS.windowMin, LIMITS.windowMax) } };
+  };
+  const texture = (v: unknown, at: string): { tex?: TextureDef } => {
+    if (v === undefined) return {};
+    const t = obj(v, at);
+    if (!Array.isArray(t.colors) || t.colors.length < 2 || t.colors.length > 4) throw new Error(`${at}.colors must be 2 to 4 colours`);
+    const part = (k: string) => num(t[k], `${at}.${k}`, 0, 1);
+    return {
+      tex: {
+        colors: t.colors.map((c, i) => hex(c, `${at}.colors[${i}]`)), size: num(t.size, `${at}.size`, ...TEXTURE.size), grain: part('grain'), soft: part('soft'), blend: part('blend'),
+        relief: num(t.relief, `${at}.relief`, ...TEXTURE.relief), seed: Math.round(num(t.seed, `${at}.seed`, 0, TEXTURE.seeds)),
+      },
+    };
+  };
+  const sky = l.weather ? obj(l.weather, 'weather') : null;
+  if (sky && !['rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
+  for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
+  const water = l.water ? obj(l.water, 'water') : null;
+  const hex = (v: unknown, at: string): string => {
+    if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`${at} is not a #rrggbb colour`);
+    return v.toLowerCase();
+  };
+  if (Array.isArray(l.softBoxes) && l.softBoxes.length > LIMITS.softBoxes) throw new Error(`“softBoxes” has more than ${LIMITS.softBoxes} entries`);
+  return {
+    version: LEVEL_VERSION,
+    name: typeof l.name === 'string' && l.name.trim() ? l.name.trim().slice(0, 60) : 'Untitled level',
+    arena: num(l.arena, 'arena', LIMITS.arenaMin, LIMITS.arenaMax),
+    border: l.border !== false, // older files have none of this
+    camera: Object.fromEntries(Object.entries(CAMERA).map(([k, [fallback, lo, hi]]) => [k, num(cam[k] ?? fallback, `camera.${k}`, lo, hi)])) as unknown as CameraDef,
+    objectRes: choice(l.objectRes, 'objectRes', OBJECT_RES, 12),
+    terrain: {
+      res: choice(ground.res, 'terrain.res', TERRAIN_RES, 4),
+      areas: list(ground.areas, 'terrain.areas', (a, at) => {
+        if (!Array.isArray(a.points) || a.points.length < 3 || a.points.length > LIMITS.points) throw new Error(`${at}.points needs 3 to ${LIMITS.points} points`);
+        return {
+          x: num(a.x, `${at}.x`, -C, C),
+          z: num(a.z, `${at}.z`, -C, C),
+          h: num(a.h, `${at}.h`, -LIMITS.areaHeight, LIMITS.areaHeight),
+          slope: num(a.slope ?? 0, `${at}.slope`, 0, LIMITS.slopeMax), ...texture(a.tex, `${at}.tex`),
+          points: a.points.map((q: unknown, i): [number, number] => {
+            if (!Array.isArray(q) || q.length !== 2) throw new Error(`${at}.points[${i}] is not an [x, z] pair`);
+            return [num(q[0], `${at}.points[${i}]`, -2 * C, 2 * C), num(q[1], `${at}.points[${i}]`, -2 * C, 2 * C)];
+          }),
+        };
+      }),
+      sculpt: Sculpt.decode(sculpt as SculptDef).encode(), // checks it too
+      holes: list(ground.holes ?? [], 'terrain.holes', (h, at) => {
+        if (!Array.isArray(h.points) || !h.points.length || h.points.length > LIMITS.points) throw new Error(`${at}.points needs 1 to ${LIMITS.points} points`);
+        return {
+          r: num(h.r, `${at}.r`, LIMITS.holeMin, LIMITS.holeMax),
+          points: h.points.map((q: unknown, i): [number, number, number] => {
+            const what = `${at}.points[${i}]`;
+            if (!Array.isArray(q) || q.length !== 3) throw new Error(`${what} is not an [x, y, z] triple`);
+            return [num(q[0], what, -C, C), num(q[1], what, GROUND_MIN, GROUND_MAX), num(q[2], what, -C, C)];
+          }),
+        };
+      }),
+      rounds: ((v: unknown): RoundDef[] => {
+        if (!Array.isArray(v) || v.length > LIMITS.rounds) throw new Error(`terrain.rounds is not a list of at most ${LIMITS.rounds} entries`);
+        return v.map((q: unknown, i): RoundDef => {
+          const what = `terrain.rounds[${i}]`;
+          if (!Array.isArray(q) || q.length !== 6) throw new Error(`${what} does not have 6 numbers`);
+          return [num(q[0], what, -C, C), num(q[1], what, 2 * GROUND_MIN, 2 * GROUND_MAX), num(q[2], what, -C, C), num(q[3], what, 0.1, 10), num(q[4], what, 0, 1), num(q[5], what, 0, 1.5)];
+        });
+      })(ground.rounds ?? []),
+    },
+    walls: list(l.walls, 'walls', (w, at) => {
+      return {
+        x: num(w.x, `${at}.x`, -C, C),
+        z: num(w.z, `${at}.z`, -C, C),
+        sx: num(w.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax),
+        sz: num(w.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax),
+        h: num(w.h, `${at}.h`, LIMITS.heightMin, LIMITS.heightMax),
+        color: hex(w.color ?? WALL_COLOR, `${at}.color`),
+        ...glow(w.glow, `${at}.glow`),
+        ...texture(w.tex, `${at}.tex`),
+        ...(w.trim === false && { trim: false as const }),
+        ...height(w.y, at),
+      };
+    }),
+    targets: list(l.targets, 'targets', (t, at) => {
+      if (!TARGET_TYPES.includes(t.type as TargetType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
+      const rot = num(t.rot ?? 0, `${at}.rot`, 0, 3);
+      if (!Number.isInteger(rot)) throw new Error(`${at}.rot must be 0, 1, 2 or 3`);
+      return { type: t.type as TargetType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), rot, ...texture(t.tex, `${at}.tex`), ...height(t.y, at) };
+    }),
+    spawns: list(l.spawns, 'spawns', (s, at) => ({ x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), ...height(s.y, at) })),
+    softBoxes: list(l.softBoxes ?? [], 'softBoxes', (b, at) => ({
+      x: num(b.x, `${at}.x`, -C, C),
+      z: num(b.z, `${at}.z`, -C, C),
+      up: num(b.up, `${at}.up`, 0, LIMITS.boxUp),
+      w: num(b.w, `${at}.w`, LIMITS.boxMin, LIMITS.boxMax),
+      d: num(b.d, `${at}.d`, LIMITS.boxMin, LIMITS.boxMax),
+      turn: num(b.turn ?? 0, `${at}.turn`, 0, 360),
+      tilt: num(b.tilt ?? 0, `${at}.tilt`, 0, 180),
+      color: hex(b.color, `${at}.color`),
+      power: num(b.power, `${at}.power`, 0, LIMITS.power),
+      range: num(b.range, `${at}.range`, LIMITS.reachMin, LIMITS.reachMax),
+      soft: num(b.soft ?? 1, `${at}.soft`, 0, 2),
+      ...(b.lantern ? { lantern: true as const, sway: num(b.sway ?? 0, `${at}.sway`, 0, 1), flicker: num(b.flicker ?? 0, `${at}.flicker`, 0, 1) } : {}),
+      ...height(b.y, at),
+    })),
+    water: water && {
+      level: num(water.level, 'water.level', LIMITS.waterMin, LIMITS.waterMax),
+      color: hex(water.color, 'water.color'),
+      clarity: num(water.clarity, 'water.clarity', 0, 1),
+      waves: num(water.waves, 'water.waves', 0, 1),
+      shine: num(water.shine, 'water.shine', 0, 1),
+      swim: water.swim === true,
+    },
+    weather: sky && {
+      kind: sky.kind as WeatherDef['kind'], color: hex(sky.color, 'weather.color'), boltColor: hex(sky.boltColor, 'weather.boltColor'),
+      ...(Object.fromEntries(Object.entries(WEATHER).map(([k, [lo, hi]]) => [k, num(sky[k], `weather.${k}`, lo, hi)])) as Record<keyof typeof WEATHER, number>),
+    },
+    fires: list(l.fires ?? [], 'fires', (f, at) => ({
+      x: num(f.x, `${at}.x`, -C, C), z: num(f.z, `${at}.z`, -C, C), w: num(f.w, `${at}.w`, LIMITS.fireMin, LIMITS.fireMax), h: num(f.h, `${at}.h`, LIMITS.fireMin, LIMITS.fireMax),
+      power: num(f.power, `${at}.power`, 0, 3), color: hex(f.color, `${at}.color`), light: num(f.light, `${at}.light`, 0, 3),
+      smoke: num(f.smoke, `${at}.smoke`, 0, 1), smokeTall: num(f.smokeTall, `${at}.smokeTall`, 0.5, LIMITS.smokeMax), smokeColor: hex(f.smokeColor, `${at}.smokeColor`),
+      sparks: num(f.sparks, `${at}.sparks`, 0, 1), sparkTall: num(f.sparkTall, `${at}.sparkTall`, 0.5, LIMITS.smokeMax), ...height(f.y, at),
+    })),
+    springs: list(l.springs ?? [], 'springs', (s, at) => ({
+      x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), up: num(s.up, `${at}.up`, 0, LIMITS.boxUp),
+      sx: num(s.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax), sz: num(s.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax), h: num(s.h, `${at}.h`, LIMITS.sizeMin, LIMITS.heightMax),
+      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...height(s.y, at),
+    })),
+    lighting: {
+      ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, [fallback, lo, hi]]) => [k, num(light[k] ?? fallback, `lighting.${k}`, lo, hi)])) as Record<LightNumber, number>),
+      ...(Object.fromEntries(Object.entries(LIGHT_COLORS).map(([k, c]) => [k, hex(light[k] ?? c, `lighting.${k}`)])) as Record<LightColor, string>),
+    },
+  };
+}
+
+export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
+/** The arena with walls, a sample in the editor. */
+export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
+
+export function emptyLevel(): LevelData {
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], lighting: defaultLighting() };
+}
