@@ -38,6 +38,15 @@ export interface EditorHost {
 const BOX_UP = 3.5;
 const LANTERN_MAX = 3; // metres wide
 
+/** Which objects the bar at the bottom shows. */
+const FILTERS = ['All', 'Objects', 'Effects'] as const;
+type Filter = (typeof FILTERS)[number];
+
+/** Where the browser remembers which groups of the panels are folded, and the filter. */
+const UI_STORE = 'voxel-shooter.editor.ui';
+/** Groups that start folded. */
+const FOLDED = ['Player camera', 'Weather', 'Water', 'Light', 'Fog', 'Picture'];
+
 interface Preset {
   label: string;
   key: string;
@@ -193,9 +202,13 @@ export class Editor {
   private readonly topBtn = this.button('Top view', () => this.toggleTop(), 'T');
   private readonly openBtn = this.button('Open tunnels', () => this.setOpen(!this.openTunnels), 'X: look into the tunnels, and put objects in them');
   private readonly snapSelect = el('select', { title: 'Grid size (hold Alt to place freely)' });
-  private readonly palette = el('div', { className: 'ed-tiles' });
-  private readonly areaTiles = el('div', { className: 'ed-tiles' });
-  private readonly brushTiles = el('div', { className: 'ed-tiles brushes' });
+  private readonly palette = el('div', { className: 'ed-strip' });
+  private readonly filterBtns = el('div', { className: 'ed-filter', role: 'group', ariaLabel: 'Show' });
+  private filter: Filter = 'All';
+  /** Groups of the panels that were folded (false) or unfolded (true) by hand. */
+  private readonly unfolded = new Map<string, boolean>();
+  private readonly areaTiles = el('div', { className: 'ed-tools' });
+  private readonly brushTiles = el('div', { className: 'ed-tools' });
   private readonly groundTiles = new Map<GroundTool, HTMLElement>();
   private readonly props = el('div');
   private readonly checks = el('div');
@@ -486,6 +499,10 @@ export class Editor {
       this.select([]);
     }
     PRESETS.forEach((q, i) => this.palette.children[i].classList.toggle('active', q === p));
+    if (p) {
+      if (this.filter !== 'All' && this.filter !== filterOf(p)) this.setFilter('All'); // picked with its key
+      this.palette.children[PRESETS.indexOf(p)].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 
   private placeGhost() {
@@ -1481,8 +1498,10 @@ export class Editor {
     show(this.blockedArea, unreachable);
     show(this.trapArea, traps);
 
-    this.checks.replaceChildren(el('h3', {}, issues.length ? `Checks (${issues.length})` : 'Checks'));
-    if (!issues.length) this.checks.append(el('div', { className: 'ed-ok' }, 'No problems found'));
+    const list = el('div');
+    this.checks.replaceChildren(this.group('Checks', issues.length ? `Checks (${issues.length})` : 'Checks', '', list));
+    this.checks.classList.toggle('ed-bad', issues.length > 0);
+    if (!issues.length) list.append(el('div', { className: 'ed-ok' }, 'No problems found'));
     for (const i of issues.slice(0, 30)) {
       const row = this.button(i.text, () => {
         if (!i.ids.length) return;
@@ -1492,9 +1511,9 @@ export class Editor {
       }, i.ids.length ? 'Show these objects' : '');
       row.className = 'ed-issue';
       row.disabled = !i.ids.length;
-      this.checks.append(row);
+      list.append(row);
     }
-    if (issues.length > 30) this.checks.append(el('div', { className: 'dim' }, `…and ${issues.length - 30} more`));
+    if (issues.length > 30) list.append(el('div', { className: 'dim' }, `…and ${issues.length - 30} more`));
 
     let voxels = 0;
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
@@ -1504,9 +1523,63 @@ export class Editor {
 
   private buildProps() {
     this.fields = [];
+    const p = el('div');
+    this.fillProps(p);
+    // every heading and what follows it becomes a group that folds
+    const parts: HTMLElement[] = [];
+    let body: HTMLElement | null = null;
+    for (const c of [...p.children] as HTMLElement[]) {
+      if (c.tagName === 'H3') {
+        const title = c.textContent!;
+        body = el('div');
+        // the first one is named after what is selected, so all of those fold as one
+        parts.push(this.group(parts.length || title === 'Level' ? title : 'Selection', title, c.title, body));
+      } else if (body && !c.classList.contains('ed-loose')) body.append(c);
+      else parts.push(c);
+    }
+    this.props.replaceChildren(...parts);
+  }
+
+  /** Part of a panel that folds when its title is clicked. `note` tells what is set in it. */
+  private group(key: string, title: string, note: string, body: HTMLElement): HTMLElement {
+    const head = el('summary', {}, el('span', {}, title), el('i', {}, note));
+    const d = el('details', { className: 'ed-group', open: this.unfolded.get(key) ?? !FOLDED.includes(key) }, head, body);
+    head.addEventListener('click', (e) => {
+      if (e.detail) head.blur(); // clicked with the mouse: leave the keys to the editor
+      this.unfolded.set(key, !d.open); // it changes after this
+      this.saveUi();
+    });
+    return d;
+  }
+
+  private setFilter(f: Filter) {
+    this.filter = f;
+    PRESETS.forEach((p, i) => ((this.palette.children[i] as HTMLElement).hidden = f !== 'All' && f !== filterOf(p)));
+    FILTERS.forEach((g, i) => {
+      const b = this.filterBtns.children[i];
+      b.classList.toggle('active', g === f);
+      b.ariaPressed = String(g === f);
+    });
+    this.palette.scrollLeft = 0;
+    this.saveUi();
+  }
+
+  private saveUi() {
+    try {
+      localStorage.setItem(UI_STORE, JSON.stringify({ unfolded: [...this.unfolded], filter: this.filter }));
+    } catch { /* it only won't be remembered */ }
+  }
+
+  private loadUi() {
+    try {
+      const d = JSON.parse(localStorage.getItem(UI_STORE) ?? '{}');
+      for (const [k, v] of d.unfolded ?? []) this.unfolded.set(String(k), !!v);
+      if (FILTERS.includes(d.filter)) this.filter = d.filter;
+    } catch { /* start with the defaults */ }
+  }
+
+  private fillProps(p: HTMLElement) {
     const sel = this.selection;
-    const p = this.props;
-    p.replaceChildren();
     const brush = BRUSHES.find((b) => b.tool === this.groundTool);
     if (brush) {
       p.append(el('h3', {}, `${brush.label} ground`));
@@ -1559,9 +1632,9 @@ export class Editor {
         this.waterFields(p);
         this.lightingFields(p);
       }
-      p.append(el('div', { className: 'dim' }, this.groundTool
+      p.append(el('div', { className: 'dim ed-loose' }, this.groundTool
         ? `Drag on the ground to ${this.groundTool === 'lasso' ? 'draw around' : 'select'} an area. Then drag the area up or down.`
-        : 'Select an object to edit it, or pick a tool on the left.'));
+        : 'Select an object to edit it, pick a tool on the left, or place something from the bar below.'));
       return;
     }
     const one = sel.length === 1 ? sel[0] : null;
@@ -1615,7 +1688,7 @@ export class Editor {
     }
     const paintable = sel.filter((i): i is WallItem | TargetItem | AreaItem => i.kind === 'wall' || i.kind === 'target' || i.kind === 'area');
     if (paintable.length) this.textureFields(p, paintable);
-    p.append(el('div', { className: 'ed-row' },
+    p.append(el('div', { className: 'ed-row ed-loose' },
       this.button('Rotate', () => this.rotate(), 'R'),
       this.button('Duplicate', () => this.duplicate(), 'Ctrl+D'),
       this.button('Delete', () => this.remove(), 'Del')));
@@ -1672,9 +1745,9 @@ export class Editor {
 
   private weatherFields(p: HTMLElement) {
     const w = this.set.weather, names = Object.keys(WEATHERS);
-    p.append(el('h3', {}, 'Weather'));
     // the kind is what can't be told from the sliders: a storm is rain with lightning
     const now = w ? names.findIndex((n) => WEATHERS[n].kind === w.kind && !!WEATHERS[n].bolts === (w.kind === 'rain' && !!w.bolts)) + 1 : 0;
+    p.append(el('h3', { title: now ? names[now - 1] : 'Off' }, 'Weather'));
     this.choiceField(p, 'Weather', 'Starts with values that suit it; tune them below', ['Off', ...names], now, (i) => (this.set.weather = i ? { ...WEATHERS[names[i - 1]] } : null));
     if (!w) return;
     const what = { rain: 'drops', snow: 'flakes', sand: 'grains' }[w.kind];
@@ -1790,7 +1863,7 @@ export class Editor {
 
   private waterFields(p: HTMLElement) {
     const w = this.set.water;
-    p.append(el('h3', {}, 'Water'));
+    p.append(el('h3', { title: w ? 'On' : 'Off' }, 'Water'));
     this.choiceField(p, 'Water', 'Fills everything lower than its level', ['Off', 'On'], Number(!!w), (on) => {
       // just below the ground if something is dug there to fill, else over it
       const half = this.set.arena / 2, [low] = this.host.level.terrain.range(-half, half, -half, half);
@@ -1824,9 +1897,9 @@ export class Editor {
       c.addEventListener('change', () => this.commit());
       p.append(el('label', {}, el('span', {}, label), c));
     };
-    p.append(el('h3', {}, 'Light'));
     const now = JSON.stringify(l), mood = (m: string) => ({ ...defaultLighting(), ...MOODS[m], bounce: l.bounce, blur: l.blur, blurNear: l.blurNear }); // these are a matter of speed and taste, so moods leave them
     const same = Object.keys(MOODS).find((m) => Object.entries(mood(m)).every(([k, v]) => l[k as keyof LightingDef] === v));
+    p.append(el('h3', { title: same ?? 'Custom' }, 'Light'));
     const moods = el('select', { title: 'Sets everything below at once, except bounced light and distance blur' }, ...(same ? [] : [el('option', { value: '' }, 'Custom')]), ...Object.keys(MOODS).map((m) => el('option', { value: m }, m)));
     moods.value = same ?? '';
     moods.addEventListener('change', () => {
@@ -1976,6 +2049,13 @@ export class Editor {
       this.host.level.grid = this.snapStep;
       this.refresh();
     });
+    this.loadUi();
+    for (const f of FILTERS) this.filterBtns.append(this.button(f, () => this.setFilter(f), f === 'Effects' ? 'Lights, fire and water' : f === 'Objects' ? 'Walls, targets and spawns' : ''));
+    this.palette.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      this.palette.scrollLeft += e.deltaMode ? e.deltaY * 40 : e.deltaY;
+    }, { passive: false });
     this.file.hidden = true;
     this.file.addEventListener('change', () => void this.importFile());
 
@@ -1985,6 +2065,7 @@ export class Editor {
       b.append(el('img', { src: pics[i], alt: '', draggable: false }), el('span', {}, p.label), el('kbd', {}, p.key));
       this.palette.append(b);
     });
+    this.setFilter(this.filter);
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
@@ -1999,8 +2080,12 @@ export class Editor {
     play.classList.add('primary');
     const gap = () => el('span', { className: 'ed-gap' });
     const key = (k: string, t: string) => el('span', {}, el('b', {}, k), ` ${t}`);
-    return el('div', { id: 'editor' },
-      el('div', { id: 'ed-top' },
+    const bottom = el('div', { id: 'ed-bottom' },
+      el('div', { id: 'ed-objects' }, this.filterBtns, this.palette),
+      el('div', { id: 'ed-help' },
+        key('Right-drag', 'orbit'), key('Middle-drag / WASD', 'pan'), key('Wheel', 'zoom'), key('F', 'focus'), key('Shift', 'multi-select'),
+        key('R', 'rotate'), key('Alt', 'no snapping'), key('Esc', 'stop placing'), key('F2', 'play'), key('P', 'play from the mouse')));
+    const top = el('div', { id: 'ed-top' },
         this.nameInput,
         this.button('New', () => this.replace(emptyLevel(), 'New level. Undo brings the old one back.')),
         this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
@@ -2010,16 +2095,23 @@ export class Editor {
         gap(), this.undoBtn, this.redoBtn, gap(),
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
-        play, this.button('Exit', () => this.host.onExit(), 'Back to the game')),
-      el('div', { id: 'ed-palette' }, el('h3', {}, 'Select ground'), this.areaTiles, el('h3', {}, 'Sculpt ground'), this.brushTiles, el('h3', {}, 'Objects'), this.palette),
+        play, this.button('Exit', () => this.host.onExit(), 'Back to the game'));
+    const ui = el('div', { id: 'editor' }, top,
+      el('div', { id: 'ed-palette' }, this.group('Select ground', 'Select ground', '', this.areaTiles), this.group('Sculpt ground', 'Sculpt ground', '', this.brushTiles)),
       el('div', { id: 'ed-side' }, this.props, this.checks, this.stats),
-      el('div', { id: 'ed-help' },
-        key('Right-drag', 'orbit'), key('Middle-drag / WASD', 'pan'), key('Wheel', 'zoom'), key('F', 'focus'), key('Shift', 'multi-select'),
-        key('R', 'rotate'), key('Alt', 'no snapping'), key('Esc', 'stop placing'), key('F2', 'play'), key('P', 'play from the mouse')),
-      this.boxEl, this.toastEl, this.file);
+      bottom, this.boxEl, this.toastEl, this.file);
+    // both bars wrap in a narrow window, and the panels fit between them
+    const fit = new ResizeObserver(() => {
+      ui.style.setProperty('--top', `${top.offsetHeight}px`);
+      ui.style.setProperty('--bottom', `${bottom.offsetHeight}px`);
+    });
+    fit.observe(top);
+    fit.observe(bottom);
+    return ui;
   }
 }
 
+const filterOf = (p: Preset): Filter => (['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : 'Objects');
 const isEmpty = (i: Item) => i.kind === 'area' && i.h === 0 && !i.tex;
 const outlineKey = (a: AreaItem) => `${a.x}/${a.z}/${a.points.join()}`;
 

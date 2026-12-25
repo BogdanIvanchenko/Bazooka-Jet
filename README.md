@@ -45,7 +45,8 @@ level, and once more returns to the editor with the level undamaged.
 
 | Input | Action |
 |---|---|
-| Palette or 1–9, 0 | Pick an object; click to place it, Esc to stop |
+| Bar at the bottom or 1–9, 0 | Pick an object; click to place it, Esc to stop. The wheel scrolls the bar, *Objects* and *Effects* filter it |
+| Click a title in a side panel | Fold or unfold that group |
 | G / L, then drag on the ground | Select ground with a rectangle / lasso |
 | Drag selected ground up or down | Raise or dig it (its white handle moves it sideways) |
 | B / N / M, then hold the mouse on the ground | Sculpt: raise / lower / smooth |
