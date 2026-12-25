@@ -141,14 +141,23 @@ export class Fires {
     for (const g of this.group.children) disposeFireBody(g);
     this.group.clear();
     this.list = list;
-    this.burn = list.map(() => 1);
-    this.out = list.map(() => false);
-    for (const f of list) {
+    this.burn = list.map((f) => (f.off ? 0 : 1));
+    this.out = list.map((f) => !!f.off);
+    list.forEach((f, i) => {
       const g = makeFireBody();
       g.position.set(f.x, f.y, f.z);
-      shapeFireBody(g, f);
+      shapeFireBody(g, f, this.burn[i]);
       this.group.add(g);
-    }
+    });
+  }
+
+  isOn(i: number): boolean {
+    return !this.out[i];
+  }
+
+  /** Lights fire number i, or puts it out. */
+  turn(i: number, on: boolean) {
+    if (i < this.out.length) this.out[i] = !on;
   }
 
   /** `wet` tells whether water reaches the foot of a fire. */
@@ -161,8 +170,8 @@ export class Fires {
         this.out[i] = true;
         this.onOut(f);
       }
-      if (!this.out[i] || this.burn[i] <= 0) return;
-      this.burn[i] = Math.max(0, this.burn[i] - dt * 1.4);
+      if (this.burn[i] === (this.out[i] ? 0 : 1)) return;
+      this.burn[i] = THREE.MathUtils.clamp(this.burn[i] + (this.out[i] ? -dt : dt) * 1.4, 0, 1);
       shapeFireBody(this.group.children[i], f, this.burn[i]);
     });
   }

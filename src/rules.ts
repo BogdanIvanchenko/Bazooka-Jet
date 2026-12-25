@@ -1,0 +1,265 @@
+/**
+ * Rules of a level: when something happens, and if some things are true, do something.
+ * WHENS, IFS and ACTS list what there is. The file format, the cards in the editor and
+ * the sentences all come from them, so a new trigger, condition or action needs an entry
+ * here and its few lines in RuleRunner or main.ts.
+ */
+
+/** What a rule can point at. In files a reference is "wall:3", the 4th wall; in the editor it is the id of the item. */
+export type RefKind = 'zone' | 'target' | 'wall' | 'light' | 'fire' | 'spring' | 'spawn';
+export const REF_KINDS: RefKind[] = ['zone', 'target', 'wall', 'light', 'fire', 'spring', 'spawn'];
+export type Value = string | number | null;
+/** One trigger, condition or action, with its settings. A reference that is null isn't chosen yet. */
+export interface Part {
+  type: string;
+  [key: string]: Value;
+}
+export interface RuleDef {
+  when: Part;
+  ifs: Part[]; // all of them must be true
+  acts: Part[]; // one after the other
+  repeat: 'once' | 'always';
+  pause: number; // at least this long until it runs again, seconds
+}
+
+export type Field = { key: string; label: string } & (
+  | { kind: 'ref'; of: RefKind[]; any?: string } // `any`: what to call "any of them", if that can be chosen
+  | { kind: 'number'; min: number; max: number; step: number; start: number; unit?: string }
+  | { kind: 'text'; start: string }
+  | { kind: 'name'; group: 'switch' | 'counter' | 'signal'; start: string }
+  | { kind: 'choice'; options: Record<string, string> }
+);
+export interface PartDef {
+  label: string;
+  /** Short form for titles; {key} is the value of a field. */
+  say: string;
+  fields: Field[];
+}
+
+const zone: Field = { key: 'zone', label: 'Zone', kind: 'ref', of: ['zone'] };
+const secs = (label: string, start: number, min = 0): Field => ({ key: 'secs', label, kind: 'number', min, max: 600, step: 0.5, start, unit: 's' });
+const name = (group: 'switch' | 'counter' | 'signal', start: string): Field => ({ key: 'name', label: 'Name', kind: 'name', group, start });
+const solid: Field = { key: 'what', label: 'What', kind: 'ref', of: ['wall', 'target'] };
+const same = (...names: string[]) => Object.fromEntries(names.map((n) => [n, n]));
+
+export const WHENS: Record<string, PartDef> = {
+  enter: { label: 'A player enters', say: 'Enter {zone}', fields: [zone] },
+  leave: { label: 'A player leaves', say: 'Leave {zone}', fields: [zone] },
+  all: { label: 'All players are inside', say: 'All in {zone}', fields: [zone] },
+  destroyed: { label: 'A target is destroyed', say: '{what} destroyed', fields: [{ key: 'what', label: 'Target', kind: 'ref', of: ['target'], any: 'Any target' }] },
+  destroyedIn: { label: 'A target in a zone is destroyed', say: 'Target in {zone} destroyed', fields: [zone] },
+  start: { label: 'The level starts', say: 'Level starts', fields: [] },
+  timer: { label: 'Time has passed', say: 'After {secs}', fields: [secs('Seconds', 10, 0.5)] },
+  signal: { label: 'A signal arrives', say: 'Signal “{name}”', fields: [name('signal', 'go')] },
+};
+
+export const IFS: Record<string, PartDef> = {
+  zone: { label: 'Players in a zone', say: '{is} {zone}', fields: [zone, { key: 'is', label: 'Is', kind: 'choice', options: { any: 'someone in', all: 'everyone in', none: 'nobody in' } }] },
+  destroyed: { label: 'Targets destroyed', say: '{n}+ targets destroyed', fields: [{ key: 'n', label: 'At least', kind: 'number', min: 1, max: 1000, step: 1, start: 3 }] },
+  gone: { label: 'An object', say: '{what} {is}', fields: [solid, { key: 'is', label: 'Is', kind: 'choice', options: { gone: 'destroyed', there: 'still there' } }] },
+  switch: { label: 'A switch', say: '{name} {is}', fields: [name('switch', 'power'), { key: 'is', label: 'Is', kind: 'choice', options: { on: 'on', off: 'off' } }] },
+  counter: { label: 'A counter', say: '{name} {is} {n}', fields: [name('counter', 'keys'), { key: 'is', label: 'Is', kind: 'choice', options: { min: 'at least', eq: 'exactly', max: 'at most' } }, { key: 'n', label: 'Number', kind: 'number', min: -9999, max: 9999, step: 1, start: 1 }] },
+};
+
+export const ACTS: Record<string, PartDef> = {
+  turn: { label: 'Turn on or off', say: '{what} {to}', fields: [{ key: 'what', label: 'What', kind: 'ref', of: ['light', 'fire', 'spring'] }, { key: 'to', label: 'To', kind: 'choice', options: { on: 'on', off: 'off', flip: 'on ↔ off' } }] },
+  blow: { label: 'Blow up', say: 'blow up {what}', fields: [solid] },
+  remove: { label: 'Remove', say: 'remove {what}', fields: [solid] },
+  message: { label: 'Show a message', say: '“{text}”', fields: [{ key: 'text', label: 'Text', kind: 'text', start: 'Look out!' }, secs('For', 4, 0.5)] },
+  weather: { label: 'Change the weather', say: 'weather: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Thunderstorm', 'Rain', 'Snow', 'Sandstorm', 'Off') }] },
+  mood: { label: 'Change the light', say: 'light: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Night', 'Sunset', 'Overcast', 'Lanterns', 'Day') }, secs('Over', 2)] },
+  move: { label: 'Move the players', say: 'move to {what}', fields: [{ key: 'what', label: 'To', kind: 'ref', of: ['spawn'] }] },
+  wait: { label: 'Wait', say: 'wait {secs}', fields: [secs('Seconds', 2)] },
+  switch: { label: 'Set a switch', say: '{name} {to}', fields: [name('switch', 'power'), { key: 'to', label: 'To', kind: 'choice', options: { on: 'on', off: 'off', flip: 'on ↔ off' } }] },
+  counter: { label: 'Change a counter', say: '{name} {how} {n}', fields: [name('counter', 'keys'), { key: 'how', label: 'How', kind: 'choice', options: { add: 'add', set: 'set to' } }, { key: 'n', label: 'Number', kind: 'number', min: -9999, max: 9999, step: 1, start: 1 }] },
+  signal: { label: 'Send a signal', say: 'send “{name}”', fields: [name('signal', 'go')] },
+  finish: { label: 'Finish the level', say: 'finish', fields: [{ key: 'text', label: 'Text', kind: 'text', start: 'Level complete' }] },
+};
+
+export const RULE_LIMITS = { rules: 200, ifs: 10, acts: 30, zones: 64, text: 120, name: 24 };
+
+/** A part with the values it starts with. */
+export function newPart(defs: Record<string, PartDef>, type: string, set: Record<string, Value> = {}): Part {
+  const p: Part = { type };
+  for (const f of defs[type].fields) p[f.key] = f.kind === 'ref' ? (f.any ? 'any' : null) : f.kind === 'choice' ? Object.keys(f.options)[0] : f.start;
+  return { ...p, ...set };
+}
+
+/** The same part with its references changed by `f` ("any" and null stay). */
+export function mapRefs(defs: Record<string, PartDef>, p: Part, f: (ref: string | number) => Value): Part {
+  const out = { ...p };
+  for (const d of defs[p.type].fields) {
+    const v = p[d.key];
+    if (d.kind === 'ref' && v !== null && v !== 'any') out[d.key] = f(v);
+  }
+  return out;
+}
+export const mapRule = <T extends RuleDef>(r: T, f: (ref: string | number) => Value): T => ({
+  ...r, when: mapRefs(WHENS, r.when, f), ifs: r.ifs.map((p) => mapRefs(IFS, p, f)), acts: r.acts.map((p) => mapRefs(ACTS, p, f)),
+});
+
+/** What a part points at. */
+export const refsOf = (defs: Record<string, PartDef>, p: Part): (string | number)[] =>
+  defs[p.type].fields.flatMap((f) => (f.kind === 'ref' && p[f.key] !== null && p[f.key] !== 'any' ? [p[f.key]!] : []));
+
+/** A part in a few words. */
+export function say(defs: Record<string, PartDef>, p: Part, nameOf: (ref: string | number) => string): string {
+  const d = defs[p.type];
+  return d.say.replace(/\{(\w+)\}/g, (_, key: string) => {
+    const f = d.fields.find((q) => q.key === key)!, v = p[key];
+    if (f.kind === 'ref') return v === null ? '…' : v === 'any' ? f.any! : nameOf(v);
+    if (f.kind === 'choice') return f.options[String(v)];
+    return f.kind === 'number' && f.unit ? `${v} ${f.unit}` : String(v);
+  });
+}
+
+/** Checks one part of a level file. `count` tells how many there are of a kind. */
+export function parsePart(defs: Record<string, PartDef>, v: Record<string, unknown>, at: string, count: (k: RefKind) => number): Part {
+  if (typeof v.type !== 'string' || !Object.hasOwn(defs, v.type)) throw new Error(`${at}.type “${String(v.type)}” is unknown`);
+  const p: Part = { type: v.type };
+  for (const f of defs[v.type].fields) {
+    const x = v[f.key], what = `${at}.${f.key}`;
+    if (f.kind === 'ref') {
+      const m = typeof x === 'string' ? /^([a-z]+):(\d{1,4})$/.exec(x) : null, kind = m?.[1] as RefKind;
+      if (x !== null && !(x === 'any' && f.any) && !(m && f.of.includes(kind) && Number(m[2]) < count(kind))) throw new Error(`${what} doesn’t point at anything`);
+      p[f.key] = x as Value;
+    } else if (f.kind === 'number') {
+      if (typeof x !== 'number' || !(x >= f.min && x <= f.max)) throw new Error(`${what} must be between ${f.min} and ${f.max}`);
+      p[f.key] = x;
+    } else if (f.kind === 'choice') {
+      if (typeof x !== 'string' || !Object.hasOwn(f.options, x)) throw new Error(`${what} “${String(x)}” is unknown`);
+      p[f.key] = x;
+    } else {
+      if (typeof x !== 'string') throw new Error(`${what} is not a text`);
+      p[f.key] = x.slice(0, f.kind === 'text' ? RULE_LIMITS.text : RULE_LIMITS.name);
+    }
+  }
+  return p;
+}
+
+// ---------- running them ----------
+
+export interface RulePlayer {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+}
+/** What the rules see of the game, and what they do to it. */
+export interface RuleWorld {
+  players(): RulePlayer[];
+  inZone(zone: number, p: RulePlayer): boolean;
+  /** Which targets still stand. */
+  alive(): boolean[];
+  /** Did target t stand in this zone at the start? */
+  targetIn(zone: number, t: number): boolean;
+  gone(ref: string): boolean;
+  /** Everything except waiting, switches, counters and signals. */
+  act(p: Part): void;
+}
+
+type Event = { type: string; zone?: number; target?: number; name?: string };
+const indexOf = (ref: Value) => (typeof ref === 'string' ? Number(ref.split(':')[1]) : -1);
+
+export class RuleRunner {
+  /** Switches (0 or 1) and counters. */
+  readonly vars = new Map<string, number>();
+  /** Which players are in each zone. */
+  inside: Set<number>[] = [];
+  /** A rule ran. */
+  onRun: (rule: number) => void = () => {};
+  private rules: { def: RuleDef; done: boolean; wait: number; timer: number }[] = [];
+  private jobs: { acts: Part[]; at: number; wait: number }[] = [];
+  private alive: boolean[] = [];
+  /** Sent since the last frame. They arrive in the next one, once each, so rules can't run in circles forever. */
+  private signals = new Set<string>();
+  private fresh = true;
+
+  constructor(private readonly world: RuleWorld) {}
+
+  start(rules: RuleDef[], zones: number) {
+    this.rules = rules.map((def) => ({ def, done: false, wait: 0, timer: 0 }));
+    this.inside = Array.from({ length: zones }, () => new Set());
+    this.vars.clear();
+    this.jobs = [];
+    this.signals.clear();
+    this.alive = this.world.alive();
+    this.fresh = true;
+  }
+
+  /** Call every frame in play. */
+  update(dt: number) {
+    if (!this.rules.length && !this.inside.length) return;
+    const events: Event[] = [];
+    if (this.fresh) events.push({ type: 'start' });
+    this.fresh = false;
+    for (const name of this.signals) events.push({ type: 'signal', name });
+    this.signals.clear();
+    const players = this.world.players();
+    this.inside.forEach((was, zone) => {
+      const now = new Set(players.filter((p) => this.world.inZone(zone, p)).map((p) => p.id));
+      if ([...now].some((id) => !was.has(id))) events.push({ type: 'enter', zone });
+      if ([...was].some((id) => !now.has(id))) events.push({ type: 'leave', zone });
+      if (now.size && now.size === players.length && was.size < now.size) events.push({ type: 'all', zone });
+      this.inside[zone] = now;
+    });
+    const alive = this.world.alive();
+    alive.forEach((a, target) => !a && this.alive[target] && events.push({ type: 'destroyed', target }));
+    this.alive = alive;
+
+    this.rules.forEach((r, i) => {
+      r.wait = Math.max(0, r.wait - dt);
+      if (r.done) return;
+      const w = r.def.when;
+      let hit: boolean;
+      if (w.type === 'timer') {
+        r.timer += dt;
+        hit = r.timer >= Number(w.secs);
+        if (hit) r.timer -= Number(w.secs);
+      } else hit = events.some((e) => this.matches(w, e));
+      if (!hit || r.wait > 0 || !r.def.ifs.every((p) => this.holds(p, players.length))) return;
+      if (r.def.repeat === 'once') r.done = true;
+      r.wait = r.def.pause;
+      this.onRun(i);
+      if (this.jobs.length < 200) this.jobs.push({ acts: r.def.acts, at: 0, wait: 0 });
+    });
+
+    const later: typeof this.jobs = [];
+    for (const j of this.jobs) {
+      j.wait -= dt;
+      while (j.wait <= 0 && j.at < j.acts.length) this.step(j);
+      if (j.at < j.acts.length) later.push(j);
+    }
+    this.jobs = later;
+  }
+
+  private step(j: { acts: Part[]; at: number; wait: number }) {
+    const p = j.acts[j.at++], key = String(p.name);
+    if (p.type === 'wait') j.wait = Number(p.secs);
+    else if (p.type === 'switch') this.vars.set(key, p.to === 'flip' ? Number(!this.vars.get(key)) : Number(p.to === 'on'));
+    else if (p.type === 'counter') this.vars.set(key, Number(p.n) + (p.how === 'add' ? this.vars.get(key) ?? 0 : 0));
+    else if (p.type === 'signal') this.signals.add(key);
+    else this.world.act(p);
+  }
+
+  private matches(w: Part, e: Event): boolean {
+    if (w.type === 'destroyedIn') return e.type === 'destroyed' && w.zone !== null && this.world.targetIn(indexOf(w.zone), e.target!);
+    if (w.type !== e.type) return false;
+    if (w.type === 'destroyed') return w.what === 'any' || indexOf(w.what) === e.target;
+    if (w.type === 'signal') return w.name === e.name;
+    return w.type === 'start' || indexOf(w.zone) === e.zone;
+  }
+
+  private holds(p: Part, players: number): boolean {
+    if (p.type === 'zone') {
+      const n = this.inside[indexOf(p.zone)]?.size ?? 0;
+      return p.is === 'none' ? n === 0 : p.is === 'all' ? n > 0 && n === players : n > 0;
+    }
+    if (p.type === 'destroyed') return this.alive.filter((a) => !a).length >= Number(p.n);
+    if (p.type === 'gone') return p.what !== null && this.world.gone(String(p.what)) === (p.is === 'gone');
+    const v = this.vars.get(String(p.name)) ?? 0, n = Number(p.n);
+    if (p.type === 'switch') return !!v === (p.is === 'on');
+    return p.is === 'eq' ? v === n : p.is === 'min' ? v >= n : v <= n;
+  }
+}
+

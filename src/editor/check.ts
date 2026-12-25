@@ -4,11 +4,15 @@ import { BODY, DEEP, STEP } from '../level';
 import type { WaterDef } from '../leveldata';
 import { MOVE } from '../motor';
 import type { Terrain } from '../terrain';
-import { itemBox, itemName, type FireItem, type Item, type LightItem, type Prop, type SpringItem } from './items';
+import { itemBox, itemName, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
+import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
+import { insideLoop } from './outline';
+import { ruleRefs, type EditRule } from './rulecards';
 
 export interface Issue {
   text: string;
   ids: number[]; // items to select when the issue is clicked
+  rule?: number; // the rule to open
 }
 
 export interface CheckResult {
@@ -33,8 +37,8 @@ const inside = (a: THREE.Box3, b: THREE.Box3) =>
   a.min.x >= b.min.x - EPS && a.max.x <= b.max.x + EPS && a.min.z >= b.min.z - EPS && a.max.z <= b.max.z + EPS && a.max.y <= b.max.y + EPS;
 
 /** These don't stand in the way. */
-type Airy = LightItem | FireItem | SpringItem;
-const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring';
+type Airy = LightItem | FireItem | SpringItem | ZoneItem;
+const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring' || i.kind === 'zone';
 
 /** Why two items can't stay where they are, or null. Walls may cross each other to form corners. */
 export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name: (i: Prop) => string = itemName): string | null {
@@ -55,7 +59,7 @@ export function outside(b: THREE.Box3, half: number): boolean {
   return b.min.x < -half - EPS || b.max.x > half + EPS || b.min.z < -half - EPS || b.max.z > half + EPS;
 }
 
-export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null): CheckResult {
+export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null, rules: EditRule[] = []): CheckResult {
   const items = all.filter((i): i is Exclude<Prop, Airy> => i.kind !== 'area' && !airy(i));
   const issues: Issue[] = [];
   const half = arena / 2;
@@ -66,7 +70,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   // spawns are numbered like the labels in the 3D view
   const name = (i: Prop) => (i.kind === 'spawn' ? `Player spawn ${spawns.indexOf(i) + 1}` : itemName(i));
   if (!spawns.length) issues.push({ text: 'No player spawn: players will start in the centre', ids: [] });
-  if (!targets.length) issues.push({ text: 'No targets: the level can’t be completed', ids: [] });
+  if (!targets.length && !rules.some((r) => r.acts.some((a) => a.type === 'finish'))) issues.push({ text: 'No targets: the level can’t be completed', ids: [] });
   items.forEach((a, i) => {
     if (inTunnel[i]) {
       if (a.kind !== 'wall' && !fits(terrain, boxes[i])) issues.push({ text: `${name(a)} doesn’t fit in the tunnel`, ids: [a.id] });
@@ -195,7 +199,40 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
     if (outside(b, half)) return; // already reported
     issues.push({ text: `${name(t)} can’t be reached from the first spawn`, ids: [t.id] });
   });
+  const used = new Set(rules.flatMap(ruleRefs));
+  for (const z of all) {
+    if (z.kind !== 'zone') continue;
+    if (!used.has(z.id)) issues.push({ text: `${z.name} does nothing yet: drag its orange dot to an object, or add a rule`, ids: [z.id] });
+    let open = false;
+    const b = itemBox(z);
+    for (let iz = at(b.min.z); iz <= at(b.max.z) && !open; iz++)
+      for (let ix = at(b.min.x); ix <= at(b.max.x) && !open; ix++) {
+        const c = ix + n * iz;
+        if (insideLoop(z.points, pos(ix) - z.x, pos(iz) - z.z)) open = z.y === undefined ? !!seen[c] : (tunnels.at.get(c) ?? []).some((t) => seen[n * n + t]);
+      }
+    if (!open) issues.push({ text: `Players can’t reach ${z.name}`, ids: [z.id] });
+  }
+  issues.push(...checkRules(all, rules));
   return { issues, unreachable: far.list, traps: trap.list, cell: CELL };
+}
+
+/** Rules that can't work as they are. */
+function checkRules(items: Item[], rules: EditRule[]): Issue[] {
+  const out: Issue[] = [], ids = new Set<string | number>(items.map((i) => i.id));
+  const acts = rules.flatMap((r) => r.acts), sent = (type: string) => new Set(acts.filter((a) => a.type === type).map((a) => a.name));
+  const signals = sent('signal'), set = { switch: sent('switch'), counter: sent('counter') };
+  rules.forEach((r, i) => {
+    const say = (text: string) => out.push({ text: `Rule ${i + 1} ${text}`, ids: [], rule: r.id });
+    const parts: [Record<string, PartDef>, Part][] = [[WHENS, r.when], ...r.ifs.map((p): [typeof IFS, Part] => [IFS, p]), ...r.acts.map((p): [typeof ACTS, Part] => [ACTS, p])];
+    for (const [defs, p] of parts) {
+      const open = defs[p.type].fields.some((f) => f.kind === 'ref' && p[f.key] === null) || refsOf(defs, p).some((id) => !ids.has(id));
+      if (open) say(`has nothing chosen for “${defs[p.type].label}”`);
+    }
+    if (!r.acts.length) say('has no action');
+    if (r.when.type === 'signal' && !signals.has(r.when.name)) say(`waits for the signal “${r.when.name}”, which no rule sends`);
+    for (const p of r.ifs) if ((p.type === 'switch' || p.type === 'counter') && !set[p.type].has(p.name)) say(`asks for the ${p.type} “${p.name}”, which no rule sets`);
+  });
+  return out;
 }
 
 /** Where players can stand below other ground: in tunnels, and at their mouths. */

@@ -7,7 +7,7 @@ import { applyPaint } from './paint';
 import { Flow } from './flow';
 import { Banks, Spray } from './foam';
 import { Skyline } from './skyline';
-import { WALL_COLOR, type LevelData, type SpawnDef, type TerrainDef, type WallDef } from './leveldata';
+import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
 import { DIG_DEPTH, GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
@@ -72,6 +72,11 @@ function floorTexture(): THREE.Texture {
 export class Level {
   readonly targets: VoxelTarget[] = [];
   readonly walls: VoxelWall[] = [];
+  /** The same in the order of the level file; null where one was removed as a whole. */
+  private placed: (VoxelWall | null)[] = [];
+  /** As they are now: rules can change them. */
+  weather: WeatherDef | null = null;
+  lighting!: LightingDef;
   private solids: Solid[] = [];
   /** Half-size of the playable square, metres. */
   arena = 22;
@@ -97,6 +102,7 @@ export class Level {
   private readonly outerMat = new THREE.MeshLambertMaterial({ color: WALL_COLOR });
   private readonly wallMats = new Map<string, THREE.MeshLambertMaterial>();
   private readonly glowMats: THREE.Material[] = [];
+  private readonly held = new Set<VoxelWall>(); // walls that keep the ground under them from breaking
   private readonly scene: THREE.Scene;
 
   constructor(scene: THREE.Scene, data: LevelData) {
@@ -111,6 +117,8 @@ export class Level {
   /** Replaces everything with another level, undamaged. */
   load(data: LevelData) {
     this.data = data;
+    this.weather = data.weather;
+    this.lighting = data.lighting;
     this.clearTargets();
     this.clearWalls();
     for (const m of this.wallMats.values()) m.dispose();
@@ -157,7 +165,7 @@ export class Level {
     this.flow.update(dt);
     this.banks.update(dt);
     this.skyWait -= dt;
-    if (!this.data.weather || !(this.skyOld || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
+    if (!this.weather || !(this.skyOld || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
     this.skyFlow = this.flow.version;
     this.skyOld = false;
     this.skyWait = 0.3;
@@ -230,6 +238,7 @@ export class Level {
     for (const d of this.data.walls) {
       const w = this.makeWall(d);
       this.walls.push(w);
+      this.placed.push(w);
       this.group.add(w.group);
     }
   }
@@ -240,9 +249,32 @@ export class Level {
   }
 
   private clearWalls() {
+    this.held.clear();
     for (const w of this.walls) w.dispose();
-    this.walls.length = 0;
+    this.walls.length = this.placed.length = 0;
     this.group.clear();
+  }
+
+  /** Wall number i of the level file, if it wasn't removed. */
+  wall(i: number): VoxelWall | null {
+    return this.placed[i] ?? null;
+  }
+
+  /** Takes a whole wall away. Returns some of its voxels, for debris. */
+  removeWall(i: number): RemovedVoxel[] {
+    const w = this.wall(i), out: RemovedVoxel[] = [];
+    if (!w) return out;
+    const low = Math.max(0, Math.ceil((this.terrain.floorOf(this.data.walls[i]) - w.origin.y) / w.cell.y)), step = Math.max(1, Math.round(Math.cbrt((w.nx * w.nz * (w.ny - low)) / 2500)));
+    for (let y = low; y < w.ny; y += step) for (let z = 0; z < w.nz; z += step) for (let x = 0; x < w.nx; x += step)
+      if (w.filled(x, y, z)) out.push({ x: w.origin.x + (x + 0.5) * w.cell.x, y: w.origin.y + (y + 0.5) * w.cell.y, z: w.origin.z + (z + 0.5) * w.cell.z, color: w.colorAt(x, y, z) });
+    this.placed[i] = null;
+    this.walls.splice(this.walls.indexOf(w), 1);
+    this.group.remove(w.group);
+    w.dispose();
+    if (this.held.delete(w)) this.terrain.hold(w.box, -1);
+    this.terrainHit = true;
+    this.touched(w.box.getCenter(new THREE.Vector3()), w.box.getSize(new THREE.Vector3()).length() / 2);
+    return out;
   }
 
   /**
@@ -259,7 +291,6 @@ export class Level {
     const roof = caves?.[1] ?? Infinity, above = !inside && roof <= low;
     const bottom = above ? roof : Math.min(0, low, base, inside ? caves![0] : 0) - DIG_DEPTH, top = base + d.h;
     const box = new THREE.Box3(new THREE.Vector3(d.x - d.sx / 2, bottom, d.z - d.sz / 2), new THREE.Vector3(d.x + d.sx / 2, top, d.z + d.sz / 2));
-    if (above) this.terrain.hold(box, 1);
     const mats: WallMaterials = { body: mat, voxels: this.targetMat, trim: this.trimMat }, u = glowUniforms();
     if (d.glow || d.tex) {
       mats.body = cutaway(glowMaterial(u, { color: d.color }), 'glow');
@@ -267,6 +298,10 @@ export class Level {
       this.glowMats.push(mats.body, mats.voxels);
     }
     const w = new VoxelWall(box, parseInt(d.color.slice(1), 16), 1 / this.data.objectRes, mats, hasTrim(d) ? top - 0.3 - bottom : null, d.glow, base, d.tex);
+    if (above) {
+      this.terrain.hold(box, 1);
+      this.held.add(w);
+    }
     w.glow?.apply(u);
     applyPaint(u, d.tex);
     u.uGlowMin.value.copy(w.origin);
@@ -308,6 +343,8 @@ export class Level {
   }
 
   reset() {
+    this.weather = this.data.weather;
+    this.lighting = this.data.lighting;
     this.clearTargets();
     this.clearWalls();
     this.terrain.restore();

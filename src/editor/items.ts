@@ -5,7 +5,9 @@ import type { SculptDef } from '../sculpt';
 import type { BridgeDef } from '../bridges';
 import type { HoleDef, RoundDef } from '../caves';
 import { boxDepth, boxRotation } from '../light';
-import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type WallDef } from '../leveldata';
+import { mapRule, type RuleDef } from '../rules';
+import type { EditRule } from './rulecards';
+import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type WallDef } from '../leveldata';
 
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
 export type WallItem = { id: number; kind: 'wall' } & WallDef;
@@ -15,10 +17,12 @@ export type LightItem = { id: number; kind: 'light' } & SoftBoxDef;
 export type FireItem = { id: number; kind: 'fire' } & FireDef;
 /** A block of flowing water. */
 export type SpringItem = { id: number; kind: 'spring' } & SpringDef;
+/** A trigger zone. */
+export type ZoneItem = { id: number; kind: 'zone' } & ZoneDef;
 /** A selected part of the ground. With h = 0 and no texture it is only a selection and is never saved. */
 export type AreaItem = { id: number; kind: 'area' } & AreaDef;
 /** Things that stand on the ground. */
-export type Prop = WallItem | TargetItem | SpawnItem | LightItem | FireItem | SpringItem;
+export type Prop = WallItem | TargetItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
 export type Item = Prop | AreaItem;
 
 /** Level settings that are not objects. */
@@ -49,18 +53,47 @@ export function itemsOf(d: LevelData): Item[] {
     ...d.softBoxes.map((b): Item => ({ id: newId(), kind: 'light', ...b })),
     ...d.fires.map((f): Item => ({ id: newId(), kind: 'fire', ...f })),
     ...d.springs.map((s): Item => ({ id: newId(), kind: 'spring', ...s })),
+    ...d.zones.map((z): Item => ({ id: newId(), kind: 'zone', ...z })),
   ];
+}
+
+/** The rules of a level, pointing at the ids of `items` (all that itemsOf gave). */
+export function rulesOf(d: LevelData, items: Item[]): EditRule[] {
+  const ids = new Map(places(items).map(([id, ref]) => [ref, id]));
+  return d.rules.map((r) => ({ ...mapRule(r, (ref) => ids.get(String(ref)) ?? null), id: newId() }));
+}
+
+/** Where each item ends up in the level file, such as "wall:3". */
+function places(items: Item[]): [number, string][] {
+  const n = new Map<string, number>();
+  return items.map((i) => {
+    const k = n.get(i.kind) ?? 0;
+    n.set(i.kind, k + 1);
+    return [i.id, `${i.kind}:${k}`];
+  });
+}
+
+/** Names that tell items apart: "Wall 3". */
+export function itemLabels(items: Item[]): Map<number, string> {
+  const n = new Map<string, number>();
+  return new Map(items.map((i) => {
+    const name = itemName(i), k = (n.get(name) ?? 0) + 1;
+    n.set(name, k);
+    return [i.id, i.kind === 'zone' ? name : `${name} ${k}`];
+  }));
 }
 
 export function areaDefs(items: Item[]): AreaDef[] {
   return items.filter((i): i is AreaItem => i.kind === 'area' && (i.h !== 0 || !!i.tex)).map((a) => ({ x: a.x, z: a.z, h: a.h, slope: a.slope, points: a.points, ...(a.tex && { tex: a.tex }) }));
 }
 
-export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: BridgeDef[], holes: HoleDef[], rounds: RoundDef[]): LevelData {
+export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: BridgeDef[], holes: HoleDef[], rounds: RoundDef[], rules: EditRule[]): LevelData {
+  const refs = new Map(places(items));
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], lighting: s.lighting,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting,
+    rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
     if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.tex && { tex: i.tex }), ...at(i) });
@@ -75,6 +108,9 @@ export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: 
     } else if (i.kind === 'spring') {
       const { id: _id, kind: _kind, ...def } = i;
       d.springs.push(def);
+    } else if (i.kind === 'zone') {
+      const { id: _id, kind: _kind, ...def } = i;
+      d.zones.push(def);
     }
   }
   return d;
@@ -91,13 +127,13 @@ export function itemSize(i: Item): { x: number; y: number; z: number } {
     const along = (k: number) => Math.abs(m[k]) * i.w + Math.abs(m[4 + k]) * h + Math.abs(m[8 + k]) * i.d;
     return { x: along(0), y: along(1), z: along(2) };
   }
-  if (i.kind === 'area') {
+  if (i.kind === 'area' || i.kind === 'zone') {
     let x = 0, z = 0;
     for (const q of i.points) {
       x = Math.max(x, Math.abs(q[0]));
       z = Math.max(z, Math.abs(q[1]));
     }
-    return { x: 2 * x, y: 0, z: 2 * z };
+    return { x: 2 * x, y: i.kind === 'zone' ? i.h : 0, z: 2 * z };
   }
   const s = targetShape(i.type, i.rot); // size at the reference resolution of 12 voxels per metre
   return { x: s.nx / 12, y: s.ny / 12, z: s.nz / 12 };
@@ -120,6 +156,7 @@ export function itemName(i: Item): string {
   if (i.kind === 'area') return i.h > 0 ? 'Raised ground' : i.h < 0 ? 'Lowered ground' : i.tex ? 'Painted ground' : 'Selected ground';
   if (i.kind === 'fire') return 'Fire';
   if (i.kind === 'spring') return 'Water block';
+  if (i.kind === 'zone') return i.name;
   return targetShape(i.type).name;
 }
 
@@ -129,7 +166,7 @@ export function turnItem(i: Item, cx: number, cz: number) {
   i.x = round3(cx + dz);
   i.z = round3(cz - dx);
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
-  if (i.kind === 'area') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
+  if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
   if (i.kind === 'target') i.rot = (i.rot + 1) % 4;
 }

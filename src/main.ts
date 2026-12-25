@@ -5,6 +5,7 @@ import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
+import { RulePlay } from './ruleplay';
 import { CAMERA, DEFAULT_LEVEL, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
@@ -83,7 +84,7 @@ let nadeCooldown = 0;
 let nadeCounter = 0;
 
 const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
-(window as unknown as { game: object }).game = { level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
@@ -207,7 +208,25 @@ function resetLevel() {
   queued.clear();
   buildBars();
   hangSoftBoxes(); // relights the fires
+  rules.start(mode === 'test');
 }
+
+const rules = new RulePlay({
+  scene, level, effects, lighting, fires,
+  lamps: () => softBoxes,
+  players: () => [
+    { id: net.id, x: player.root.position.x, y: player.root.position.y, z: player.root.position.z },
+    ...[...remotes].map(([id, r]) => ({ id, x: r.x, y: r.y, z: r.z })),
+  ],
+  impact: (m) => applyImpact(m, true),
+  explode: (t) => explodeTarget(t, true),
+  move(at) {
+    player.root.position.copy(at);
+    camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+    motor.reset();
+  },
+});
+rules.start(false);
 
 // ---------- co-op ----------
 interface Remote {
@@ -342,7 +361,8 @@ function openEditor() {
   net.close('Playtest · co-op is off');
   clearRemotes();
   setMode('edit');
-  startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], softBoxes: [] });
+  startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], softBoxes: [], zones: [], rules: [] });
+  rules.stop();
   editor.open();
 }
 
@@ -401,6 +421,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftRequest = true;
   if (e.code === 'KeyR') guns[slot].reload();
   if (e.code === 'KeyG') nadeAiming = true;
+  if (e.code === 'KeyZ') rules.live = !rules.live;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit) selectWeapon(Number(digit[1]) - 1);
   if (e.code === 'Enter') {
@@ -678,8 +699,15 @@ function updateHud(dt: number) {
   hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : 'Ready';
   const alive = level.aliveCount;
   hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
-  hud.banner.classList.toggle('hidden', alive > 0 || !level.targets.length);
-  if (alive === 0) hud.banner.innerHTML = `ALL TARGETS DESTROYED<small>Press Enter to reset the level${mode === 'test' ? ' or F2 to go back to the editor' : ''}</small>`;
+  // a level that a rule finishes goes on when all targets are gone
+  const byRule = level.data.rules.some((r) => r.acts.some((a) => a.type === 'finish')), done = rules.finished ?? (!byRule && alive === 0 && level.targets.length ? 'All targets destroyed' : null);
+  hud.banner.classList.toggle('hidden', done === null);
+  if (done !== null && hud.banner.dataset.text !== done + mode) {
+    hud.banner.dataset.text = done + mode;
+    const small = document.createElement('small');
+    small.textContent = `Press Enter to reset the level${mode === 'test' ? ' or F2 to go back to the editor' : ''}`;
+    hud.banner.replaceChildren(done.toUpperCase(), small);
+  }
   if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game`;
   for (const b of bars) {
     const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
@@ -802,6 +830,7 @@ function frame() {
   nadeRelease = false;
 
   projectiles.update(dt);
+  rules.update(dt, !net.online);
 
   for (let i = 0; i < pendingExplosions.length; i++) {
     const p = pendingExplosions[i];
@@ -842,8 +871,8 @@ function frame() {
   if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
   camera.updateMatrixWorld();
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
-  const light = updateWeather(dt, level.data.weather, level.data.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
-  lighting.update(dt, light, [...softBoxes, ...fires.lights], level.panels, camFocus, shadowReach);
+  const light = updateWeather(dt, level.weather, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
+  lighting.update(dt, light, [...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
   // crosshair X on the aim point, joined to the gun by a faint line (the bullet range)

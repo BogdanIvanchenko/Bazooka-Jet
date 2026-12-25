@@ -416,6 +416,11 @@ export class Lighting {
     }
   }
 
+  /** Lamp number i was changed. */
+  reshape(i: number) {
+    shapeBoxBody(this.bodies.children[i], this.shown[i]);
+  }
+
   /** Call every frame in play: boxes between the eye and the player turn see-through. */
   clearView(dt: number, eye: THREE.Vector3, player: THREE.Vector3) {
     const line = new THREE.Line3(eye, player), p = new THREE.Vector3();

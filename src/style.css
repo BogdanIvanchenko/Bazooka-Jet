@@ -37,7 +37,15 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(12, 14, 18, 0.8); border: 1px solid #ff9a3c; border-radius: 6px; text-align: center;
 }
 #banner small { display: block; font-size: 13px; font-weight: 400; color: #b8bec8; letter-spacing: 0; margin-top: 4px; }
+#rule-msg {
+  position: absolute; top: 18%; left: 50%; transform: translateX(-50%); max-width: 60vw; padding: 10px 22px; font-size: 18px; font-weight: 600;
+  background: rgba(12, 14, 18, 0.78); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 6px; text-align: center; overflow-wrap: anywhere;
+}
+#rule-view { top: 62px; right: 14px; width: 270px; font-size: 12px; overflow-wrap: anywhere; }
+#rule-view div + div { margin-top: 3px; }
+#rule-view .var { color: #5ab8ff; font-variant-numeric: tabular-nums; }
 .hidden { display: none; }
+#hud .hidden { display: none; }
 
 /* weapon slots (click, 1/2 keys or mouse wheel) */
 #slots { display: flex; gap: 6px; margin-bottom: 8px; }

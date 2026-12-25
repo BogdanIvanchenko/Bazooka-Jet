@@ -7,7 +7,7 @@ import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
-import { itemBox, type Item, type Prop } from './items';
+import { itemBox, type Item, type Prop, type ZoneItem } from './items';
 
 const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
@@ -70,7 +70,7 @@ function numberTexture(n: number): THREE.Texture {
 }
 
 /** Mesh for an item; call placeObject to position it. */
-export function makeObject(i: Prop, objectRes = 12): THREE.Group {
+export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Group {
   const g = new THREE.Group();
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
@@ -101,7 +101,7 @@ export function makeObject(i: Prop, objectRes = 12): THREE.Group {
  * `y` is the ground height; a wall is filled down to `low`. `spawnNo` is the
  * player number shown over a spawn, `objectRes` the voxels per metre.
  */
-export function placeObject(g: THREE.Group, i: Prop, y = 0, low = y, spawnNo = 0, objectRes = 12) {
+export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, low = y, spawnNo = 0, objectRes = 12) {
   g.position.set(i.x, y, i.z);
   g.userData.fire = i.kind === 'fire';
   if (i.kind === 'wall') {
@@ -140,7 +140,7 @@ export function placeObject(g: THREE.Group, i: Prop, y = 0, low = y, spawnNo = 0
     if (own.built) m.geometry.dispose();
     own.built = key;
     m.geometry = i.tex ? buildTarget(i.type, objectRes, i.tex) : targetGeo(i.type, objectRes);
-  } else if (i.kind === 'fire') shapeFireBody(g.children[0], i);
+  } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
     m.scale.set(i.sx, i.h, i.sz);
@@ -149,8 +149,9 @@ export function placeObject(g: THREE.Group, i: Prop, y = 0, low = y, spawnNo = 0
   else if (i.kind === 'light') {
     const [body, cord] = g.children;
     body.position.y = i.up;
-    shapeBoxBody(body, i);
-    if (i.lantern) swingBody(body, i, 0, i.up, 0);
+    const now = i.off ? { ...i, power: 0.02 } : i;
+    shapeBoxBody(body, now);
+    if (i.lantern) swingBody(body, now, 0, i.up, 0);
     cord.scale.y = Math.max(0.01, i.up);
   } else {
     const s = g.children[2] as THREE.Sprite;
@@ -206,7 +207,7 @@ export function disposeObject(g: THREE.Group) {
 }
 
 /** Half-transparent version for the placement preview. */
-export function makeGhost(i: Prop, objectRes: number): THREE.Group {
+export function makeGhost(i: Exclude<Prop, ZoneItem>, objectRes: number): THREE.Group {
   const g = makeObject(i, objectRes);
   if (i.kind === 'fire') return g; // it is see-through as it is, and a copy wouldn't move
   g.traverse((o) => {
@@ -249,7 +250,7 @@ export class Outlines {
 }
 
 /** Small pictures for the palette, drawn once with a temporary renderer. */
-export function thumbnails(items: Prop[]): string[] {
+export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
   const r = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   r.setSize(112, 80);
   r.toneMapping = THREE.ACESFilmicToneMapping;

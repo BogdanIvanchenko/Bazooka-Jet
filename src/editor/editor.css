@@ -68,6 +68,8 @@ body.editing #hud { display: none; }
 #ed-side label span { flex: 1; color: #b8bec8; }
 #ed-side label input { width: 92px; user-select: text; font-variant-numeric: tabular-nums; }
 #ed-side label input[type='color'] { padding: 2px; height: 28px; margin-right: 18px; }
+#ed-side label input[type='text'] { margin-right: 18px; }
+#ed-side .ed-part label input[type='text'] { margin-right: 0; }
 #ed-side label i { width: 18px; padding-left: 5px; font-style: normal; color: #8f97a3; }
 #ed-side .ed-row { display: flex; gap: 5px; margin-top: 8px; }
 #ed-side .ed-row button { flex: 1; padding: 4px 2px; font-size: 12px; }
@@ -104,3 +106,34 @@ body.editing #hud { display: none; }
 .ed-swatch { display: block; width: 100%; height: 80px; margin: 2px 0 8px; border-radius: 4px; image-rendering: pixelated; }
 .ed-colors { display: flex; gap: 5px; margin-bottom: 8px; }
 .ed-colors input { flex: 1; min-width: 0; height: 28px; padding: 2px; }
+
+/* rules */
+#ed-links { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#ed-links path { fill: none; stroke: #ffc78e; stroke-width: 1.5; opacity: 0.55; }
+#ed-links polygon { fill: #ffc78e; opacity: 0.65; }
+#ed-links .hot path { stroke: #ff9a3c; stroke-width: 2.5; opacity: 1; }
+#ed-links .hot polygon { fill: #ff9a3c; opacity: 1; }
+#ed-links text { font-size: 12px; font-weight: 600; text-anchor: middle; fill: #fff; stroke: rgba(12, 14, 18, 0.9); stroke-width: 4px; paint-order: stroke; }
+#ed-links circle { fill: #ff9a3c; stroke: #17120c; stroke-width: 2; }
+#ed-links circle.hot { fill: #ffc78e; }
+#ed-links path.mark { stroke: #17120c; stroke-width: 2; opacity: 1; }
+.ed-rule { margin-bottom: 5px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; background: rgba(255, 255, 255, 0.03); }
+.ed-rule:hover, .ed-rule[open] { border-color: rgba(255, 154, 60, 0.55); }
+.ed-rule > summary { padding: 6px 8px; font-size: 12px; line-height: 1.35; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
+.ed-rule > summary::-webkit-details-marker { display: none; }
+.ed-rule > div { padding: 0 7px 7px; }
+.ed-rule h4 { margin: 8px 0 4px; font-size: 11px; font-weight: 700; color: #ff9a3c; }
+.ed-part { margin-bottom: 4px; padding: 5px 5px 1px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); }
+.ed-kind { display: flex; gap: 3px; margin-bottom: 5px; }
+.ed-kind select { flex: 1; min-width: 0; font-weight: 600 !important; }
+#editor .ed-kind select, #editor .ed-part label select, #editor .ed-part label input { padding: 3px 5px; font-size: 12px; }
+#editor .ed-kind button, #editor .ed-ref button { flex: none; width: 24px; padding: 2px 0; }
+#ed-side .ed-part label { font-size: 12px; margin-bottom: 4px; }
+#ed-side .ed-part label select, #ed-side .ed-part label input { width: 112px; }
+#ed-side .ed-part label input[type='number'] { width: 70px; }
+#ed-side .ed-part label .ed-ref { flex: none; display: flex; gap: 3px; width: 134px; }
+#ed-side .ed-part label .ed-ref select { flex: 1; width: 0; min-width: 0; }
+#ed-side .ed-part label.ed-text { display: block; }
+#ed-side .ed-part label.ed-text input { width: 100%; margin-top: 2px; }
+#editor .ed-missing { border-color: #ffc040; color: #ffc040; }
+#editor .ed-add { width: 100%; padding: 3px 0; font-size: 12px; border-style: dashed; }

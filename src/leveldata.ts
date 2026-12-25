@@ -7,10 +7,11 @@ import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
 import { TARGET_TYPES, type TargetType } from './shapes';
+import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
 export const LEVEL_VERSION = 1;
 /** Limits enforced on every level file, metres. */
-export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12 };
+export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12, zoneMax: 20 };
 /** Voxels per metre that can be chosen. */
 export const TERRAIN_RES = [1, 2, 4, 8];
 export const WATER_RES = [2, 3, 4, 6, 8, 12, 16];
@@ -81,6 +82,7 @@ export interface SoftBoxDef {
   lantern?: true;
   sway?: number; // of a lantern, 0–1
   flicker?: number; // of a lantern, 0–1
+  off?: true; // until a rule turns it on
 }
 
 /** Rain, snow or a sandstorm over the whole level, with or without lightning. */
@@ -125,6 +127,7 @@ export interface FireDef {
   smokeColor: string;
   sparks: number; // 0–1, 0 = none
   sparkTall: number;
+  off?: true; // until a rule lights it
 }
 export const defaultFire = (): Omit<FireDef, 'x' | 'z'> => ({ w: 1, h: 1.5, power: 1, color: '#ff7a1e', light: 1, smoke: 0.4, smokeTall: 4, smokeColor: '#5a5550', sparks: 0.3, sparkTall: 3 });
 
@@ -144,8 +147,20 @@ export interface SpringDef extends WaterLook {
   clarity: number; // 0–1
   reach: number; // how far it flows on level ground, metres; 0 = it stays a block
   speed: number; // metres per second
+  off?: true; // until a rule turns it on
 }
 export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, reach: 4, speed: 4, ...FLOW_LOOK });
+
+/** A space that rules can ask about, see zones.ts. `points` is its outline around (x, z). It is `h` metres high. */
+export interface ZoneDef {
+  x: number;
+  z: number;
+  y?: number;
+  h: number;
+  name: string;
+  color: string;
+  points: [number, number][];
+}
 
 /** Water over the whole arena, wherever the ground is lower than its level. */
 export interface WaterDef extends WaterLook {
@@ -215,6 +230,9 @@ export const MOODS: Record<string, Partial<LightingDef>> = {
   Lanterns: { sun: 0.4, sunColor: '#a890e0', sunHeight: 50, ambient: 0.9, ambientColor: '#8a70b8', shadow: 0.6, ao: 0.7, glow: 0.6, glowSize: 0.7, exposure: 1.5, contrast: 1.1, vignette: 0.6, background: '#17171b', fog: 0.4, haze: 0.5 },
 };
 
+/** The light of a mood. What is a matter of speed and taste stays as in `keep`. */
+export const moodOf = (name: string, keep: LightingDef): LightingDef => ({ ...defaultLighting(), ...MOODS[name], bounce: keep.bounce, blur: keep.blur, blurNear: keep.blurNear });
+
 /**
  * Part of the ground raised (h > 0) or dug (h < 0) by h metres. Areas that overlap
  * add up. `points` is the outline around (x, z); `slope` is how many metres it
@@ -255,6 +273,8 @@ export interface LevelData {
   weather: WeatherDef | null;
   fires: FireDef[];
   springs: SpringDef[];
+  zones: ZoneDef[];
+  rules: RuleDef[]; // see rules.ts
   lighting: LightingDef;
 }
 
@@ -328,6 +348,12 @@ export function parseLevel(raw: unknown): LevelData {
     if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`${at} is not a #rrggbb colour`);
     return v.toLowerCase();
   };
+  const off = (v: unknown) => (v === true ? { off: true as const } : {});
+  const count = (k: RefKind) => {
+    const v = l[({ zone: 'zones', target: 'targets', wall: 'walls', light: 'softBoxes', fire: 'fires', spring: 'springs', spawn: 'spawns' } as const)[k]];
+    return Array.isArray(v) ? v.length : 0;
+  };
+  for (const [k, most] of [['zones', RULE_LIMITS.zones], ['rules', RULE_LIMITS.rules]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
   if (Array.isArray(l.softBoxes) && l.softBoxes.length > LIMITS.softBoxes) throw new Error(`“softBoxes” has more than ${LIMITS.softBoxes} entries`);
   return {
     version: LEVEL_VERSION,
@@ -425,6 +451,7 @@ export function parseLevel(raw: unknown): LevelData {
       range: num(b.range, `${at}.range`, LIMITS.reachMin, LIMITS.reachMax),
       soft: num(b.soft ?? 1, `${at}.soft`, 0, 2),
       ...(b.lantern ? { lantern: true as const, sway: num(b.sway ?? 0, `${at}.sway`, 0, 1), flicker: num(b.flicker ?? 0, `${at}.flicker`, 0, 1) } : {}),
+      ...off(b.off),
       ...height(b.y, at),
     })),
     water: water && {
@@ -443,13 +470,35 @@ export function parseLevel(raw: unknown): LevelData {
       x: num(f.x, `${at}.x`, -C, C), z: num(f.z, `${at}.z`, -C, C), w: num(f.w, `${at}.w`, LIMITS.fireMin, LIMITS.fireMax), h: num(f.h, `${at}.h`, LIMITS.fireMin, LIMITS.fireMax),
       power: num(f.power, `${at}.power`, 0, 3), color: hex(f.color, `${at}.color`), light: num(f.light, `${at}.light`, 0, 3),
       smoke: num(f.smoke, `${at}.smoke`, 0, 1), smokeTall: num(f.smokeTall, `${at}.smokeTall`, 0.5, LIMITS.smokeMax), smokeColor: hex(f.smokeColor, `${at}.smokeColor`),
-      sparks: num(f.sparks, `${at}.sparks`, 0, 1), sparkTall: num(f.sparkTall, `${at}.sparkTall`, 0.5, LIMITS.smokeMax), ...height(f.y, at),
+      sparks: num(f.sparks, `${at}.sparks`, 0, 1), sparkTall: num(f.sparkTall, `${at}.sparkTall`, 0.5, LIMITS.smokeMax), ...off(f.off), ...height(f.y, at),
     })),
     springs: list(l.springs ?? [], 'springs', (s, at) => ({
       x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), up: num(s.up, `${at}.up`, 0, LIMITS.boxUp),
       sx: num(s.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax), sz: num(s.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax), h: num(s.h, `${at}.h`, LIMITS.sizeMin, LIMITS.heightMax),
-      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...height(s.y, at),
+      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...off(s.off), ...height(s.y, at),
     })),
+    zones: list(l.zones ?? [], 'zones', (z, at) => {
+      if (!Array.isArray(z.points) || z.points.length < 3 || z.points.length > LIMITS.points) throw new Error(`${at}.points must be 3 to ${LIMITS.points} points`);
+      if (typeof z.name !== 'string' || !z.name.trim()) throw new Error(`${at}.name is missing`);
+      return {
+        x: num(z.x, `${at}.x`, -C, C), z: num(z.z, `${at}.z`, -C, C), h: num(z.h, `${at}.h`, LIMITS.sizeMin, LIMITS.zoneMax), name: z.name.trim().slice(0, RULE_LIMITS.name), color: hex(z.color, `${at}.color`),
+        points: z.points.map((q: unknown, i): [number, number] => {
+          if (!Array.isArray(q) || q.length !== 2) throw new Error(`${at}.points[${i}] is not a point`);
+          return [num(q[0], `${at}.points[${i}]`, -C, C), num(q[1], `${at}.points[${i}]`, -C, C)];
+        }),
+        ...height(z.y, at),
+      };
+    }),
+    rules: list(l.rules ?? [], 'rules', (r, at): RuleDef => {
+      if (!Array.isArray(r.ifs) || r.ifs.length > RULE_LIMITS.ifs || !Array.isArray(r.acts) || r.acts.length > RULE_LIMITS.acts) throw new Error(`${at} has too many parts, or none`);
+      if (r.repeat !== 'once' && r.repeat !== 'always') throw new Error(`${at}.repeat “${String(r.repeat)}” is unknown`);
+      return {
+        when: parsePart(WHENS, obj(r.when, `${at}.when`), `${at}.when`, count),
+        ifs: r.ifs.map((p, i) => parsePart(IFS, obj(p, `${at}.ifs[${i}]`), `${at}.ifs[${i}]`, count)),
+        acts: r.acts.map((p, i) => parsePart(ACTS, obj(p, `${at}.acts[${i}]`), `${at}.acts[${i}]`, count)),
+        repeat: r.repeat, pause: num(r.pause, `${at}.pause`, 0, 600),
+      };
+    }),
     lighting: {
       ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, [fallback, lo, hi]]) => [k, num(light[k] ?? fallback, `lighting.${k}`, lo, hi)])) as Record<LightNumber, number>),
       ...(Object.fromEntries(Object.entries(LIGHT_COLORS).map(([k, c]) => [k, hex(light[k] ?? c, `lighting.${k}`)])) as Record<LightColor, string>),
@@ -462,5 +511,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, bridges: [], holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], lighting: defaultLighting() };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, bridges: [], holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting() };
 }

@@ -92,6 +92,7 @@ export class Flow {
     this.sources.clear();
     const at = (v: number) => Math.min(this.n - 1, Math.max(0, Math.floor((v + this.world!.half) / C)));
     this.springs.forEach((s, i) => {
+      if (s.off) return;
       for (let z = at(s.z - s.sz / 2 + 0.01); z <= at(s.z + s.sz / 2 - 0.01); z++)
         for (let x = at(s.x - s.sx / 2 + 0.01); x <= at(s.x + s.sx / 2 - 0.01); x++) {
           const c = x + this.n * z, list = this.sources.get(c);
@@ -100,6 +101,18 @@ export class Flow {
         }
     });
     this.invalidate();
+  }
+
+  /** Turns water block number i on or off. The water it gave runs dry. */
+  turn(i: number, on: boolean) {
+    const s = this.springs[i];
+    if (!s || !s.off === on) return;
+    if (on) delete s.off;
+    else s.off = true;
+    this.place();
+  }
+  isOn(i: number): boolean {
+    return !!this.springs[i] && !this.springs[i].off;
   }
 
   /** Something solid changed, anywhere or within r of p. */

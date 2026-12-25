@@ -53,6 +53,8 @@ level, and once more returns to the editor with the level undamaged.
 | H, then drag into a hillside | Bore a hole or tunnel |
 | C, then drag from one hill to another | Bridge |
 | O, then drag away from the edge of a hill | Protruding rock |
+| Z / Y, then drag on the ground | Trigger zone: rectangle / lasso |
+| Drag the orange dot of a zone or target to an object | Make a rule: what it starts |
 | Click a hole, Shift+click for more, then Del | Select and remove holes |
 | Click, Shift+click, drag a box | Select |
 | Drag | Move (hold Alt to ignore the grid) |
@@ -120,6 +122,18 @@ real: players walk over them, hide behind big stones and shoot them away. All of
 Ground areas, sculpting and holes work on top of it. From 1.5 m below the baseline (`ROCK_DEPTH` in `src/terrain.ts`) all ground is rock, whatever the
 material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it.
 
+**Trigger zones and rules.** A zone (Z, or Y for the lasso) is a box that players don't see. Everything in the box counts, also a tunnel that
+runs through it. The *Rules* panel says what happens in play. Each rule has *When* (a player enters or leaves, all players are inside, a target
+is destroyed, the level starts, time has passed, a signal arrives), *If* (conditions that must all be true: players in a zone, targets destroyed,
+an object is gone, a switch, a counter) and *Do*, actions one after the other: turn lights, fires and water blocks on or off, blow up or remove
+walls and targets, show a message, change the weather or the light, move the players to a spawn, wait, set switches and counters, send a signal
+to other rules, finish the level. It runs once or every time, with a *Pause* in between.
+
+Dragging the orange dot of a selected zone or target to an object makes a rule, or adds an action to it. Arrows show what starts what; click one to open its rule. The
+⌖ button picks an object in the level. *At start: Off* lets a light, fire or water block wait for a rule. With nothing selected all rules are
+listed, else those of the selected object. In a playtest the zones are shown, light up when they start something, and a list tells which
+rules ran and how switches and counters stand; Z hides that. Rules don't run while playing online yet, as every player would run them alone.
+
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
 `src/level.ts`) blocks them, or they swim in it, as *Deep water* says. Things don't float in it.
@@ -180,6 +194,8 @@ exported level to change it for everyone.
 
 - **Levels**: `src/leveldata.ts` defines and validates the file format, `src/level.ts`
   builds a level from it, and `src/editor/` is the editor.
+- **Rules**: `src/rules.ts` lists all triggers, conditions and actions with their settings; the file format, the cards and the titles come from that list.
+  `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
   used for the mesh, collisions, shots and particles. Fire and blasts dig craters, at most

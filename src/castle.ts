@@ -76,7 +76,7 @@ export function castleLevel(): LevelData {
   ];
 
   return {
-    version: LEVEL_VERSION, name: 'Castle', arena: 44, border: true, weather: null, fires: [], springs: [], camera: defaultCamera(), objectRes: 12,
+    version: LEVEL_VERSION, name: 'Castle', arena: 44, border: true, weather: null, fires: [], zones: [], rules: [], springs: [], camera: defaultCamera(), objectRes: 12,
     terrain: { res: 4, areas, sculpt: {}, bridges: [], holes: [], rounds: [] },
     walls,
     targets: [

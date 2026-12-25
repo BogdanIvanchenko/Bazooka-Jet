@@ -5,7 +5,7 @@ import { boxDepth, type PlacedBox } from '../light';
 import { castleLevel } from '../castle';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -17,10 +17,13 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatSt
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
-  areaDefs, itemBox, itemName, itemSize, itemsOf, newId, round3, toLevel, turnItem,
-  type AreaItem, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type WallItem,
+  areaDefs, itemBox, itemLabels, itemName, itemSize, itemsOf, newId, round3, rulesOf, toLevel, turnItem,
+  type AreaItem, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type WallItem, type ZoneItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
+import { ruleCards, ruleRefs, type EditRule } from './rulecards';
+import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefKind } from '../rules';
+import { ZoneBody, zoneSpan } from '../zones';
 import { Outlines, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
@@ -53,9 +56,10 @@ const FOLDED = ['Player camera', 'Weather', 'Water', 'Light', 'Fog', 'Picture'];
 interface Preset {
   label: string;
   key: string;
-  make(): Prop;
+  make(): Placeable;
 }
-const wall = (sx: number, sz: number, h: number) => (): Prop => ({ id: 0, kind: 'wall', x: 0, z: 0, sx, sz, h, color: WALL_COLOR });
+type Placeable = Exclude<Prop, ZoneItem>;
+const wall = (sx: number, sz: number, h: number) => (): Placeable => ({ id: 0, kind: 'wall', x: 0, z: 0, sx, sz, h, color: WALL_COLOR });
 const PRESETS: Preset[] = [
   { label: 'Wall', key: '1', make: wall(4, 1, 2.4) },
   { label: 'Cover', key: '2', make: wall(4, 1, 1.4) },
@@ -79,8 +83,8 @@ const PRESETS: Preset[] = [
 ];
 
 /** Things with handles. */
-type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem;
-const MOST = { light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'] } as const;
+type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem | ZoneItem;
+const MOST = { light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
 
 /** Handles of a wall: one per side, plus its height (h). An area has its height and a handle to move it (m). */
 type Handle = '+x' | '-x' | '+z' | '-z' | 'h' | 'm';
@@ -110,8 +114,22 @@ const SPAN_TOOLS: { tool: SpanTool; label: string; key: string; icon: string; hi
 ];
 const SPAN_COLOR = 0x4fe0c0;
 const isSpan = (t: GroundTool | null): t is SpanTool => t === 'bridge' || t === 'rock';
-type GroundTool = AreaTool | BrushMode | 'hole' | SpanTool;
-const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS];
+/** Ways to draw a trigger zone. */
+type ZoneTool = 'zoneRect' | 'zoneLasso';
+const ZONE_TOOLS: { tool: ZoneTool; label: string; key: string; icon: string }[] = [
+  { tool: 'zoneRect', label: 'Zone', key: 'Z', icon: '<path d="M10 16 24 8h28L40 16zv20h30V16m12-8v20L40 36"/>' },
+  { tool: 'zoneLasso', label: 'Lasso', key: 'Y', icon: AREA_TOOLS[1].icon },
+];
+const isZone = (t: GroundTool | null): t is ZoneTool => t === 'zoneRect' || t === 'zoneLasso';
+const ZONE_COLORS = ['#4fc3ff', '#c58bff', '#7ddc6f', '#ff7ab0', '#ffd24a', '#4fe0c0'];
+/** What a rule does with something it was linked to by dragging. */
+const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: Record<string, string>]>> = {
+  wall: () => ['blow', {}], target: () => ['blow', {}], spawn: () => ['move', {}],
+  light: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], fire: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], spring: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }],
+};
+
+type GroundTool = AreaTool | BrushMode | 'hole' | SpanTool | ZoneTool;
+const GROUND_TOOLS = [...ZONE_TOOLS, ...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS];
 
 type Drag =
   | { mode: 'pan'; at: THREE.Vector3 }
@@ -120,7 +138,9 @@ type Drag =
   /** Dragging ground up or down; `start` holds the heights at the beginning. */
   | { mode: 'raise'; start: Map<number, number>; toggleOff: number | null }
   /** Drawing an outline on the ground, at height y. */
-  | { mode: 'draw'; tool: AreaTool; y: number; pts: Pt[] }
+  | { mode: 'draw'; tool: AreaTool; zone: boolean; y: number; pts: Pt[] }
+  /** Dragging an arrow from an object to what it should start. */
+  | { mode: 'link'; from: Item }
   /**
    * Sculpting. The mouse is followed on the ground as it was at the start (`view`), so the brush
    * doesn't creep towards the camera as the ground rises. `area` is the ground without sculpting.
@@ -189,7 +209,7 @@ export class Editor {
   private airKey = ''; // what the water flows around, and the rain falls on
   private patchKey = '';
   private preset: Preset | null = null;
-  private ghost: { item: Prop; obj: THREE.Group } | null = null;
+  private ghost: { item: Placeable; obj: THREE.Group } | null = null;
   private openTunnels = false; // drawn without the ground above them
   private snapStep = 0.5;
   private freeSnap = false; // Alt held
@@ -208,6 +228,19 @@ export class Editor {
   private pivot: { x: number; z: number; state: string } | null = null; // of the last group rotation
   private readonly keys = new Set<string>();
   private readonly ray = new THREE.Raycaster();
+
+  private rules: EditRule[] = [];
+  private readonly openRules = new Set<number>();
+  private hotRule: number | null = null; // the one under the mouse
+  private picking: { of: RefKind[]; done: (id: number) => void } | null = null;
+  private readonly zoneBodies = new Map<number, ZoneBody>();
+  private links: { rule: number; pts: THREE.Vector2[] }[] = []; // as last drawn on the screen
+  private pressed = false; // a mouse button is down
+  private stale = false; // the rule cards are to be made again once it is up
+  private labels = new Map<number, string>();
+  private readonly rulesEl = el('div');
+  private readonly linkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  private readonly zoneTiles = el('div', { className: 'ed-tools' });
 
   private readonly root = new THREE.Group();
   private readonly outlines = new Outlines();
@@ -276,7 +309,7 @@ export class Editor {
   }
 
   get level(): LevelData {
-    return toLevel(this.set, this.items, this.sculpt.encode(), this.bridges, this.holes, this.rounds);
+    return toLevel(this.set, this.items, this.sculpt.encode(), this.bridges, this.holes, this.rounds, this.rules);
   }
 
   open() {
@@ -315,11 +348,13 @@ export class Editor {
     this.setHoles(d.terrain.holes);
     this.setBridges(d.terrain.bridges);
     this.rounds = d.terrain.rounds.slice();
+    this.rules = rulesOf(d, this.items);
+    this.openRules.clear();
     this.selected.clear();
   }
 
   private snapshot(): string {
-    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), sculpt: this.sculpt.encode(), bridges: this.bridges, holes: this.holes, rounds: this.rounds });
+    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), sculpt: this.sculpt.encode(), bridges: this.bridges, holes: this.holes, rounds: this.rounds, rules: this.rules });
   }
 
   /** Call after every finished edit: records undo, saves and re-checks. */
@@ -347,8 +382,9 @@ export class Editor {
     if (s === undefined) return;
     to.push(this.last);
     this.last = s;
-    const d = JSON.parse(s) as { set: Settings; items: Item[]; sculpt: SculptDef; bridges: BridgeDef[]; holes: HoleDef[]; rounds: RoundDef[] };
+    const d = JSON.parse(s) as { set: Settings; items: Item[]; sculpt: SculptDef; bridges: BridgeDef[]; holes: HoleDef[]; rounds: RoundDef[]; rules: EditRule[] };
     this.set = d.set;
+    this.rules = d.rules;
     this.items = d.items;
     this.sculpt = Sculpt.decode(d.sculpt);
     this.setHoles(d.holes);
@@ -441,7 +477,10 @@ export class Editor {
   private duplicate() {
     if (!this.hasMore(this.selection)) return;
     const copies = this.selection.map((i) => ({ ...i, id: newId(), x: round3(i.x + 1), z: round3(i.z + 1) }));
-    for (const c of copies) this.stand(c);
+    for (const c of copies) {
+      this.stand(c);
+      if (c.kind === 'zone') c.name = this.zoneName(copies);
+    }
     if (!copies.length || !this.hasRoom(copies.length)) return;
     this.items.push(...copies);
     this.selected = new Set(copies.map((c) => c.id));
@@ -508,7 +547,7 @@ export class Editor {
 
   private setGroundTool(t: GroundTool | null) {
     this.setPreset(null);
-    if (t && t !== 'hole') this.openTunnels = false; // these shape the top of the ground
+    if (t && t !== 'hole' && !isZone(t)) this.openTunnels = false; // these shape the top of the ground
     this.groundTool = t;
     if (t) this.select([]);
     for (const [tool, tile] of this.groundTiles) tile.classList.toggle('active', tool === t);
@@ -516,6 +555,7 @@ export class Editor {
   }
 
   private setPreset(p: Preset | null) {
+    this.picking = null;
     if (this.groundTool) {
       this.groundTool = null;
       for (const c of this.groundTiles.values()) c.classList.remove('active');
@@ -589,7 +629,7 @@ export class Editor {
   }
 
   private groundAt(i: Item): number {
-    return i.kind === 'area' ? this.host.level.terrain.at(i.x, i.z) : this.host.level.terrain.floorOf(i);
+    return i.kind === 'area' ? this.host.level.terrain.at(i.x, i.z) : i.kind === 'zone' ? zoneSpan(this.host.level.terrain, i).base : this.host.level.terrain.floorOf(i);
   }
 
   /** The area under a point; the newest one when they overlap, a selected one first. */
@@ -608,7 +648,7 @@ export class Editor {
     const ground = this.surfacePoint();
     let bestD = ground ? (ground.distanceTo(this.ray.ray.origin) + 0.05) ** 2 : Infinity; // hills hide what is behind them
     for (const item of this.items) {
-      if (item.kind === 'area' || this.cutAway(item) || !this.ray.ray.intersectBox(itemBox(item, b, this.groundAt(item)), p)) continue;
+      if (item.kind === 'area' || item.kind === 'zone' || this.cutAway(item) || !this.ray.ray.intersectBox(itemBox(item, b, this.groundAt(item)), p)) continue;
       const d = p.distanceToSquared(this.ray.ray.origin);
       if (d < bestD) {
         bestD = d;
@@ -652,8 +692,8 @@ export class Editor {
     const facing = sign * (alongX ? sx : sz) > 0.3;
     const y = facing ? base : top;
     return alongX
-      ? new THREE.Vector3(w.x + sign * (w.sx / 2 + gap), y, w.z)
-      : new THREE.Vector3(w.x, y, w.z + sign * (w.sz / 2 + gap));
+      ? new THREE.Vector3(w.x + sign * (size.x / 2 + gap), y, w.z)
+      : new THREE.Vector3(w.x, y, w.z + sign * (size.z / 2 + gap));
   }
 
   private pickHandle(): Handle | null {
@@ -702,7 +742,7 @@ export class Editor {
     if (w.kind === 'light') return { mode: 'handle', handle: h, item: w, y, grab: c - w.up, fixed: 0 };
     if (h === 'h') return { mode: 'handle', handle: h, item: w, y, grab: c - w.h, fixed: 0 };
     if (w.kind === 'fire') return null;
-    const axis = h[1] as 'x' | 'z', half = (h[0] === '+' ? 1 : -1) * (axis === 'x' ? w.sx : w.sz) / 2;
+    const axis = h[1] as 'x' | 'z', half = ((h[0] === '+' ? 1 : -1) * itemSize(w)[axis]) / 2;
     return { mode: 'handle', handle: h, item: w, y, grab: c - (w[axis] + half), fixed: w[axis] - half };
   }
 
@@ -716,20 +756,26 @@ export class Editor {
       return;
     }
     if (h === 'h') {
-      const [lo, hi] = w.kind === 'fire' ? [LIMITS.fireMin, LIMITS.fireMax] : [w.kind === 'spring' ? LIMITS.sizeMin : LIMITS.heightMin, LIMITS.heightMax];
+      const [lo, hi] = w.kind === 'fire' ? [LIMITS.fireMin, LIMITS.fireMax] : [w.kind === 'spring' ? LIMITS.sizeMin : w.kind === 'zone' ? 0.5 : LIMITS.heightMin, w.kind === 'zone' ? LIMITS.zoneMax : LIMITS.heightMax];
       w.h = round3(clamp(this.freeSnap ? v : Math.round(v * 10) / 10, lo, hi));
       return;
     }
     if (w.kind === 'fire') return;
     const axis = h[1] as 'x' | 'z', sign = h[0] === '+' ? 1 : -1;
     const s = clamp(this.snap((v - d.fixed) * sign), this.freeSnap ? LIMITS.sizeMin : this.snapStep, LIMITS.sizeMax);
-    w[axis === 'x' ? 'sx' : 'sz'] = round3(s);
+    if (w.kind === 'zone') this.sizeZone(w, axis, s);
+    else w[axis === 'x' ? 'sx' : 'sz'] = round3(s);
     w[axis] = round3(d.fixed + (sign * s) / 2); // the opposite side stays put
   }
 
   // ---------- input ----------
 
   private bindInput() {
+    addEventListener('pointerdown', () => (this.pressed = true), true);
+    for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => setTimeout(() => {
+      this.pressed = false;
+      if (this.stale && this.active) this.buildRules();
+    }), true);
     const c = this.host.renderer.domElement;
     c.addEventListener('mousedown', (e) => this.active && e.button === 1 && e.preventDefault()); // no autoscroll
     c.addEventListener('pointerdown', (e) => {
@@ -784,8 +830,16 @@ export class Editor {
       return;
     }
     if (e.button !== 0) return;
+    if (this.picking) {
+      this.pickRef();
+      return;
+    }
     if (this.preset) {
       this.placeGhost();
+      return;
+    }
+    if (this.overLinkDot()) {
+      this.drag = { mode: 'link', from: this.selection[0] };
       return;
     }
     const handle = this.pickHandle();
@@ -796,14 +850,22 @@ export class Editor {
     if (this.groundTool) {
       const p = this.surfacePoint(), tool = this.groundTool;
       if (!p) return;
-      if (tool === 'rect' || tool === 'lasso') this.drag = { mode: 'draw', tool, y: p.y, pts: [[p.x, p.z]] };
+      if (tool === 'rect' || tool === 'lasso' || isZone(tool)) this.drag = { mode: 'draw', tool: tool === 'lasso' || tool === 'zoneLasso' ? 'lasso' : 'rect', zone: isZone(tool), y: p.y, pts: [[p.x, p.z]] };
       else if (isSpan(tool)) this.startSpan(p, tool, e.shiftKey);
       else if (tool !== 'hole') this.startSculpt(p);
       else if (e.shiftKey) this.selectHole(this.holeAt(), true);
       else this.startHole(p);
       return;
     }
-    const hit = this.pick();
+    let hit = this.pick();
+    if (!hit) {
+      const link = this.linkAt(), zone = this.zoneAt(), at = this.surfacePoint();
+      if (link !== null) {
+        this.showRule(link);
+        return;
+      }
+      if (zone && at) hit = { item: zone, point: at };
+    }
     if (!hit) {
       const bridge = this.bridgeAt(this.surfacePoint());
       if (bridge) {
@@ -853,6 +915,8 @@ export class Editor {
       if (!p) return;
       if (d.tool === 'rect') d.pts[1] = [p.x, p.z];
       else if (Math.hypot(p.x - d.pts.at(-1)![0], p.z - d.pts.at(-1)![1]) > 0.08) d.pts.push([p.x, p.z]);
+    } else if (d.mode === 'link') {
+      return; // drawn every frame, see syncLinks
     } else if (d.mode === 'bore') {
       this.boreTo(d);
     } else if (d.mode === 'span') {
@@ -893,6 +957,7 @@ export class Editor {
       if (this.mouse.distanceTo(this.downAt) < 4 && d.toggleOff !== null) this.select([...this.selected].filter((id) => id !== d.toggleOff));
       else this.commit();
     } else if (d.mode === 'draw') this.finishArea(d);
+    else if (d.mode === 'link') this.finishLink(d.from);
     else if (d.mode === 'bore') this.finishHole(d);
     else if (d.mode === 'span') this.finishSpan(d);
     else if (d.mode === 'sculpt') {
@@ -907,7 +972,8 @@ export class Editor {
       this.boxEl.style.display = 'none';
       const lo = this.mouse.clone().min(this.downAt), hi = this.mouse.clone().max(this.downAt);
       const area = this.areaAt(this.surfacePoint()); // a click on shaped ground selects it
-      const ids = this.mouse.distanceTo(this.downAt) < 4 ? (area ? [area.id] : []) : this.items
+      const at = this.surfacePoint(), under = area ?? (at && this.zoneAround(at));
+      const ids = this.mouse.distanceTo(this.downAt) < 4 ? (under ? [under.id] : []) : this.items
         .filter((i) => {
           if (i.kind === 'area' || this.cutAway(i)) return false;
           const s = this.toScreen(itemBox(i, undefined, this.groundAt(i)).getCenter(new THREE.Vector3()));
@@ -1341,6 +1407,10 @@ export class Editor {
       return;
     }
     if (!this.hasRoom(1)) return;
+    if (d.zone) {
+      this.addZone(loop, d.y);
+      return;
+    }
     const area = Editor.areaFrom(newId(), loop, d.tool === 'lasso' ? this.softness : 0);
     this.setGroundTool(null);
     this.items.push(area);
@@ -1375,7 +1445,7 @@ export class Editor {
   /** Lets the water blocks flow around everything, and the rain land on it. */
   private syncAir() {
     const solid = this.items.filter((i): i is WallItem | TargetItem => (i.kind === 'wall' || i.kind === 'target') && !this.cutAway(i));
-    const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !this.cutAway(i)), { flow, sky, view, banks } = this.host.level, { water } = this.set;
+    const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !i.off && !this.cutAway(i)), { flow, sky, view, banks } = this.host.level, { water } = this.set;
     if (springs.length || this.set.weather || flow.active || water || this.lakeKey) {
       const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, itemSize(i), i.tex?.relief]), this.set.water?.level, !!this.set.weather, this.openTunnels]);
       if (key !== this.airKey) {
@@ -1414,13 +1484,13 @@ export class Editor {
     if (this.syncBrush()) return;
     const d = this.drag?.mode === 'draw' ? this.drag : null;
     const loop = d ? this.drawnLoop(d) : [];
-    const areas = d ? (loop.length >= 3 ? [Editor.areaFrom(0, loop, d.tool === 'lasso' ? this.softness : 0)] : []) : this.selection.filter((i): i is AreaItem => i.kind === 'area');
+    const areas = d ? (loop.length >= 3 ? [Editor.areaFrom(0, loop, d.tool === 'lasso' && !d.zone ? this.softness : 0)] : []) : this.selection.filter((i): i is AreaItem => i.kind === 'area');
     const key = areas.map((a) => `${a.slope}/${outlineKey(a)}`).join(';');
     if (key !== this.patchKey) {
       this.patchKey = key;
       const { terrain } = this.host.level;
       this.patch.geometry.dispose();
-      (this.patch.material as THREE.MeshBasicMaterial).color.set(0xff9a3c);
+      (this.patch.material as THREE.MeshBasicMaterial).color.set(d?.zone ? 0x4fc3ff : 0xff9a3c);
       this.patch.geometry = areas.length ? terrain.patch(mergeMasks(terrain, areas), 0.03) : new THREE.BufferGeometry();
     }
     this.patch.visible = areas.length > 0;
@@ -1466,6 +1536,7 @@ export class Editor {
     const area = GROUND_TOOLS.find((a) => e.code === `Key${a.key}`);
     if (p) this.setPreset(p === this.preset ? null : p);
     else if (area) this.setGroundTool(area.tool === this.groundTool ? null : area.tool);
+    else if (e.code === 'Escape' && this.picking) this.picking = null;
     else if (e.code === 'Escape') this.selectedHoles.size || this.selectedBridges.size ? this.select([]) : this.preset || this.groundTool ? this.setGroundTool(null) : this.select([]);
     else if (e.code === 'Delete' || e.code === 'Backspace') this.remove();
     else if (e.code === 'KeyR') this.rotate();
@@ -1528,8 +1599,8 @@ export class Editor {
     const out: PlacedBox[] = [];
     const add = (i: Item) => {
       if (i.kind === 'area' || this.cutAway(i)) return;
-      if (i.kind === 'light') out.push({ ...i, y: this.groundAt(i) + i.up });
-      const f = i.kind === 'fire' && fireLight({ ...i, y: this.groundAt(i) });
+      if (i.kind === 'light' && !i.off) out.push({ ...i, y: this.groundAt(i) + i.up });
+      const f = i.kind === 'fire' && !i.off && fireLight({ ...i, y: this.groundAt(i) });
       if (f) out.push(f);
     };
     if (this.ghost?.obj.visible) add(this.ghost.item);
@@ -1573,13 +1644,17 @@ export class Editor {
     this.syncBridges();
     this.syncObjects();
     this.syncAir();
+    this.syncZones();
+    this.syncLinks();
     const o = this.outlines;
     o.begin();
-    for (const i of this.selection) if (i.kind !== 'area') o.add(i, 0xff9a3c, this.groundAt(i));
+    for (const i of this.selection) if (i.kind !== 'area' && i.kind !== 'zone') o.add(i, 0xff9a3c, this.groundAt(i));
     const canvasIdle = this.overCanvas && !this.drag;
     const handle = canvasIdle ? this.pickHandle() : this.drag?.mode === 'handle' ? this.drag.handle : null;
     let cursor = 'default';
-    if (this.ghost) {
+    if (this.picking || this.drag?.mode === 'link') cursor = 'crosshair';
+    else if (canvasIdle && this.overLinkDot()) cursor = 'grab';
+    else if (this.ghost) {
       this.updateGhost();
       const { item, obj } = this.ghost;
       obj.visible = this.overCanvas;
@@ -1599,7 +1674,9 @@ export class Editor {
         if (!this.selected.has(hit.item.id)) o.add(hit.item, 0xe6e9ee, this.groundAt(hit.item));
       } else {
         const area = this.areaAt(this.surfacePoint());
-        if (this.bridgeAt(this.surfacePoint()) || this.openHoleAt(this.surfacePoint())) cursor = 'pointer';
+        if (this.linkAt() !== null) cursor = 'pointer';
+        else if (this.zoneAt()) cursor = 'move';
+        else if (this.bridgeAt(this.surfacePoint()) || this.openHoleAt(this.surfacePoint())) cursor = 'pointer';
         else if (area) cursor = this.selected.has(area.id) ? 'ns-resize' : 'pointer';
       }
     }
@@ -1638,14 +1715,14 @@ export class Editor {
       this.objects.clear();
     }
     for (const i of this.items) {
-      if (i.kind === 'area') continue;
+      if (i.kind === 'area' || i.kind === 'zone') continue;
       alive.add(i.id);
       let g = this.objects.get(i.id);
       if (!g) {
         this.objects.set(i.id, (g = makeObject(i, this.set.objectRes)));
         this.root.add(g);
       }
-      g.visible = i.kind !== 'spring' && !this.cutAway(i); // flow.ts draws those
+      g.visible = (i.kind !== 'spring' || !!i.off) && !this.cutAway(i); // flow.ts draws those
       placeObject(g, i, this.groundAt(i), this.lowUnder(i), i.kind === 'spawn' ? ++spawn : 0, this.set.objectRes);
     }
     for (const [id, g] of this.objects) {
@@ -1670,7 +1747,7 @@ export class Editor {
   }
 
   private buildChecks() {
-    const { issues, unreachable, traps, cell } = checkLevel(this.set.arena, this.items, this.host.level.terrain, this.set.water);
+    const { issues, unreachable, traps, cell } = checkLevel(this.set.arena, this.items, this.host.level.terrain, this.set.water, this.rules);
     const show = (mesh: THREE.Mesh, strips: Strip[]) => {
       const pos: number[] = [];
       for (const [x0, x1, z, h] of strips) {
@@ -1690,13 +1767,14 @@ export class Editor {
     if (!issues.length) list.append(el('div', { className: 'ed-ok' }, 'No problems found'));
     for (const i of issues.slice(0, 30)) {
       const row = this.button(i.text, () => {
+        if (i.rule !== undefined) this.showRule(i.rule);
         if (!i.ids.length) return;
         this.setPreset(null);
         this.select(i.ids);
         this.focusOn(this.selection);
       }, i.ids.length ? 'Show these objects' : '');
       row.className = 'ed-issue';
-      row.disabled = !i.ids.length;
+      row.disabled = !i.ids.length && i.rule === undefined;
       list.append(row);
     }
     if (issues.length > 30) list.append(el('div', { className: 'dim' }, `…and ${issues.length - 30} more`));
@@ -1704,10 +1782,11 @@ export class Editor {
     let voxels = 0;
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
     const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
-    this.stats.textContent = `${n('wall')} walls · ${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${areaDefs(this.items).length} ground areas · ${voxels.toLocaleString('en')} voxels`;
+    this.stats.textContent = `${n('wall')} walls · ${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${voxels.toLocaleString('en')} voxels`;
   }
 
   private buildProps() {
+    this.labels = itemLabels(this.items);
     this.fields = [];
     const p = el('div');
     this.fillProps(p);
@@ -1724,6 +1803,7 @@ export class Editor {
       else parts.push(c);
     }
     this.props.replaceChildren(...parts);
+    this.buildRules();
   }
 
   /** Part of a panel that folds when its title is clicked. `note` tells what is set in it. */
@@ -1782,6 +1862,12 @@ export class Editor {
       p.append(el('div', { className: 'ed-row' }, clear));
       return;
     }
+    if (isZone(this.groundTool)) {
+      p.append(el('h3', {}, 'Trigger zone'));
+      if (this.groundTool === 'zoneLasso') this.smoothField(p, null);
+      p.append(el('div', { className: 'dim' }, `Drag on the ground to ${this.groundTool === 'zoneLasso' ? 'draw around the zone' : 'draw the zone'}. Players don’t see it. Rules say what happens in it.`));
+      return;
+    }
     if (this.groundTool === 'hole') {
       p.append(el('h3', {}, 'Bore a hole'));
       this.rangeField(p, 'Size', 'Width of the hole', this.holeSize, 12, 0.5, 'm', (v) => (this.holeSize = v), false, 3);
@@ -1831,7 +1917,7 @@ export class Editor {
       return;
     }
     const one = sel.length === 1 ? sel[0] : null;
-    p.append(el('h3', {}, one ? itemName(one) : `${sel.length} objects`));
+    p.append(el('h3', {}, one ? (one.kind === 'area' ? itemName(one) : this.nameOf(one.id)) : `${sel.length} objects`));
     if (one) {
       const C = LIMITS.coord;
       this.numberField(p, 'X', () => one.x, (v) => { one.x = v; this.stand(one); }, -C, C, this.snapStep);
@@ -1849,6 +1935,12 @@ export class Editor {
       if (this.rawLoops.get(one.id)?.result === outlineKey(one)) this.smoothField(p, one);
       p.append(el('div', { className: 'dim' }, one.h ? 'Softness 0 makes a cliff, 100 a rounded hill or dip.' : 'Drag the selected ground up or down, or give it a texture.'));
     }
+    if (one?.kind === 'zone') this.zoneFields(p, one);
+    const lit = sel.filter((i): i is LightItem | FireItem | SpringItem => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring');
+    if (lit.length && lit.length === sel.length) this.choiceField(p, 'At start', 'Rules can turn it on and off in play', ['On', 'Off'], Number(!!lit[0].off), (off) => lit.forEach((i) => {
+      if (off) i.off = true;
+      else delete i.off;
+    }));
     if (one?.kind === 'fire') this.fireFields(p, one);
     if (one?.kind === 'spring') this.springFields(p, one);
     if (one?.kind === 'light') {
@@ -1869,7 +1961,7 @@ export class Editor {
         this.rangeField(p, 'Direction', 'Where it leans to', one.turn, 345, 15, '°', (v) => (one.turn = v), true);
       }
     }
-    const walls = sel.filter((i): i is WallItem | LightItem | FireItem | SpringItem => 'color' in i);
+    const walls = sel.filter((i): i is WallItem | LightItem | FireItem | SpringItem | ZoneItem => 'color' in i);
     if (walls.length) this.colorField(p, 'Colour', '', walls[0].color, (c) => walls.forEach((w) => (w.color = c)));
     const only = walls.filter((i): i is WallItem => i.kind === 'wall');
     if (only.length) {
@@ -1888,6 +1980,279 @@ export class Editor {
       this.button('Rotate', () => this.rotate(), 'R'),
       this.button('Duplicate', () => this.duplicate(), 'Ctrl+D'),
       this.button('Delete', () => this.remove(), 'Del')));
+  }
+
+  // ---------- trigger zones and rules ----------
+
+  /** The first free "Zone 3". */
+  private zoneName(more: Item[] = []): string {
+    const used = new Set([...this.items, ...more].map((i) => (i.kind === 'zone' ? i.name : '')));
+    let n = 1;
+    while (used.has(`Zone ${n}`)) n++;
+    return `Zone ${n}`;
+  }
+
+  private addZone(loop: Pt[], y: number) {
+    const { x, z, points } = Editor.areaFrom(0, loop, 0), n = this.items.filter((i) => i.kind === 'zone').length;
+    const zone: ZoneItem = { id: newId(), kind: 'zone', x, z, h: 3, name: this.zoneName(), color: ZONE_COLORS[n % ZONE_COLORS.length], points };
+    if (!this.hasMore([zone])) return;
+    this.setGroundTool(null);
+    this.stand(zone, y);
+    this.items.push(zone);
+    this.select([zone.id]);
+    this.commit();
+  }
+
+  /** Stretches a zone to a width or depth. */
+  private sizeZone(z: ZoneItem, axis: 'x' | 'z', size: number) {
+    const k = size / Math.max(0.01, itemSize(z)[axis]);
+    z.points = z.points.map(([a, b]): Pt => (axis === 'x' ? [round3(a * k), b] : [a, round3(b * k)]));
+  }
+
+  private zoneFields(p: HTMLElement, z: ZoneItem) {
+    const name = el('input', { type: 'text', maxLength: RULE_LIMITS.name, value: z.name });
+    name.addEventListener('change', () => {
+      z.name = name.value.trim() || z.name;
+      this.commit();
+    });
+    p.append(el('label', {}, el('span', {}, 'Name'), name));
+    this.numberField(p, 'Width', () => round3(itemSize(z).x), (v) => this.sizeZone(z, 'x', v), LIMITS.sizeMin, LIMITS.sizeMax, this.snapStep);
+    this.numberField(p, 'Depth', () => round3(itemSize(z).z), (v) => this.sizeZone(z, 'z', v), LIMITS.sizeMin, LIMITS.sizeMax, this.snapStep);
+    this.numberField(p, 'Height', () => z.h, (v) => (z.h = v), 0.5, LIMITS.zoneMax, 0.5);
+    p.append(el('div', { className: 'dim' }, 'Drag the orange dot to an object to say what should happen when a player enters.'));
+  }
+
+  private nameOf = (id: string | number): string => this.labels.get(Number(id)) ?? 'deleted';
+
+  private buildRules() {
+    if (this.pressed) { // a click on a button in there must not get lost
+      this.stale = true;
+      return;
+    }
+    this.stale = false;
+    const one = this.selection.length === 1 ? this.selection[0] : null, source = one && (one.kind === 'zone' || one.kind === 'target') ? one : null;
+    const mine = one ? this.rules.filter((r) => ruleRefs(r).includes(one.id)) : [];
+    const shown = source || mine.length ? mine : this.rules, title = one && shown === mine ? `Rules of ${this.nameOf(one.id)}` : 'Rules';
+    const add = this.button('+ Rule', () => {
+      if (this.rules.length >= RULE_LIMITS.rules) return;
+      const rule = this.newRule(source);
+      this.openRules.add(rule.id);
+      this.rules = [...this.rules, rule];
+      this.commit();
+      this.showRule(rule.id, false);
+    }, 'When something happens, do something');
+    add.className = 'ed-add';
+    const cards = ruleCards({
+      rules: this.rules, newId, commit: () => this.commit(), nameOf: this.nameOf,
+      set: (rules) => {
+        this.rules = rules;
+        this.hotRule = null;
+        this.commit();
+      },
+      options: (of) => this.items.filter((i) => of.includes(i.kind as RefKind)).map((i) => ({ id: i.id, name: this.nameOf(i.id) })),
+      pick: (of, done) => {
+        this.setPreset(null);
+        this.picking = { of, done };
+        this.toast('Click it in the level. Esc cancels.');
+      },
+      hover: (id) => (this.hotRule = id),
+    }, shown, this.openRules);
+    const body = el('div', {}, ...(shown.length ? [] : [el('div', { className: 'dim ed-loose' }, source ? 'None yet. Drag its orange dot to an object, or add one here.' : 'Make things happen in play: when a player enters a zone, turn on lights, blow up a wall, start a storm…')]), ...cards, add);
+    this.rulesEl.replaceChildren(this.group('Rules', shown.length ? `${title} (${shown.length})` : title, '', body));
+  }
+
+  private newRule(source: Item | null): EditRule {
+    const when = source?.kind === 'target' ? newPart(WHENS, 'destroyed', { what: source.id }) : newPart(WHENS, 'enter', { zone: source?.id ?? this.items.find((i) => i.kind === 'zone')?.id ?? null });
+    return { id: newId(), when, ifs: [], acts: [], repeat: 'once', pause: 0 };
+  }
+
+  /** Unfolds the card of a rule. With `jump`, also selects what starts it. */
+  private showRule(id: number, jump = true) {
+    const r = this.rules.find((q) => q.id === id);
+    if (!r) return;
+    this.openRules.add(id);
+    this.unfolded.set('Rules', true);
+    if (jump) {
+      this.setPreset(null);
+      this.select(refsOf(WHENS, r.when).map(Number).filter((q) => this.labels.has(q)));
+    }
+    const show = () => {
+      if (this.stale) this.buildRules();
+      this.rulesEl.querySelector(`[data-rule="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+    };
+    if (this.pressed) setTimeout(show, 250);
+    else show();
+  }
+
+  /** A click while a rule asks for an object. */
+  private pickRef() {
+    const { of, done } = this.picking!, at = this.surfacePoint();
+    const hit = this.pick()?.item, zone = of.includes('zone') ? this.zoneAt() ?? (at && this.zoneAround(at)) : null;
+    const item = hit && of.includes(hit.kind as RefKind) ? hit : zone;
+    if (!item) {
+      this.toast(`That doesn’t fit here. Click a ${of.map((k) => ({ zone: 'zone', target: 'target', wall: 'wall', light: 'light', fire: 'fire', spring: 'water block', spawn: 'player spawn' })[k]).join(' or ')}, or press Esc.`, true);
+      return;
+    }
+    this.picking = null;
+    done(item.id);
+  }
+
+  /** The zone whose sign or outline is under the mouse, or that is selected and has the mouse in it. */
+  private zoneAt(): ZoneItem | null {
+    const at = this.surfacePoint();
+    let best: ZoneItem | null = null, bestD = 7;
+    for (const i of this.items) {
+      const b = i.kind === 'zone' && !this.cutAway(i) && this.zoneBodies.get(i.id);
+      if (!b || i.kind !== 'zone') continue;
+      const s = this.toScreen(b.sign.position), perPx = this.signPx();
+      if (Math.abs(this.mouse.x - s.x) < (b.sign.scale.x * perPx) / 2 && Math.abs(this.mouse.y - s.y) < (b.sign.scale.y * perPx) / 2 + 2) return i;
+      const pts = b.loop.map((p) => this.toScreen(p));
+      for (let k = 1; k < pts.length; k++) {
+        const d = segmentDistance(this.mouse, pts[k - 1], pts[k]);
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+    }
+    return best ?? (at && this.items.find((i): i is ZoneItem => i.kind === 'zone' && this.selected.has(i.id) && insideLoop(i.points, at.x - i.x, at.z - i.z))) ?? null;
+  }
+
+  /** The newest zone around a point on the ground. */
+  private zoneAround(p: THREE.Vector3): ZoneItem | null {
+    return this.items.filter((i): i is ZoneItem => i.kind === 'zone' && !this.cutAway(i) && insideLoop(i.points, p.x - i.x, p.z - i.z)).at(-1) ?? null;
+  }
+
+  /** Pixels for one unit of the size of a sign. */
+  private signPx(): number {
+    return innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(this.host.camera.fov / 2)));
+  }
+
+  private syncZones() {
+    const alive = new Set<number>(), hot = this.overCanvas && !this.drag && !this.groundTool && !this.ghost && !this.pick() ? this.zoneAt() : null;
+    for (const i of this.items) {
+      if (i.kind !== 'zone') continue;
+      alive.add(i.id);
+      let b = this.zoneBodies.get(i.id);
+      if (!b) {
+        this.zoneBodies.set(i.id, (b = new ZoneBody()));
+        this.root.add(b.group);
+      }
+      b.group.visible = !this.cutAway(i);
+      b.show(i, this.host.level.terrain, this.selected.has(i.id) ? 0.55 : i === hot ? 0.5 : 0);
+    }
+    for (const [id, b] of this.zoneBodies) {
+      if (alive.has(id)) continue;
+      this.root.remove(b.group);
+      b.dispose();
+      this.zoneBodies.delete(id);
+    }
+  }
+
+  // ---------- arrows from what starts a rule to what it does something to ----------
+
+  /** Where an arrow ends at an item. */
+  private anchor(i: Item): THREE.Vector2 | null {
+    const p = i.kind === 'zone' ? this.zoneBodies.get(i.id)?.sign.position : itemBox(i, undefined, this.groundAt(i)).getCenter(new THREE.Vector3());
+    if (!p || p.clone().applyMatrix4(this.host.camera.matrixWorldInverse).z > -0.1) return null; // behind the camera
+    return this.toScreen(p);
+  }
+
+  /** The dot that arrows are dragged out of, on the screen. */
+  private linkDot(): THREE.Vector2 | null {
+    if (this.selected.size !== 1 || this.preset || this.groundTool || this.picking) return null;
+    const i = this.selection[0];
+    if (!i || (i.kind !== 'zone' && i.kind !== 'target')) return null;
+    const p = this.anchor(i);
+    if (i.kind === 'zone') return p && p.add(new THREE.Vector2(0, 32));
+    const b = itemBox(i, undefined, this.groundAt(i));
+    return p && this.toScreen(new THREE.Vector3(i.x, b.max.y, i.z)).add(new THREE.Vector2(0, -26));
+  }
+  private overLinkDot(): boolean {
+    return (this.linkDot()?.distanceTo(this.mouse) ?? Infinity) < 13;
+  }
+
+  private linkAt(): number | null {
+    let best: number | null = null, bestD = 6;
+    for (const l of this.links)
+      for (let i = 1; i < l.pts.length; i++) {
+        const d = segmentDistance(this.mouse, l.pts[i - 1], l.pts[i]);
+        if (d < bestD) {
+          bestD = d;
+          best = l.rule;
+        }
+      }
+    return best;
+  }
+
+  private syncLinks() {
+    const byId = new Map(this.items.map((i) => [i.id, i])), parts: string[] = [];
+    this.links = [];
+    const num = (v: number) => v.toFixed(1);
+    const arrow = (a: THREE.Vector2, b: THREE.Vector2, hot: boolean, bend: number): THREE.Vector2[] => {
+      const len = a.distanceTo(b), mid = a.clone().add(b).multiplyScalar(0.5).add(new THREE.Vector2(0, -Math.min(70, len * 0.22) - bend));
+      const pts = Array.from({ length: 17 }, (_, k) => {
+        const t = k / 16;
+        return new THREE.Vector2(0, 0).addScaledVector(a, (1 - t) ** 2).addScaledVector(mid, 2 * t * (1 - t)).addScaledVector(b, t * t);
+      });
+      const way = b.clone().sub(mid).normalize(), side = new THREE.Vector2(-way.y, way.x), s = hot ? 11 : 9, back = b.clone().addScaledVector(way, -s);
+      const head = [b, back.clone().addScaledVector(side, s * 0.55), back.clone().addScaledVector(side, -s * 0.55)];
+      parts.push(`<g class="${hot ? 'hot' : ''}"><path d="M${num(a.x)} ${num(a.y)}Q${num(mid.x)} ${num(mid.y)} ${num(back.x)} ${num(back.y)}"/><polygon points="${head.map((p) => `${num(p.x)},${num(p.y)}`).join(' ')}"/></g>`);
+      return pts;
+    };
+    const text = (p: THREE.Vector2, s: string) => parts.push(`<text x="${num(p.x)}" y="${num(p.y - 6)}">${s.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</text>`);
+    const under = this.overCanvas && !this.drag && !this.pick() ? this.linkAtLast : null;
+    for (const r of this.rules) {
+      const zones = r.when.type === 'signal' || r.when.type === 'start' || r.when.type === 'timer' ? [] : refsOf(WHENS, r.when);
+      for (const f of zones) {
+        const from = byId.get(Number(f)), a = from && !this.cutAway(from) && this.anchor(from);
+        if (!a) continue;
+        if (from.kind === 'zone') a.y += 14; // below its sign
+        const seen = new Map<number, number>();
+        for (const act of r.acts) for (const ref of refsOf(ACTS, act)) {
+          const to = byId.get(Number(ref)), b = to && !this.cutAway(to) && this.anchor(to);
+          if (!b || to === from) continue;
+          const again = seen.get(to.id) ?? 0;
+          seen.set(to.id, again + 1);
+          if (again) continue; // one arrow is enough
+          const hot = this.hotRule === r.id || under === r.id || this.selected.has(from.id) || this.selected.has(to.id);
+          const pts = arrow(a, b, hot, 0);
+          this.links.push({ rule: r.id, pts });
+          if (hot) text(pts[8], say(ACTS, act, this.nameOf));
+        }
+      }
+    }
+    if (this.drag?.mode === 'link') {
+      const a = this.anchor(this.drag.from);
+      if (a) arrow(a, this.mouse, true, 0);
+    }
+    const dot = this.drag?.mode === 'link' ? null : this.linkDot();
+    if (dot) parts.push(`<circle class="${this.overLinkDot() ? 'hot' : ''}" cx="${num(dot.x)}" cy="${num(dot.y)}" r="9"/><path class="mark" d="M${num(dot.x - 4)} ${num(dot.y)}h7m-3-3 3 3-3 3"/>`);
+    const html = parts.join('');
+    if (html !== this.linkHtml) this.linkSvg.innerHTML = this.linkHtml = html;
+    this.linkAtLast = this.linkAt();
+  }
+  private linkHtml = '';
+  private linkAtLast: number | null = null; // the arrow under the mouse, a frame ago
+
+  /** An arrow was dropped: adds an action to the rule of its start, or makes one. */
+  private finishLink(from: Item) {
+    const to = this.pick()?.item;
+    if (!to || to === from) {
+      if (this.mouse.distanceTo(this.downAt) >= 4) this.toast('Drop the arrow on an object: a light, fire, water block, wall, target or player spawn', true);
+      return;
+    }
+    const [type, set] = LINK_ACTS[to.kind]!(to), act = newPart(ACTS, type, { ...set, what: to.id });
+    const fresh = this.newRule(from), had = this.rules.find((r) => !r.ifs.length && JSON.stringify(r.when) === JSON.stringify(fresh.when));
+    if (had && had.acts.length >= RULE_LIMITS.acts) return;
+    if (!had && this.rules.length >= RULE_LIMITS.rules) return;
+    const rule = had ?? fresh;
+    rule.acts.push(act);
+    if (!had) this.rules = [...this.rules, rule];
+    this.openRules.add(rule.id);
+    this.commit();
+    this.showRule(rule.id, false);
+    this.toast(`${from.kind === 'zone' ? `When a player enters ${from.name}` : `When ${this.nameOf(from.id)} is destroyed`}: ${say(ACTS, act, this.nameOf)}. Change it on the right.`);
   }
 
   private choiceField(p: HTMLElement, label: string, title: string, options: string[], now: number, set: (i: number) => void) {
@@ -2134,7 +2499,7 @@ export class Editor {
       c.addEventListener('change', () => this.commit());
       p.append(el('label', {}, el('span', {}, label), c));
     };
-    const now = JSON.stringify(l), mood = (m: string) => ({ ...defaultLighting(), ...MOODS[m], bounce: l.bounce, blur: l.blur, blurNear: l.blurNear }); // these are a matter of speed and taste, so moods leave them
+    const now = JSON.stringify(l), mood = (m: string) => moodOf(m, l);
     const same = Object.keys(MOODS).find((m) => Object.entries(mood(m)).every(([k, v]) => l[k as keyof LightingDef] === v));
     p.append(el('h3', { title: same ?? 'Custom' }, 'Light'));
     const moods = el('select', { title: 'Sets everything below at once, except bounced light and distance blur' }, ...(same ? [] : [el('option', { value: '' }, 'Custom')]), ...Object.keys(MOODS).map((m) => el('option', { value: m }, m)));
@@ -2319,10 +2684,10 @@ export class Editor {
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
-      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : 'Sculpt ground: '}${a.label.toLowerCase()} (${a.key})`);
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : 'Sculpt ground: '}${a.label.toLowerCase()} (${a.key})`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
       b.append(el('span', {}, a.label), el('kbd', {}, a.key));
-      (area ? this.areaTiles : this.brushTiles).append(b);
+      (isZone(a.tool) ? this.zoneTiles : area ? this.areaTiles : this.brushTiles).append(b);
       this.groundTiles.set(a.tool, b);
     }
 
@@ -2346,9 +2711,10 @@ export class Editor {
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
         play, this.button('Exit', () => this.host.onExit(), 'Back to the game'));
-    const ui = el('div', { id: 'editor' }, top,
-      el('div', { id: 'ed-palette' }, this.group('Select ground', 'Select ground', '', this.areaTiles), this.group('Sculpt ground', 'Sculpt ground', '', this.brushTiles)),
-      el('div', { id: 'ed-side' }, this.props, this.checks, this.stats),
+    this.linkSvg.id = 'ed-links';
+    const ui = el('div', { id: 'editor' }, this.linkSvg, top,
+      el('div', { id: 'ed-palette' }, this.group('Select ground', 'Select ground', '', this.areaTiles), this.group('Sculpt ground', 'Sculpt ground', '', this.brushTiles), this.group('Trigger zones', 'Trigger zones', '', this.zoneTiles)),
+      el('div', { id: 'ed-side' }, this.props, this.rulesEl, this.checks, this.stats),
       bottom, this.boxEl, this.toastEl, this.file);
     // both bars wrap in a narrow window, and the panels fit between them
     const fit = new ResizeObserver(() => {
@@ -2359,6 +2725,12 @@ export class Editor {
     fit.observe(bottom);
     return ui;
   }
+}
+
+/** From a point to a line between two others, on the screen. */
+function segmentDistance(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): number {
+  const d = b.clone().sub(a), t = clamp(p.clone().sub(a).dot(d) / Math.max(1e-6, d.lengthSq()), 0, 1);
+  return a.clone().addScaledVector(d, t).distanceTo(p);
 }
 
 const filterOf = (p: Preset): Filter => (['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : 'Objects');
