@@ -56,8 +56,8 @@ export function curvePoints(raw: Pt[], most: number): Pt[] {
     zs = even(zs, 4);
   }
   const smooth = xs.map((x, i): Pt => [x, zs[i]]);
-  let out = smooth;
-  for (let eps = 0.3; out === smooth || out.length > most; eps *= 1.5) out = simplify(smooth, eps);
+  let eps = 0.3, out = simplify(smooth, eps);
+  while (out.length > Math.max(2, most)) out = simplify(smooth, (eps *= 1.5));
   return out;
 }
 
