@@ -1,15 +1,25 @@
 // Minimal co-op relay server.
-// Holds the list of impacts so late joiners see the same damaged level,
-// and relays player state / shots / grenades between clients.
+// Holds the level that is played, and a log of the impacts and of what its rules did, so
+// that late joiners see the same. Relays player state / shots / grenades between clients.
+// One player's game, the lead, runs the rules; its actions go through here to everyone,
+// so all see them in the same order.
 import { WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.COOP_PORT || 8787);
 const COLORS = [0x3fa7ff, 0xff5a5a, 0x5aff7a, 0xffd23f, 0xc77dff, 0xff9f43];
 
 const wss = new WebSocketServer({ port: PORT });
-/** @type {Map<number, {ws: import('ws').WebSocket, color: number}>} */
+/** @type {Map<number, {ws: import('ws').WebSocket, color: number, heard: number}>} */
 const players = new Map();
-let impacts = [];
+/** Impacts ({t:'impact'}) and actions of rules ({t:'act'}) since the level started. */
+let log = [];
+let level = null; // null = the arena that comes with the game
+let rules = null; // where the rules are, as the lead told last
+let round = 1; // counts restarts: what was sent before one no longer counts
+let lead = 0;
+let empty = 0; // timer
+const QUIET = 2000; // ms without a word until another player runs the rules (a hidden tab stands still)
+const FORGET = Number(process.env.COOP_FORGET || 60000); // ms without players until the level is forgotten
 let nextId = 1;
 
 function broadcast(msg, exceptId) {
@@ -17,18 +27,41 @@ function broadcast(msg, exceptId) {
   for (const [id, p] of players) if (id !== exceptId && p.ws.readyState === 1) p.ws.send(data);
 }
 
+/** Keeps the lead while it is there, else takes the first player who is. */
+function chooseLead() {
+  const now = Date.now(), awake = (id) => players.has(id) && now - players.get(id).heard < QUIET;
+  if (awake(lead)) return;
+  const next = [...players.keys()].find(awake) ?? (players.has(lead) ? lead : [...players.keys()][0] ?? 0);
+  if (next === lead) return;
+  lead = next;
+  broadcast({ t: 'lead', id: lead });
+}
+setInterval(chooseLead, 500);
+
+function restart() {
+  log = [];
+  rules = null;
+  round++;
+}
+
 wss.on('connection', (ws) => {
+  clearTimeout(empty);
   const id = nextId++;
   const used = new Set([...players.values()].map((p) => p.color));
   const color = COLORS.find((c) => !used.has(c)) ?? COLORS[id % COLORS.length];
-  players.set(id, { ws, color });
+  players.set(id, { ws, color, heard: Date.now() });
+  chooseLead();
 
   ws.send(
     JSON.stringify({
       t: 'welcome',
       id,
       color,
-      impacts,
+      n: round,
+      level,
+      log,
+      rules,
+      lead,
       players: [...players].filter(([pid]) => pid !== id).map(([pid, p]) => ({ id: pid, color: p.color })),
     }),
   );
@@ -43,6 +76,11 @@ wss.on('connection', (ws) => {
       return;
     }
     msg.from = id;
+    const me = players.get(id);
+    if (!me) return;
+    me.heard = Date.now();
+    // sent before a restart that this player didn't know about yet
+    if (['impact', 'act', 'rules'].includes(msg.t) && msg.n !== round) return;
     switch (msg.t) {
       case 'state':
       case 'shot':
@@ -50,12 +88,32 @@ wss.on('connection', (ws) => {
         broadcast(msg, id);
         break;
       case 'impact':
-        impacts.push(msg);
+        log.push(msg);
         broadcast(msg, id);
         break;
+      case 'act': {
+        if (id !== lead || !msg.p) return;
+        const kind = msg.p.type;
+        // of these only the last one counts
+        if (['weather', 'mood', 'finish'].includes(kind)) log = log.filter((m) => m.t !== 'act' || m.p.type !== kind);
+        if (kind !== 'message' && kind !== 'move') log.push(msg);
+        broadcast(msg);
+        break;
+      }
+      case 'rules':
+        if (id !== lead) return;
+        rules = msg.s;
+        broadcast(msg);
+        break;
+      case 'level':
+        restart();
+        level = msg.data;
+        broadcast({ t: 'level', from: id, n: round, data: level });
+        console.log(`player ${id} brought the level "${level?.name}"`);
+        break;
       case 'reset':
-        impacts = [];
-        broadcast({ t: 'reset', from: id });
+        restart();
+        broadcast({ t: 'reset', from: id, n: round });
         console.log(`level reset by player ${id}`);
         break;
     }
@@ -64,6 +122,11 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     players.delete(id);
     broadcast({ t: 'leave', id });
+    chooseLead();
+    if (!players.size) empty = setTimeout(() => {
+      restart();
+      level = null;
+    }, FORGET);
     console.log(`player ${id} left (${players.size} online)`);
   });
 });

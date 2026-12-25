@@ -1,14 +1,31 @@
+import type { Part, RuleState } from './rules';
+import type { DoorSpot } from './level';
+
 export type Vec3 = [number, number, number];
 
 export type NetMsg =
-  | { t: 'welcome'; id: number; color: number; impacts: ImpactMsg[]; players: { id: number; color: number }[] }
+  | { t: 'welcome'; id: number; color: number; n: number; level: unknown; log: (ImpactMsg | ActMsg)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
   | { t: 'join'; id: number; color: number }
   | { t: 'leave'; id: number }
-  | { t: 'reset'; from: number }
+  | { t: 'reset'; from: number; n: number }
+  /** A player brought another level. */
+  | { t: 'level'; from: number; n: number; data: unknown }
+  /** Who runs the rules from now on. */
+  | { t: 'lead'; id: number }
+  | { t: 'rules'; from: number; s: RuleState }
+  | ActMsg
   | ({ t: 'state'; from: number } & PlayerState)
   | { t: 'shot'; from: number; o: Vec3; e: Vec3; x?: number; w?: number }
   | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number }
   | ImpactMsg;
+
+/** Something a rule did. It comes back to the one who runs the rules too, and counts only then. */
+export interface ActMsg {
+  t: 'act';
+  from?: number;
+  p: Part;
+  m?: DoorSpot[]; // where the door is that it blows up
+}
 
 export interface PlayerState {
   x: number;
@@ -23,6 +40,7 @@ export interface PlayerState {
 
 /**
  * k: 'b' bullet, 'g' grenade, 'r' slide ram, 'x' target blast (local only).
+ * m tells where the doors around it were for the one who shot.
  * gid links a grenade impact to its flight; d is the ram direction (effects only).
  */
 export interface ImpactMsg {
@@ -33,6 +51,7 @@ export interface ImpactMsg {
   s: number;
   k: 'b' | 'g' | 'r' | 'x';
   gid?: string;
+  m?: DoorSpot[];
   d?: Vec3;
 }
 
@@ -42,6 +61,9 @@ export class Net {
   id = 0;
   color = 0x3fa7ff;
   online = false;
+  /** Who runs the rules. */
+  lead = 0;
+  private round = 0; // which start of the level the messages are about
   onMessage: (m: NetMsg) => void = () => {};
   onStatus: (s: string) => void = () => {};
   private url: string;
@@ -80,7 +102,10 @@ export class Net {
         this.id = m.id;
         this.color = m.color;
         this.online = true;
+        this.lead = m.lead;
       }
+      if (m.t === 'lead') this.lead = m.id;
+      if (m.t === 'welcome' || m.t === 'reset' || m.t === 'level') this.round = m.n;
       this.onMessage(m);
     };
     ws.onclose = () => {
@@ -92,6 +117,6 @@ export class Net {
   }
 
   send(msg: object) {
-    if (this.online && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.online && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ ...msg, n: this.round }));
   }
 }

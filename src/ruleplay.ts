@@ -5,8 +5,8 @@ import type { Fires } from './fire';
 import type { Level } from './level';
 import { WEATHERS, moodOf, type LightingDef } from './leveldata';
 import type { Lighting, PlacedBox } from './light';
-import type { ImpactMsg } from './net';
-import { ACTS, RuleRunner, WHENS, say, type Part, type RulePlayer, type RuleWorld } from './rules';
+import type { ActMsg, ImpactMsg } from './net';
+import { ACTS, RuleRunner, WHENS, say, type Part, type RulePlayer, type RuleState, type RuleWorld } from './rules';
 import type { RemovedVoxel, VoxelTarget } from './voxel';
 import { ZoneBody, inZone, zoneSpan } from './zones';
 
@@ -18,8 +18,10 @@ export interface RulePlayHost {
   fires: Fires;
   lamps(): PlacedBox[];
   players(): RulePlayer[];
-  impact(m: ImpactMsg): void;
-  explode(t: VoxelTarget): void;
+  impact(m: ImpactMsg, fx: boolean): void;
+  /** Sends something to all players, this one too. False when playing alone. */
+  share(m: ActMsg | { t: 'rules'; s: RuleState }): boolean;
+  explode(t: VoxelTarget, fx: boolean): void;
   /** Puts the player at a spawn. */
   move(at: THREE.Vector3): void;
 }
@@ -31,6 +33,11 @@ export class RulePlay implements RuleWorld {
   finished: string | null = null;
   /** Show zones and what the rules do (Z). */
   live = true;
+  /** Where the rules are, as told by the one who runs them. */
+  latest: RuleState | null = null;
+  private running = false; // here
+  private told = '';
+  private tell = 0; // until the next time, seconds
   private test = false;
   private lampOn: { on: boolean; k: number; power: number }[] = [];
   private fade: { from: LightingDef; to: LightingDef; t: number; secs: number } | null = null;
@@ -46,6 +53,7 @@ export class RulePlay implements RuleWorld {
   constructor(private readonly host: RulePlayHost) {
     host.scene.add(this.zones);
     this.runner.onRun = (i) => {
+      this.tell = 0;
       const r = host.level.data.rules[i], zone = r.when.zone;
       if (typeof zone === 'string') this.bodies[Number(zone.split(':')[1])].flash = 1;
       const name = (ref: string | number) => this.names.get(String(ref)) ?? '?';
@@ -60,7 +68,9 @@ export class RulePlay implements RuleWorld {
   start(test: boolean) {
     const { data, terrain } = this.host.level;
     this.test = test;
-    this.finished = this.fade = null;
+    this.finished = this.fade = this.latest = null;
+    this.running = false;
+    this.told = '';
     this.left = 0;
     this.msg.classList.add('hidden');
     this.log = [];
@@ -94,9 +104,16 @@ export class RulePlay implements RuleWorld {
     this.msg.classList.add('hidden');
   }
 
-  /** `run` is false while others play too: rules only work alone so far. */
+  /** `run` is false while the game of another player runs the rules. */
   update(dt: number, run: boolean) {
-    if (run) this.runner.update(dt);
+    if (run) {
+      if (!this.running && this.latest) this.runner.load(this.latest, this.players().length);
+      if (!this.running) this.told = '';
+      this.tell -= dt;
+      this.runner.update(dt);
+      this.tellState();
+    }
+    this.running = run;
     this.lampOn.forEach((l, i) => {
       const k = THREE.MathUtils.clamp(l.k + (l.on ? dt : -dt) * 4, 0, 1);
       if (k === l.k) return;
@@ -111,6 +128,15 @@ export class RulePlay implements RuleWorld {
     }
     if (this.left > 0 && (this.left -= dt) <= 0) this.msg.classList.add('hidden');
     this.showLive(dt);
+  }
+
+  /** Lets the others know where the rules are, in case they have to go on with them. */
+  private tellState() {
+    if (this.tell > 0 || !this.host.level.data.rules.length) return;
+    this.tell = 0.5;
+    const s = this.runner.state, text = JSON.stringify(s);
+    if (text === this.told || !this.host.share({ t: 'rules', s })) return;
+    this.told = text;
   }
 
   private showLive(dt: number) {
@@ -163,39 +189,53 @@ export class RulePlay implements RuleWorld {
   // ---------- what they do ----------
 
   act(p: Part) {
+    this.tell = 0;
+    const [kind, no] = String(p.what).split(':');
+    if ((p.type === 'blow' || p.type === 'remove') && (p.what === null || this.gone(String(p.what)))) return;
+    const m = p.type === 'blow' && kind === 'wall' ? this.host.level.doorSpots(null, 0, Number(no)) : [];
+    if (!this.host.share({ t: 'act', p, ...(m.length && { m }) })) this.run({ t: 'act', p }, true);
+  }
+
+  /** Does what a rule says, here. Without `fx` it happened before this player came. */
+  run({ p, m }: ActMsg, fx: boolean) {
+    this.host.level.withDoors(m, () => this.apply(p, fx));
+  }
+
+  private apply(p: Part, fx: boolean) {
     const { level, effects } = this.host, [kind, no] = String(p.what).split(':'), i = Number(no), start = () => level.data.spawns[i];
     if (p.type === 'message') {
+      if (!fx) return;
       this.msg.textContent = String(p.text);
       this.msg.classList.remove('hidden');
       this.left = Number(p.secs);
     } else if (p.type === 'weather') level.weather = p.to === 'Off' ? null : { ...WEATHERS[String(p.to)] };
-    else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.lighting), t: 0, secs: Number(p.secs) };
+    else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
     else if (p.type === 'finish') this.finished = String(p.text) || 'Level complete';
     else if (p.what === null || p.what === undefined) return; // nothing was chosen
-    else if (p.type === 'move') this.host.move(level.standAt(start()));
+    else if (p.type === 'move') fx && this.host.move(level.standAt(start()));
     else if (p.type === 'turn') {
       const turn = (was: boolean) => (p.to === 'flip' ? !was : p.to === 'on');
       if (kind === 'light') this.lampOn[i].on = turn(this.lampOn[i].on);
       else if (kind === 'fire') this.host.fires.turn(i, turn(this.host.fires.isOn(i)));
       else level.flow.turn(i, turn(level.flow.isOn(i)));
-    } else if (p.type === 'door') level.turnDoor(i, p.to as 'open' | 'close' | 'flip');
-    else if (kind === 'wall') this.wall(i, p.type === 'blow');
+    } else if (p.type === 'door') level.turnDoor(i, p.to as 'open' | 'close' | 'flip', !fx);
+    else if (kind === 'wall') this.wall(i, p.type === 'blow', fx);
     else {
       const t = level.targets[i];
       if (!t.alive) return;
       if (p.type === 'blow') {
-        this.host.explode(t);
+        this.host.explode(t, fx);
         return;
       }
       const rest: RemovedVoxel[] = [];
       t.shatter(rest);
       level.released(t);
       level.touched(t.center, t.box.getSize(new THREE.Vector3()).length() / 2);
-      effects.voxelDebris(rest, t.center.clone(), 2, 500);
+      if (fx) effects.voxelDebris(rest, t.center.clone(), 2, 500);
     }
   }
 
-  private wall(i: number, blow: boolean) {
+  private wall(i: number, blow: boolean, fx: boolean) {
     const { level, effects } = this.host, d = level.data.walls[i];
     const w = level.wall(i);
     if (!w) return;
@@ -203,13 +243,13 @@ export class RulePlay implements RuleWorld {
     const floor = level.terrain.floorOf(d), mid = new THREE.Vector3(d.x, floor + d.h / 2, d.z).add(w.moved), y = mid.y;
     if (w.box.max.y < floor + 0.1) blow = false;
     const voxels = level.removeWall(i);
-    effects.voxelDebris(voxels, mid.clone().setY(y - 0.5), blow ? 10 : 2, blow ? 1100 : 600);
+    if (fx) effects.voxelDebris(voxels, mid.clone().setY(y - 0.5), blow ? 10 : 2, blow ? 1100 : 600);
     if (!blow) return;
     const n = THREE.MathUtils.clamp(Math.round(Math.max(d.sx, d.sz) / 3), 1, 5);
     for (let k = 0; k < n; k++) {
       const a = (k + 0.5) / n - 0.5, at = mid.clone().add(new THREE.Vector3(d.sx > d.sz ? a * d.sx : 0, 0, d.sx > d.sz ? 0 : a * d.sz));
-      effects.explosion(at, 1.8);
-      this.host.impact({ t: 'impact', p: [at.x, at.y, at.z], r: 1.4, s: i * 7919 + k * 31 + 5, k: 'x' });
+      if (fx) effects.explosion(at, 1.8);
+      this.host.impact({ t: 'impact', p: [at.x, at.y, at.z], r: 1.4, s: i * 7919 + k * 31 + 5, k: 'x' }, fx);
     }
   }
 }

@@ -26,6 +26,9 @@ export const BODY = 1.6;
 /** Water deeper than this carries players, or stops them, metres. */
 export const DEEP = 1.1;
 
+/** How far a door slid: number of the wall, x, y, z. */
+export type DoorSpot = [wall: number, x: number, y: number, z: number];
+
 /** Indestructible boxes: the outer walls. */
 export interface Solid {
   minX: number;
@@ -270,9 +273,31 @@ export class Level {
   }
 
   /** Opens or closes wall number i, if it is a door. */
-  turnDoor(i: number, to: 'open' | 'close' | 'flip') {
+  turnDoor(i: number, to: 'open' | 'close' | 'flip', atOnce = false) {
     const d = this.doors[i];
-    if (d) d.opening = to === 'flip' ? !d.opening : to === 'open';
+    if (!d) return;
+    d.opening = to === 'flip' ? !d.opening : to === 'open';
+    if (!atOnce) return;
+    d.jump(d.opening);
+    this.touched(d.wall.box.getCenter(new THREE.Vector3()), 1000);
+  }
+
+  /** Where the doors around c are now, or door number `only`. */
+  doorSpots(c: THREE.Vector3 | null, r = 0, only = -1): DoorSpot[] {
+    return this.doors.flatMap((d, i): DoorSpot[] => (d && (c ? d.wall.box.distanceToPoint(c) <= r : i === only) ? [[i, ...d.wall.moved.toArray()]] : []));
+  }
+
+  /** Does something with the doors at the places where another player saw them. */
+  withDoors(spots: DoorSpot[] | undefined, run: () => void) {
+    const back: [VoxelWall, THREE.Vector3][] = [];
+    for (const [i, ...at] of spots ?? []) {
+      const w = this.doors[i]?.wall;
+      if (!w) continue;
+      back.push([w, w.moved.clone()]);
+      w.moveTo(new THREE.Vector3(...at));
+    }
+    run();
+    for (const [w, at] of back) w.moveTo(at);
   }
 
   /** Call every frame in play. */

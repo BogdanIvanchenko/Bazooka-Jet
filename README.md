@@ -26,7 +26,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
 | Hold right mouse / G | Show the grenade's dashed arc and blast radius; release to throw (40 s cooldown, 18 m max range) |
-| Enter | Reset the level (for everyone in co-op) |
+| Enter | Reset the level (for everyone in co-op); with rules, players go back to their spawns |
 | F2 | Level editor / playtest |
 
 ## Weapons
@@ -132,13 +132,17 @@ to other rules, finish the level. It runs once or every time, with a *Pause* in 
 Dragging the orange dot of a selected zone or target to an object makes a rule, or adds an action to it. Arrows show what starts what; click one to open its rule. The
 ⌖ button picks an object in the level. *At start: Off* lets a light, fire or water block wait for a rule. With nothing selected all rules are
 listed, else those of the selected object. In a playtest the zones are shown, light up when they start something, and a list tells which
-rules ran and how switches and counters stand; Z hides that. Rules don't run while playing online yet, as every player would run them alone.
+rules ran and how switches and counters stand; Z hides that.
 
 **Doors.** The *Door* in the bottom bar is a wall that slides: down into the ground, up, or to a side, shown by a blue outline. *Slides* in its
 panel sets that, and makes a door of any other wall too. *Takes* is how long it needs, and *At start: Open* lets it begin open. Rules open and close
 doors, and can start when one has opened or closed, or ask whether it is; dragging the orange dot of a zone to a door makes it open. A door waits for players in its
 way and carries those on top of it. *Shots: Do nothing* keeps bullets, grenades and explosions from breaking a door or wall; new doors have it on. Checks count doors
-as open, and tell about a door that nothing opens. Without rules, so also online, doors stay as they start.
+as open, and tell about a door that nothing opens.
+
+**Playing a level online.** *Play co-op* at the top sends the level to the co-op server and starts it for everyone who is online, instead of what
+they play. Who joins later gets it too, as it is by then, with all damage and what the rules did. F2 takes you back to the editor while the others go on.
+The server forgets the level a minute after the last player has left; then it is the usual arena again.
 
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
@@ -192,9 +196,9 @@ its panel says. The 4 lanterns nearest to the view cast shadows.
 
 The level is saved in the browser after every edit; **Export** and **Import** use
 `.level.json` files. The Checks panel lists overlaps, blocked spawns, floor that can't be
-reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting: other players
-only ever see the built-in level, `src/levels/default.json`. Replace that file with an
-exported level to change it for everyone.
+reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting. Without
+*Play co-op* everyone plays the built-in level, `src/levels/default.json`; replace that file with an
+exported level to change it.
 
 ## How it works
 
@@ -251,6 +255,9 @@ exported level to change it for everyone.
   stand on are shot away.
 - **Range**: bullets stop at the X. If the X is on a target, they can carry on
   through that target only.
+- **Rules in co-op**: one player's game, the lead, runs them. What they do goes through the server to everyone, the lead too, so all see it in the same
+  order. The lead also sends where the rules are; when it leaves or stands still (a hidden tab), the server picks another player, who goes on from there.
+  Shots tell where the doors near them were, so moving doors break alike for all.
 - **Co-op**: `server/server.mjs` relays player state, shots and grenades, and keeps
   a log of impacts (bullets, grenades, slide rams) so late joiners see the same
   damaged level. A crater depends only on (position, radius, seed), so every client

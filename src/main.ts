@@ -6,7 +6,7 @@ import { Post } from './post';
 import { Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
 import { RulePlay } from './ruleplay';
-import { CAMERA, DEFAULT_LEVEL, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
+import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
 import { Character } from './character';
@@ -102,7 +102,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   }
   // a slide only rams targets; fire and blasts also break walls and ground
   if (m.k !== 'r') {
-    level.damageStatic(c, m.r, m.s, fx ? removed : undefined);
+    level.withDoors(m.m, () => level.damageStatic(c, m.r, m.s, fx ? removed : undefined));
     effects.groundChanged(c, m.r * 1.2);
   }
   if (fx) {
@@ -167,11 +167,17 @@ function wade(p: THREE.Vector3, moving: boolean, dt: number) {
   effects.splash(new THREE.Vector3(p.x, w.top, p.z), hexOf(w.color), 3, 2.4, 0.35);
 }
 
+/** For an impact: where the doors are that it reaches. Others may see them a little further. */
+function doorsNear(p: THREE.Vector3, r: number): Pick<ImpactMsg, 'm'> {
+  const m = level.doorSpots(p, r * 1.25);
+  return m.length ? { m } : {};
+}
+
 const seed = () => (Math.random() * 1e9) | 0;
 
 function onBulletHit(h: BulletHit, crater: number) {
   const p = h.point.clone().addScaledVector(h.dir, 0.06);
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b' };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...doorsNear(p, crater) };
   applyImpact(m, true, h.normal);
   net.send(m);
 }
@@ -181,7 +187,7 @@ function onBulletEnd(p: THREE.Vector3) {
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...doorsNear(p, GRENADE.radius) };
   applyImpact(m, true);
   net.send(m);
 }
@@ -211,6 +217,12 @@ function resetLevel() {
   rules.start(mode === 'test');
 }
 
+/** Enter: with rules, players go back to their spawns, or they would start the last ones again. */
+function startOver() {
+  resetLevel();
+  if (level.data.rules.length) respawn(level.spawnPoint(net.online ? net.id : 0));
+}
+
 const rules = new RulePlay({
   scene, level, effects, lighting, fires,
   lamps: () => softBoxes,
@@ -218,8 +230,12 @@ const rules = new RulePlay({
     { id: net.id, x: player.root.position.x, y: player.root.position.y, z: player.root.position.z },
     ...[...remotes].map(([id, r]) => ({ id, x: r.x, y: r.y, z: r.z })),
   ],
-  impact: (m) => applyImpact(m, true),
-  explode: (t) => explodeTarget(t, true),
+  impact: applyImpact,
+  explode: explodeTarget,
+  share(m) {
+    net.send(m);
+    return net.online;
+  },
   move(at) {
     player.root.position.copy(at);
     camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
@@ -264,13 +280,39 @@ net.onMessage = (m: NetMsg) => {
       player.setWeapon(slot);
       scene.add(player.root);
       clearRemotes();
-      resetLevel();
+      if (bringing || (brought && !m.level)) { // the level of this player, also after the server was started anew
+        net.send({ t: 'level', data: level.data });
+        resetLevel();
+      } else {
+        useLevel(m.level);
+        for (const e of m.log) { // catch up silently
+          if (e.t === 'act') rules.run(e, false);
+          else applyImpact(e, false);
+        }
+        rules.latest = m.rules;
+      }
+      bringing = false;
       respawn(level.spawnPoint(m.id));
-      for (const imp of m.impacts) applyImpact(imp, false); // catch up silently
       level.settle();
       for (const p of m.players) addRemote(p.id, p.color);
       break;
     }
+    case 'level':
+      if (m.from === net.id) resetLevel();
+      else {
+        useLevel(m.data);
+        brought = false;
+      }
+      respawn(level.spawnPoint(net.id));
+      break;
+    case 'act':
+      rules.run(m, true);
+      break;
+    case 'rules':
+      rules.latest = m.s;
+      break;
+    case 'lead':
+      break; // net.ts keeps it
     case 'join':
       addRemote(m.id, m.color);
       break;
@@ -304,10 +346,33 @@ net.onMessage = (m: NetMsg) => {
       applyImpact(m, true);
       break;
     case 'reset':
-      resetLevel();
+      startOver();
       break;
   }
 };
+
+/** The level here is one that this player made and brought to co-op. */
+let brought = false;
+let bringing = false; // it is still to be sent
+let levelNow = ''; // what is loaded, unless it is the arena of the game
+
+/** Starts the level that is played online; null is the arena that comes with the game. */
+function useLevel(raw: unknown) {
+  const text = raw ? JSON.stringify(raw) : '';
+  if (text === levelNow) {
+    resetLevel();
+    return;
+  }
+  let data = DEFAULT_LEVEL;
+  try {
+    if (raw) data = parseLevel(raw);
+    levelNow = text;
+  } catch (e) {
+    console.error('The level of the other players can’t be used:', e);
+    levelNow = '';
+  }
+  startLevel(data);
+}
 
 // ---------- game / level editor / playtest ----------
 type Mode = 'game' | 'edit' | 'test';
@@ -359,6 +424,7 @@ function startLevel(data: LevelData) {
 
 function openEditor() {
   net.close('Playtest · co-op is off');
+  brought = bringing = false;
   clearRemotes();
   setMode('edit');
   startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], softBoxes: [], zones: [], rules: [] });
@@ -374,9 +440,19 @@ const editor = new Editor({
     startLevel(data);
     respawn(at ? level.standAt(at) : level.spawnPoint(0));
   },
+  onShare(data) {
+    editor.close();
+    setMode('game');
+    levelNow = JSON.stringify(data);
+    startLevel(data);
+    respawn(level.spawnPoint(0));
+    brought = bringing = true;
+    net.open();
+  },
   onExit() {
     editor.close();
     setMode('game');
+    levelNow = '';
     startLevel(DEFAULT_LEVEL);
     respawn(level.spawnPoint(0));
     net.open();
@@ -426,7 +502,7 @@ addEventListener('keydown', (e) => {
   if (digit) selectWeapon(Number(digit[1]) - 1);
   if (e.code === 'Enter') {
     if (net.online) net.send({ t: 'reset' });
-    else resetLevel();
+    else startOver();
   }
 });
 addEventListener('keyup', (e) => {
@@ -708,7 +784,7 @@ function updateHud(dt: number) {
     small.textContent = `Press Enter to reset the level${mode === 'test' ? ' or F2 to go back to the editor' : ''}`;
     hud.banner.replaceChildren(done.toUpperCase(), small);
   }
-  if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game`;
+  if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game${levelNow ? ` · ${level.data.name}` : ''}`;
   for (const b of bars) {
     const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
     if (!b.t.alive || hidden) {
@@ -830,7 +906,7 @@ function frame() {
   nadeRelease = false;
 
   projectiles.update(dt);
-  rules.update(dt, !net.online);
+  rules.update(dt, !net.online || net.lead === net.id);
   level.updateDoors(dt, rules.players());
 
   for (let i = 0; i < pendingExplosions.length; i++) {

@@ -165,6 +165,18 @@ export interface RuleWorld {
   act(p: Part): void;
 }
 
+/** Where the rules are, so that another player's game can go on with them. */
+export interface RuleState {
+  vars: [string, number][];
+  inside: number[][];
+  rules: [done: boolean, wait: number, timer: number][];
+  jobs: [rule: number, at: number, wait: number][];
+  alive: boolean[];
+  doors: (string | null)[];
+  signals: string[];
+  fresh: boolean;
+}
+
 type Event = { type: string; zone?: number; target?: number; name?: string; wall?: number; is?: string };
 const indexOf = (ref: Value) => (typeof ref === 'string' ? Number(ref.split(':')[1]) : -1);
 
@@ -176,7 +188,8 @@ export class RuleRunner {
   /** A rule ran. */
   onRun: (rule: number) => void = () => {};
   private rules: { def: RuleDef; done: boolean; wait: number; timer: number }[] = [];
-  private jobs: { acts: Part[]; at: number; wait: number }[] = [];
+  private full: boolean[] = []; // are all players in the zone?
+  private jobs: { rule: number; acts: Part[]; at: number; wait: number }[] = [];
   private alive: boolean[] = [];
   private doors: (string | null)[] = [];
   /** Sent since the last frame. They arrive in the next one, once each, so rules can't run in circles forever. */
@@ -188,12 +201,36 @@ export class RuleRunner {
   start(rules: RuleDef[], zones: number) {
     this.rules = rules.map((def) => ({ def, done: false, wait: 0, timer: 0 }));
     this.inside = Array.from({ length: zones }, () => new Set());
+    this.full = this.inside.map(() => false);
     this.vars.clear();
     this.jobs = [];
     this.signals.clear();
     this.alive = this.world.alive();
     this.doors = this.world.doors();
     this.fresh = true;
+  }
+
+  get state(): RuleState {
+    const r = (v: number) => Math.round(v * 100) / 100;
+    return {
+      vars: [...this.vars], inside: this.inside.map((s) => [...s]), rules: this.rules.map((q) => [q.done, r(q.wait), r(q.timer)]),
+      jobs: this.jobs.map((j) => [j.rule, j.at, r(j.wait)]), alive: this.alive, doors: this.doors, signals: [...this.signals], fresh: this.fresh,
+    };
+  }
+
+  /** Goes on from there. What was destroyed since then still counts. `players` are those who play now. */
+  load(s: RuleState, players: number) {
+    if (s.rules.length !== this.rules.length || s.inside.length !== this.inside.length) return; // of another level
+    this.vars.clear();
+    for (const [k, v] of s.vars) this.vars.set(k, v);
+    this.inside = s.inside.map((ids) => new Set(ids));
+    this.full = this.inside.map((q) => q.size > 0 && q.size >= players);
+    s.rules.forEach(([done, wait, timer], i) => Object.assign(this.rules[i], { done, wait, timer }));
+    this.jobs = s.jobs.map(([rule, at, wait]) => ({ rule, acts: this.rules[rule].def.acts, at, wait }));
+    this.alive = s.alive;
+    this.doors = s.doors;
+    this.signals = new Set(s.signals);
+    this.fresh = s.fresh;
   }
 
   /** Call every frame in play. */
@@ -209,7 +246,9 @@ export class RuleRunner {
       const now = new Set(players.filter((p) => this.world.inZone(zone, p)).map((p) => p.id));
       if ([...now].some((id) => !was.has(id))) events.push({ type: 'enter', zone });
       if ([...was].some((id) => !now.has(id))) events.push({ type: 'leave', zone });
-      if (now.size && now.size === players.length && was.size < now.size) events.push({ type: 'all', zone });
+      const full = now.size > 0 && now.size === players.length; // also when the last one outside has left the game
+      if (full && !this.full[zone]) events.push({ type: 'all', zone });
+      this.full[zone] = full;
       this.inside[zone] = now;
     });
     const alive = this.world.alive();
@@ -233,7 +272,7 @@ export class RuleRunner {
       if (r.def.repeat === 'once') r.done = true;
       r.wait = r.def.pause;
       this.onRun(i);
-      if (this.jobs.length < 200) this.jobs.push({ acts: r.def.acts, at: 0, wait: 0 });
+      if (this.jobs.length < 200) this.jobs.push({ rule: i, acts: r.def.acts, at: 0, wait: 0 });
     });
 
     const later: typeof this.jobs = [];

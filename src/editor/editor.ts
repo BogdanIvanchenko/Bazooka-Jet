@@ -38,6 +38,8 @@ export interface EditorHost {
   level: Level;
   /** Start a playtest; `at` is the floor point under the mouse, or null for the first spawn. */
   onPlay(level: LevelData, at: { x: number; z: number; y?: number } | null): void;
+  /** Plays the level with everyone who is online. */
+  onShare(level: LevelData): void;
   onExit(): void;
 }
 
@@ -2737,7 +2739,10 @@ export class Editor {
         gap(), this.undoBtn, this.redoBtn, gap(),
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
-        play, this.button('Exit', () => this.host.onExit(), 'Back to the game'));
+        play, this.button('Play co-op', () => {
+          this.setPreset(null);
+          this.host.onShare(this.level);
+        }, 'Plays this level online: everyone in co-op gets it instead of what they play now'), this.button('Exit', () => this.host.onExit(), 'Back to the game'));
     this.linkSvg.id = 'ed-links';
     const ui = el('div', { id: 'editor' }, this.linkSvg, top,
       el('div', { id: 'ed-palette' }, this.group('Select ground', 'Select ground', '', this.areaTiles), this.group('Sculpt ground', 'Sculpt ground', '', this.brushTiles), this.group('Trigger zones', 'Trigger zones', '', this.zoneTiles)),

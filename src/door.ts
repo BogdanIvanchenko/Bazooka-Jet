@@ -49,6 +49,13 @@ export class Door {
     return this.k === 1 ? 'open' : this.k === 0 ? 'closed' : 'moving';
   }
 
+  /** Opens or closes it at once. */
+  jump(open: boolean) {
+    this.opening = open;
+    this.k = Number(open);
+    this.wall.moveTo(this.travel.clone().multiplyScalar(this.k));
+  }
+
   /** Returns whether it moved. */
   update(dt: number, players: { x: number; y: number; z: number }[], step: number, body: number): boolean {
     const to = Number(this.opening);
