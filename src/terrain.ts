@@ -80,9 +80,14 @@ export class Terrain {
     }
     const limit = (v: number) => Math.min(GROUND_MAX, Math.max(GROUND_MIN, v));
     const c = this.cell, extra = sculpt && !sculpt.empty ? sculpt : null;
+    // sculpting has its own grid: on another one it can't quite undo cliffs and relief, so ground made flat is looked up
+    const coarse = extra && def.res !== Sculpt.RES && def.areas.length ? Terrain.areaHeights(def.areas) : null;
     for (let i = 0; i < this.h.length; i++) {
       let v = limit(this.h[i]);
-      if (extra) v = limit(v + extra.at(((i % this.n) + 0.5) * c - this.half, (Math.floor(i / this.n) + 0.5) * c - this.half));
+      if (extra) {
+        const x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
+        v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + extra.at(x, z));
+      }
       this.h[i] = exact ? v : Math.round(v * def.res) / def.res;
       if (this.h[i]) flat = false;
     }
@@ -189,6 +194,14 @@ export class Terrain {
   }
 
   private static patterns = new Map<string, Float32Array>();
+  private static lastAreas: { key: string; h: Float32Array } | null = null;
+
+  /** Heights the areas alone give, on the grid of the sculpting. */
+  static areaHeights(areas: AreaDef[]): Float32Array {
+    const key = JSON.stringify(areas);
+    if (Terrain.lastAreas?.key !== key) Terrain.lastAreas = { key, h: new Terrain(Sculpt.ARENA, { res: Sculpt.RES, areas }, null, true).h };
+    return Terrain.lastAreas.h;
+  }
 
   /** Lays a texture on the ground: its colours, and its relief. Fades out in single voxels where the area does. */
   private layPaint(t: TextureDef, m: Mask, a: Omit<AreaDef, 'h'>) {

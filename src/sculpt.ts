@@ -1,11 +1,16 @@
 /** Lowest and highest the ground can get, metres. */
 export const GROUND_MIN = -10, GROUND_MAX = 12;
 
-export type BrushMode = 'raise' | 'lower' | 'smooth';
+export type BrushMode = 'raise' | 'lower' | 'smooth' | 'flat';
 export interface Brush {
   mode: BrushMode;
   radius: number;
   softness: number; // 0 = same strength up to the edge, 1 = fades from the middle
+}
+/** What a stroke of the flat brush has to know: the ground before it, and how strongly it was touched where. */
+export interface FlatStroke {
+  from: Float32Array;
+  most: Float32Array;
 }
 /** Sculpted heights as stored in a level: tile "x,z" → base64 of 16×16 heights (int16, millimetres). */
 export type SculptDef = Record<string, string>;
@@ -96,12 +101,25 @@ export class Sculpt {
     return (v[o] * (1 - a) + v[o + 1] * a) * (1 - b) + (v[o + N] * (1 - a) + v[o + N + 1] * a) * b;
   }
 
+  /** Whether the sculpting takes the ground around a point to height 0; `area` as for apply(). */
+  flatAt(x: number, z: number, area: Float32Array): boolean {
+    const i = Math.floor(clamp((x + HALF) / STEP - 0.5, 0, N - 1.001)), o = i + N * Math.floor(clamp((z + HALF) / STEP - 0.5, 0, N - 1.001)), v = this.v;
+    const flat = (q: number) => Math.abs(area[q] + v[q]) < 0.002; // stored in millimetres
+    return !!(v[o] || v[o + 1] || v[o + N] || v[o + N + 1]) && flat(o) && flat(o + 1) && flat(o + N) && flat(o + N + 1);
+  }
+
+  startFlat(area: Float32Array): FlatStroke {
+    return { from: area.map((h, i) => h + this.v[i]), most: new Float32Array(N * N) };
+  }
+
   /**
-   * One dab of the brush at (x, z). `amount` is metres for raise and lower, and 0–1 for
+   * One dab of the brush at (x, z). `amount` is metres for raise, lower and flat, and 0–1 for
    * smooth. `area` holds the heights the ground areas give, because smoothing and the
-   * height limits are about the ground as a whole. `half` is half the arena size.
+   * height limits are about the ground as a whole. `half` is half the arena size. Flat takes the
+   * ground to height 0, from above and below. Where the brush is weaker it stops on the way, so
+   * soft edges become a slope however long the stroke lasts.
    */
-  apply(b: Brush, x: number, z: number, amount: number, area: Float32Array, half: number) {
+  apply(b: Brush, x: number, z: number, amount: number, area: Float32Array, half: number, stroke?: FlatStroke) {
     const lo = Math.max(0, Math.floor((HALF - half) / STEP) - 1), hi = N - 1 - lo; // the arena and a sample around it
     const first = (c: number) => Math.max(lo, Math.floor((c - b.radius + HALF) / STEP));
     const last = (c: number) => Math.min(hi, Math.ceil((c + b.radius + HALF) / STEP));
@@ -114,6 +132,11 @@ export class Sculpt {
         const w = brushWeight(b, Math.hypot((i + 0.5) * STEP - HALF - x, (k + 0.5) * STEP - HALF - z));
         if (!w) continue;
         const o = i + N * k, now = area[o] + this.v[o];
+        if (stroke) {
+          const most = (stroke.most[o] = Math.max(stroke.most[o], w)), to = stroke.from[o] * (1 - most);
+          this.v[o] = now + clamp(to - now, -amount, amount) - area[o];
+          continue;
+        }
         const next = goal ? now + (goal[i - x0 + (x1 - x0 + 1) * (k - z0)] - now) * amount * w : now + step * w;
         this.v[o] = clamp(next, GROUND_MIN, GROUND_MAX) - area[o];
       }

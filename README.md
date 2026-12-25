@@ -49,7 +49,7 @@ level, and once more returns to the editor with the level undamaged.
 | Click a title in a side panel | Fold or unfold that group |
 | G / L, then drag on the ground | Select ground with a rectangle / lasso |
 | Drag selected ground up or down | Raise or dig it (its white handle moves it sideways) |
-| B / N / M, then hold the mouse on the ground | Sculpt: raise / lower / smooth |
+| B / N / M / V, then hold the mouse on the ground | Sculpt: raise / lower / smooth / flat |
 | H, then drag into a hillside | Bore a hole or tunnel |
 | Click a hole, Shift+click for more, then Del | Select and remove holes |
 | Click, Shift+click, drag a box | Select |
@@ -76,7 +76,8 @@ higher ones.
 **Sculpting.** The brush is a sphere with two settings: *Size* (its width, 1–20 m) and *Softness*
 (100 = fades from the middle, 0 = full strength up to the edge). A click changes one layer of
 voxels; holding the mouse keeps going. Smooth evens out bumps and cliffs, including those
-of ground areas, and rounds off the edges of tunnels. Sculpting is a separate layer on top of the areas: it stays where it is when an
+of ground areas, and rounds off the edges of tunnels. Flat brings the ground back to the base level (0), hills down and pits up, and never beyond it;
+with softness it leaves a slope at the edge of the stroke. Sculpting is a separate layer on top of the areas: it stays where it is when an
 area is moved, and *Remove all sculpting* clears it.
 
 **Holes.** Press on a hillside and drag into it: the hole follows the mouse, also inside the hill,

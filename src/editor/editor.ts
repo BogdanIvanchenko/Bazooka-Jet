@@ -10,7 +10,7 @@ import { fireLight } from '../fire';
 import { TEXTURE, TEXTURES, defaultTexture, paintColor, paintNoise, type TextureDef } from '../paint';
 import { TARGET_TYPES, targetShape, type TargetType } from '../shapes';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
-import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type SculptDef } from '../sculpt';
+import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
@@ -96,9 +96,11 @@ const BRUSHES: { tool: BrushMode; label: string; key: string; icon: string; colo
   { tool: 'smooth', label: 'Smooth', key: 'M', icon: '<path d="M4 34C16 34 18 16 31 16s15 18 27 18v6H4z"/>', color: 0x5ab8ff, hint: 'Hold the mouse and move to even out bumps, cliffs and the edges of tunnels.' },
 ];
 const HOLE_TOOL = { tool: 'hole' as const, label: 'Hole', key: 'H', icon: '<path fill-rule="evenodd" d="M4 40C8 14 18 6 31 6s23 8 27 34H43c0-14-4-20-12-20s-12 6-12 20z"/>' };
+const FLAT_TOOL: (typeof BRUSHES)[number] = { tool: 'flat', label: 'Flat', key: 'V', icon: '<path d="M4 28h54v12H4z"/><path class="solid" d="M31 4v16m-6-6 6 6 6-6"/>', color: 0xffd24a, hint: 'Hold the mouse and move to bring hills down, and pits up, to the base level of the ground. Softness leaves a slope at the edge.' };
+BRUSHES.push(FLAT_TOOL);
 const HOLE_COLOR = 0xb98cff;
 type GroundTool = AreaTool | BrushMode | 'hole';
-const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES, HOLE_TOOL];
+const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL];
 
 type Drag =
   | { mode: 'pan'; at: THREE.Vector3 }
@@ -112,7 +114,7 @@ type Drag =
    * Sculpting. The mouse is followed on the ground as it was at the start (`view`), so the brush
    * doesn't creep towards the camera as the ground rises. `area` is the ground without sculpting.
    */
-  | { mode: 'sculpt'; view: Terrain; area: Float32Array; x: number; y: number; z: number; wait: number }
+  | { mode: 'sculpt'; view: Terrain; area: Float32Array; x: number; y: number; z: number; wait: number; flat?: FlatStroke }
   /**
    * Boring a hole: it follows the mouse, at a height that only depends on the slope setting.
    * `grab` is from the mouse to the middle of the hole, `before` the ground without it.
@@ -883,9 +885,8 @@ export class Editor {
   }
 
   private startSculpt(p: THREE.Vector3) {
-    const res = Sculpt.RES;
-    const area = new Terrain(Sculpt.ARENA, { res, areas: areaDefs(this.items) }, null, true).h;
-    this.drag = { mode: 'sculpt', view: this.host.level.terrain, area, x: p.x, y: p.y, z: p.z, wait: 0.2 };
+    const area = Terrain.areaHeights(areaDefs(this.items));
+    this.drag = { mode: 'sculpt', view: this.host.level.terrain, area, x: p.x, y: p.y, z: p.z, wait: 0.2, flat: this.groundTool === 'flat' ? this.sculpt.startFlat(area) : undefined };
     // a click changes exactly one layer of voxels; holding goes on after a moment
     this.dab(this.drag, p.x, p.y, p.z, this.groundTool === 'smooth' ? 0.35 : 1 / this.set.terrainRes);
   }
@@ -896,7 +897,7 @@ export class Editor {
       if (this.holes.some((h) => nearHole(h, x, y, z, b.radius))) this.roundOff(b, x, y, z, amount);
       if (d.view.hollowAt(x, z) && y < d.view.at(x, z) - 0.3) return; // in a tunnel: leave the hill above alone
     }
-    this.sculpt.apply(this.brush!, x, z, amount, d.area, this.set.arena / 2);
+    this.sculpt.apply(this.brush!, x, z, amount, d.area, this.set.arena / 2, d.flat);
   }
 
   /** Evens out the edges of holes around a point; `amount` is 0–1. */
@@ -923,7 +924,7 @@ export class Editor {
     // spread over the way since the last frame, so fast strokes have no gaps
     const n = Math.min(40, Math.max(1, Math.ceil(dist / (b.radius / 4))));
     const t = Math.min(dt, 0.1) / n;
-    const amount = b.mode === 'smooth' ? 1 - Math.exp(-6 * t) : (1.5 + b.radius * 0.5) * t; // bigger brushes work faster
+    const amount = b.mode === 'smooth' ? 1 - Math.exp(-6 * t) : (1.5 + b.radius * 0.5) * t * (b.mode === 'flat' ? 2 : 1); // bigger brushes work faster
     for (let i = 1; i <= n; i++) this.dab(d, d.x + ((p.x - d.x) * i) / n, d.y + ((p.y - d.y) * i) / n, d.z + ((p.z - d.z) * i) / n, amount);
     d.x = p.x;
     d.y = p.y;
