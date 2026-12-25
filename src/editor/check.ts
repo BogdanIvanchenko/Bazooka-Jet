@@ -13,6 +13,7 @@ export interface Issue {
   text: string;
   ids: number[]; // items to select when the issue is clicked
   rule?: number; // the rule to open
+  run?: () => void; // when it is clicked
 }
 
 export interface CheckResult {
@@ -59,7 +60,7 @@ export function outside(b: THREE.Box3, half: number): boolean {
   return b.min.x < -half - EPS || b.max.x > half + EPS || b.min.z < -half - EPS || b.max.z > half + EPS;
 }
 
-export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null, rules: EditRule[] = []): CheckResult {
+export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null, rules: EditRule[] = [], lines: { t: number; h: number; points: [number, number][] }[] = []): CheckResult {
   const items = all.filter((i): i is Exclude<Prop, Airy> => i.kind !== 'area' && !airy(i));
   const issues: Issue[] = [];
   const half = arena / 2;
@@ -117,6 +118,18 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
         wall[ix + n * iz] = 1;
       }
   });
+  for (const l of lines) {
+    const reach = l.t / 2 + r;
+    for (const [px, pz] of l.points) {
+      const top = terrain.at(px, pz) + l.h;
+      for (let iz = at(pz - reach); iz <= at(pz + reach); iz++) for (let ix = at(px - reach); ix <= at(px + reach); ix++) {
+        if ((pos(ix) - px) ** 2 + (pos(iz) - pz) ** 2 >= reach * reach || top <= h[ix + n * iz]) continue;
+        h[ix + n * iz] = top;
+        wall[ix + n * iz] = 1;
+      }
+    }
+    for (const s of spawns) if (l.points.some((q) => Math.hypot(q[0] - s.x, q[1] - s.z) < reach)) issues.push({ text: `${name(s)} is blocked by a drawn wall`, ids: [s.id] });
+  }
   const tunnels = tunnelFloors(terrain, n, pos, items.flatMap((w, k) => (w.kind === 'wall' && !w.door ? [boxes[k]] : [])));
   const m = Math.ceil(0.5 / CELL); // players are kept 0.5 m away from the outer walls
   const start = spawns[0] ?? { x: 0, z: 0 };

@@ -1,3 +1,4 @@
+import { decodeAir } from './bake';
 import type { BridgeDef } from './bridges';
 import type { HoleDef, RoundDef } from './caves';
 import defaultJson from './levels/default.json';
@@ -6,6 +7,8 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, type SculptDef } from './sculpt';
 import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
+import { PATH, type PathDef } from './paths';
+import { DESIGN, PATCH, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
@@ -254,6 +257,9 @@ export interface TerrainDef {
   ground?: GroundDef | null; // what all of it is made of; without, a metal floor
   areas: AreaDef[];
   sculpt: SculptDef; // hand-sculpted heights, on top of the areas
+  calm?: SculptDef; // 0–1: where the bumps of the material are left out, and
+  air?: string; // … the gaps under baked bridges, see bake.ts
+  paths: PathDef[];
   bridges: BridgeDef[]; // bridges and rocks in the air
   holes: HoleDef[]; // tunnels and caves, taken out of all that
   rounds: RoundDef[]; // where their edges were smoothed
@@ -270,6 +276,9 @@ export interface LevelData {
   terrain: TerrainDef;
   walls: WallDef[];
   targets: TargetDef[];
+  patches: PatchDef[]; // painted rocks and grass
+  lines: LineDef[]; // drawn walls
+  designs: DesignDef[]; // how those look
   spawns: SpawnDef[];
   softBoxes: SoftBoxDef[];
   water: WaterDef | null;
@@ -343,14 +352,45 @@ export function parseLevel(raw: unknown): LevelData {
       },
     };
   };
-  const sky = l.weather ? obj(l.weather, 'weather') : null;
-  if (sky && !['rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
-  for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
-  const water = l.water ? obj(l.water, 'water') : null;
+  const points = (v: unknown, at: string, least: number, most: number): [number, number][] => {
+    if (!Array.isArray(v) || v.length < least || v.length > most) throw new Error(`${at} needs ${least} to ${most} points`);
+    return v.map((q: unknown, i): [number, number] => {
+      if (!Array.isArray(q) || q.length !== 2) throw new Error(`${at}[${i}] is not an [x, z] pair`);
+      return [num(q[0], `${at}[${i}]`, -C, C), num(q[1], `${at}[${i}]`, -C, C)];
+    });
+  };
+  const few = (v: unknown, at: string, most: number): unknown[] => {
+    if (!Array.isArray(v) || v.length > most) throw new Error(`${at} is not a list of at most ${most} entries`);
+    return v;
+  };
   const hex = (v: unknown, at: string): string => {
     if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`${at} is not a #rrggbb colour`);
     return v.toLowerCase();
   };
+  const designs = list(l.designs ?? defaultDesigns(), 'designs', (d, at): DesignDef => {
+    if (d.kind !== 'brick' && d.kind !== 'stone' && d.kind !== 'wood') throw new Error(`${at}.kind “${String(d.kind)}” is unknown`);
+    return {
+      kind: d.kind, name: typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 24) : 'Wall',
+      h: num(d.h, `${at}.h`, ...DESIGN.h), t: num(d.t, `${at}.t`, ...DESIGN.t), size: num(d.size, `${at}.size`, ...DESIGN.size),
+      color: hex(d.color, `${at}.color`), color2: hex(d.color2, `${at}.color2`), joint: hex(d.joint, `${at}.joint`), wear: num(d.wear, `${at}.wear`, 0, 1),
+    };
+  });
+  if (designs.length !== 3) throw new Error('“designs” must have 3 entries');
+  few(l.patches ?? [], 'patches', SCENERY.patches);
+  few(l.lines ?? [], 'lines', SCENERY.lines);
+  few(ground.paths ?? [], 'terrain.paths', PATH.most);
+  if (ground.air !== undefined) {
+    if (typeof ground.air !== 'string') throw new Error('terrain.air is damaged');
+    try {
+      decodeAir(ground.air);
+    } catch {
+      throw new Error('terrain.air is damaged');
+    }
+  }
+  const sky = l.weather ? obj(l.weather, 'weather') : null;
+  if (sky && !['rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
+  for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
+  const water = l.water ? obj(l.water, 'water') : null;
   const door = (v: unknown, at: string): { door?: DoorDef } => {
     if (v === undefined) return {};
     const d = obj(v, at);
@@ -388,6 +428,11 @@ export function parseLevel(raw: unknown): LevelData {
         };
       }),
       sculpt: Sculpt.decode(sculpt as SculptDef).encode(), // checks it too
+      ...(ground.calm !== undefined && { calm: Sculpt.decode(obj(ground.calm, 'terrain.calm') as SculptDef).encode() }),
+      ...(ground.air ? { air: ground.air as string } : {}),
+      paths: list(ground.paths ?? [], 'terrain.paths', (p, at): PathDef => ({
+        points: points(p.points, `${at}.points`, 2, PATH.points), w: num(p.w, `${at}.w`, ...PATH.w), h: num(p.h, `${at}.h`, ...PATH.h), soft: num(p.soft, `${at}.soft`, 0, 1), ...texture(p.tex, `${at}.tex`),
+      })),
       bridges: list(ground.bridges ?? [], 'terrain.bridges', (b, at) => {
         const point = (q: unknown, what: string): [number, number, number] => {
           if (!Array.isArray(q) || q.length !== 3) throw new Error(`${what} is not an [x, y, z] triple`);
@@ -448,6 +493,25 @@ export function parseLevel(raw: unknown): LevelData {
       if (!Number.isInteger(rot)) throw new Error(`${at}.rot must be 0, 1, 2 or 3`);
       return { type: t.type as TargetType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), rot, ...texture(t.tex, `${at}.tex`), ...height(t.y, at) };
     }),
+    patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {
+      if (p.kind !== 'rock' && p.kind !== 'grass') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
+      const k = p.kind;
+      return {
+        kind: k, strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
+        r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, PATCH[`${k}Density`][0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
+        vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
+        cuts: few(p.cuts ?? [], `${at}.cuts`, SCENERY.cuts).map((c, i): [number, number, number] => {
+          const what = `${at}.cuts[${i}]`;
+          if (!Array.isArray(c) || c.length !== 3) throw new Error(`${what} does not have 3 numbers`);
+          return [num(c[0], what, -C, C), num(c[1], what, -C, C), num(c[2], what, 0, 20)];
+        }),
+      };
+    }),
+    lines: list(l.lines ?? [], 'lines', (w, at): LineDef => {
+      if (w.design !== 0 && w.design !== 1 && w.design !== 2) throw new Error(`${at}.design must be 0, 1 or 2`);
+      return { design: w.design, points: points(w.points, `${at}.points`, 2, SCENERY.linePoints) };
+    }),
+    designs,
     spawns: list(l.spawns, 'spawns', (s, at) => ({ x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), ...height(s.y, at) })),
     softBoxes: list(l.softBoxes ?? [], 'softBoxes', (b, at) => ({
       x: num(b.x, `${at}.x`, -C, C),
@@ -522,5 +586,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, bridges: [], holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting() };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting() };
 }

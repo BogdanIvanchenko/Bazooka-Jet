@@ -13,7 +13,12 @@ export function cutaway<T extends THREE.Material>(mat: T, key: string): T {
     own.call(mat, s, r);
     Object.assign(s.uniforms, { uCutAt: cut.at, uCutY: cut.y, uCutR: cut.r });
     s.vertexShader = `varying vec3 vCut;\n${s.vertexShader}`
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvCut = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vec4 cutAt = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          cutAt = instanceMatrix * cutAt;
+        #endif
+        vCut = (modelMatrix * cutAt).xyz;`);
     s.fragmentShader = `varying vec3 vCut; uniform vec3 uCutAt; uniform float uCutY, uCutR;\n${s.fragmentShader}`
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         if (uCutR > 0.0 && vCut.y > uCutY) {

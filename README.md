@@ -98,6 +98,21 @@ into the hill) and *Roughness* apply to the next one, and to those selected: cli
 unevenness again. The *Smooth* tool works on them too. Players can walk over and under them, water runs through below, and shots
 break them: what is cut off falls. The other sculpting tools change the ground below, not the bridge.
 
+Selected, one shows arrows at both ends that move them along X (red), Y (green) and Z (blue); the ball between them moves an end over the
+ground. If it touches no ground any more it would fall: its outline turns red and stays, so an end can be moved back.
+
+**Paths.** Hold the mouse and draw: the line becomes a smooth curve. *Width*, *Depth* (below 0 it is dug in, above 0 raised), *Edge
+softness* and a texture. Drag a dot to move a point, a small dot to add one, and Shift+click a dot to remove it. Across, a path is level; along
+the way it follows the ground without its bumps. It runs on the ground below a bridge, or over the bridge once that is baked.
+
+**Baking.** *Bake into the ground* makes selected paths, bridges or rocks part of the sculpted ground. The opening under a bridge stays. *Raise*,
+*Lower*, *Smooth* and *Flat* then shape its top and *Hole* cuts through it, but the brushes don't reach what is under it. Only Undo turns it back.
+
+**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away.
+Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
+grass is only for the eye. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
+pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 15,000 tufts, 600 m of wall.
+
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
 away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
 away are hidden meanwhile. If its hole is deleted, an object stands on top of the ground again.
@@ -213,6 +228,10 @@ exported level to change it.
   a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
 - **Bridges and rocks**: `src/bridges.ts` gives the bottom and top of one at any place; the ground adds them before the holes are cut. The view
   opens where one would hide the player (`updateCut` in `src/main.ts`).
+- **Paths and baking**: `src/curve.ts` turns drawn lines into Bézier curves, `src/paths.ts` forms the ground along them. `src/bake.ts` writes paths and
+  bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
+- **Scattered things**: a level stores brush strokes, curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
+  every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
   ground under it from breaking.

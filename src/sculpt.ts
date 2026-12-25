@@ -82,6 +82,20 @@ export class Sculpt {
     return out;
   }
 
+  /** One sample, and changing it; call settle() afterwards. */
+  get(i: number): number {
+    return this.v[i];
+  }
+  set(i: number, v: number) {
+    this.v[i] = v;
+  }
+
+  /** The sample nearest to a point. */
+  static near(x: number, z: number): number {
+    const at = (v: number) => clamp(Math.floor((v + HALF) / STEP), 0, N - 1);
+    return at(x) + N * at(z);
+  }
+
   /** Rounds to what gets stored, so the ground on screen is exactly the saved one. */
   settle() {
     let empty = true;
@@ -117,21 +131,22 @@ export class Sculpt {
    * smooth. `area` holds the heights the ground areas give, because smoothing and the
    * height limits are about the ground as a whole. `half` is half the arena size. Flat takes the
    * ground to height 0, from above and below. Where the brush is weaker it stops on the way, so
-   * soft edges become a slope however long the stroke lasts.
+   * soft edges become a slope however long the stroke lasts. `takes` can leave samples out.
    */
-  apply(b: Brush, x: number, z: number, amount: number, area: Float32Array, half: number, stroke?: FlatStroke) {
+  apply(b: Brush, x: number, z: number, amount: number, area: Float32Array, half: number, stroke?: FlatStroke, takes?: (i: number, h: number) => boolean) {
     const lo = Math.max(0, Math.floor((HALF - half) / STEP) - 1), hi = N - 1 - lo; // the arena and a sample around it
     const first = (c: number) => Math.max(lo, Math.floor((c - b.radius + HALF) / STEP));
     const last = (c: number) => Math.min(hi, Math.ceil((c + b.radius + HALF) / STEP));
     const x0 = first(x), x1 = last(x), z0 = first(z), z1 = last(z);
     if (x1 < x0 || z1 < z0) return;
-    const goal = b.mode === 'smooth' ? this.blurred(x0, x1, z0, z1, Math.max(1, Math.round(b.radius)), area, lo, hi) : null;
+    const goal = b.mode === 'smooth' ? this.blurred(x0, x1, z0, z1, Math.max(1, Math.round(b.radius)), area, lo, hi, takes) : null;
     const step = b.mode === 'lower' ? -amount : amount;
     for (let k = z0; k <= z1; k++)
       for (let i = x0; i <= x1; i++) {
         const w = brushWeight(b, Math.hypot((i + 0.5) * STEP - HALF - x, (k + 0.5) * STEP - HALF - z));
         if (!w) continue;
         const o = i + N * k, now = area[o] + this.v[o];
+        if (takes && !takes(o, now)) continue;
         if (stroke) {
           const most = (stroke.most[o] = Math.max(stroke.most[o], w)), to = stroke.from[o] * (1 - most);
           this.v[o] = now + clamp(to - now, -amount, amount) - area[o];
@@ -145,11 +160,27 @@ export class Sculpt {
   }
 
   /** Whole-ground heights of a rectangle of samples, averaged over r samples each way (twice). */
-  private blurred(x0: number, x1: number, z0: number, z1: number, r: number, area: Float32Array, lo: number, hi: number): Float32Array {
+  private blurred(x0: number, x1: number, z0: number, z1: number, r: number, area: Float32Array, lo: number, hi: number, takes?: (i: number, h: number) => boolean): Float32Array {
     const px = Math.max(lo, x0 - 2 * r), pz = Math.max(lo, z0 - 2 * r);
     const w = Math.min(hi, x1 + 2 * r) - px + 1, d = Math.min(hi, z1 + 2 * r) - pz + 1;
-    const f = new Float32Array(w * d);
-    for (let k = 0; k < d; k++) for (let i = 0; i < w; i++) f[i + w * k] = area[px + i + N * (pz + k)] + this.v[px + i + N * (pz + k)];
+    const f = new Float32Array(w * d), part = takes ? new Float32Array(w * d) : null; // how much of each value is known
+    for (let k = 0; k < d; k++) for (let i = 0; i < w; i++) {
+      const o = px + i + N * (pz + k), h = area[o] + this.v[o], use = !takes || takes(o, h);
+      if (use) f[i + w * k] = h;
+      if (use && part) part[i + w * k] = 1;
+    }
+    this.average(f, w, d, r);
+    if (part) {
+      this.average(part, w, d, r);
+      for (let i = 0; i < f.length; i++) f[i] /= part[i] || 1;
+    }
+    const out = new Float32Array((x1 - x0 + 1) * (z1 - z0 + 1));
+    let o = 0;
+    for (let k = z0; k <= z1; k++) for (let i = x0; i <= x1; i++) out[o++] = f[i - px + w * (k - pz)];
+    return out;
+  }
+
+  private average(f: Float32Array, w: number, d: number, r: number) {
     const sums = new Float64Array(Math.max(w, d) + 1);
     const run = (start: number, step: number, n: number) => {
       for (let i = 0; i < n; i++) sums[i + 1] = sums[i] + f[start + i * step];
@@ -162,9 +193,5 @@ export class Sculpt {
       for (let k = 0; k < d; k++) run(k * w, 1, w);
       for (let i = 0; i < w; i++) run(i, w, d);
     }
-    const out = new Float32Array((x1 - x0 + 1) * (z1 - z0 + 1));
-    let o = 0;
-    for (let k = z0; k <= z1; k++) for (let i = x0; i <= x1; i++) out[o++] = f[i - px + w * (k - pz)];
-    return out;
   }
 }

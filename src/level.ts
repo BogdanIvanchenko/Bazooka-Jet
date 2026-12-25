@@ -6,6 +6,7 @@ import { paintedShape } from './shapes';
 import { applyPaint } from './paint';
 import { Flow } from './flow';
 import { Banks, Spray } from './foam';
+import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
@@ -76,6 +77,8 @@ function floorTexture(): THREE.Texture {
 export class Level {
   readonly targets: VoxelTarget[] = [];
   readonly walls: VoxelWall[] = [];
+  /** Painted rocks and grass, and drawn walls. */
+  readonly scenery: Scenery;
   /** The same in the order of the level file; null where one was removed as a whole. */
   private placed: (VoxelWall | null)[] = [];
   private doors: (Door | null)[] = []; // in the same order
@@ -116,6 +119,7 @@ export class Level {
     const spray = new Spray(scene);
     this.flow = new Flow(scene, spray);
     this.banks = new Banks(spray);
+    this.scenery = new Scenery(scene, this.targetMat);
     scene.add(this.ground.group, this.outer, this.group);
     this.load(data);
   }
@@ -133,6 +137,7 @@ export class Level {
     this.glowMats.length = 0;
     this.arena = data.arena / 2;
     this.setTerrain(data.terrain);
+    this.scenery.build(data, this.terrain);
     this.buildWalls();
     this.spawnTargets();
     this.runWater();
@@ -155,6 +160,7 @@ export class Level {
     const out: number[] = [];
     this.terrain.runs(x, z, out);
     for (const w of this.walls) w.runs(x, z, out);
+    for (const p of this.scenery.near(x, z, 0)) p.runs(x, z, out);
     for (const t of this.targets) t.runs(x, z, out);
     return out;
   }
@@ -175,7 +181,7 @@ export class Level {
     this.skyFlow = this.flow.version;
     this.skyOld = false;
     this.skyWait = 0.3;
-    const tops = [...this.walls, ...this.targets.filter((t) => t.alive)];
+    const tops = [...this.walls, ...this.scenery.pieces.filter((p) => p.alive), ...this.targets.filter((t) => t.alive)];
     this.sky.build(this.arena, (x, z) => this.terrain.at(x, z), tops.map((t) => ({ box: t.box, top: (x: number, z: number) => {
       const runs: number[] = [];
       t.runs(x, z, runs);
@@ -404,6 +410,7 @@ export class Level {
     this.clearTargets();
     this.clearWalls();
     this.terrain.restore();
+    this.scenery.build(this.data, this.terrain);
     this.ground.sync(this.terrain, !this.data.border);
     this.terrainHit = false;
     this.buildWalls();
@@ -416,7 +423,9 @@ export class Level {
   /** Carves walls and ground around c. The result doesn't depend on the order of the hits. */
   damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
     for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * 1.25) w.carve(c, r, seed, out);
-    if (this.terrain.dig(c, r, seed, out)) this.terrainHit = true;
+    const dug = this.terrain.dig(c, r, seed, out);
+    if (dug) this.terrainHit = true;
+    this.scenery.damage(c, r, seed, dug, out);
   }
 
   /** The ground under a destroyed target no longer holds. */
@@ -429,6 +438,7 @@ export class Level {
   settle(): RemovedVoxel[] {
     this.terrain.collapse();
     const fallen = this.terrain.fallen.splice(0);
+    this.scenery.settle(this.terrain, fallen);
     for (const w of this.walls) {
       if (!w.dirty) continue;
       w.collapse(fallen);
@@ -473,6 +483,7 @@ export class Level {
     if (this.terrain.blocks(x, z, r, feet + STEP, head)) return true;
     for (const s of this.solids)
       if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
+    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
     for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
     for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
     return false;
@@ -484,6 +495,7 @@ export class Level {
     if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
     for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
     for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
+    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + STEP));
     for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
     const w = this.data.water;
     if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));
@@ -538,6 +550,6 @@ export class Level {
       if (ok && t0 < best) best = t0;
     }
     for (const w of this.walls) best = Math.min(best, w.raycast(o, d, Math.min(best, maxDist))?.t ?? Infinity);
-    return best;
+    return Math.min(best, this.scenery.raycast(o, d, Math.min(best, maxDist))?.t ?? Infinity);
   }
 }

@@ -1,6 +1,7 @@
+import { simplify, type Pt } from '../curve';
 import { edgeDistance } from '../terrain';
 
-export type Pt = [number, number];
+export type { Pt };
 
 /**
  * Turns a hand-drawn loop into a clean outline: details smaller than `tolerance`
@@ -30,23 +31,6 @@ export function smoothLoop(raw: Pt[], tolerance: number): Pt[] {
 
 const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const mix = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-
-function simplify(pts: Pt[], eps: number): Pt[] {
-  if (pts.length < 3) return pts;
-  const a = pts[0], b = pts[pts.length - 1];
-  const len = dist(a, b);
-  let worst = 0, at = 0;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const p = pts[i];
-    const d = len < 1e-6 ? dist(p, a) : Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / len;
-    if (d > worst) {
-      worst = d;
-      at = i;
-    }
-  }
-  if (worst <= eps) return [a, b];
-  return [...simplify(pts.slice(0, at + 1), eps).slice(0, -1), ...simplify(pts.slice(at), eps)];
-}
 
 /** Same filling rule as the terrain: everything the outline goes around is inside. */
 export function insideLoop(pts: Pt[], x: number, z: number): boolean {

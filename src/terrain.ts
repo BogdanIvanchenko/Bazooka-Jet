@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import type { AreaDef, TerrainDef } from './leveldata';
+import { decodeAir, decodeCalm } from './bake';
 import { addBridges } from './bridges';
 import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
 import { GROUNDS, layGround } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
+import { layPaths } from './paths';
 import { bounced } from './light';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
 
@@ -32,7 +34,7 @@ export interface Mask {
  * heights come on top and the sum is rounded to whole voxels. Without either it is
  * the flat floor at y = 0.
  *
- * Bridges add ground in the air on top of all that.
+ * Paths form the ground after that, and bridges add ground in the air on top of all.
  *
  * Holes and bridges make columns hollow: `h` is always the topmost surface, and `caves` lists the
  * closed gaps below it. Nothing floats: ground that a hole cuts off completely is gone.
@@ -70,13 +72,12 @@ export class Terrain {
     this.cell = 1 / def.res;
     this.n = Math.ceil(arena * def.res - 1e-6);
     this.h = new Float32Array(this.n * this.n);
-    let flat = true;
     const layer = def.ground ? layGround(def.ground, this.half, def.res, this.n) : null;
     if (layer) this.paint = new Uint8Array(layer.paint);
     for (const a of def.areas) {
       if (!a.h && !a.tex) continue;
       const m = this.mask(a);
-      if (a.tex) this.layPaint(a.tex, m, a);
+      if (a.tex) this.layPaint(a.tex, m);
       if (!a.h) continue;
       for (let z = 0; z < m.d; z++)
         for (let x = 0; x < m.w; x++) this.h[m.x0 + x + this.n * (m.z0 + z)] += a.h * m.f[x + m.w * z];
@@ -85,20 +86,46 @@ export class Terrain {
     const c = this.cell, extra = sculpt && !sculpt.empty ? sculpt : null;
     // sculpting has its own grid: on another one it can't quite undo cliffs and relief, so ground made flat is looked up
     const coarse = extra && def.res !== Sculpt.RES && def.areas.length ? Terrain.areaHeights(def.areas) : null;
+    const calm = def.calm && layer ? decodeCalm(def.calm) : null, air = decodeAir(def.air ?? ''), all = new Map<number, Gaps>();
+    // the edges of baked bridges are cliffs: no in-betweens there
+    const sharp = new Set<number>(), N = Sculpt.ARENA * Sculpt.RES;
+    for (const i of air.keys()) for (const o of [0, 1, -1, N, -N, N + 1, N - 1, 1 - N, -1 - N]) sharp.add(i + o);
+    const round = (v: number) => (exact ? v : Math.round(v * def.res) / def.res), fine = def.paths?.length ? new Float32Array(this.h.length) : null;
     for (let i = 0; i < this.h.length; i++) {
       let v = limit(this.h[i]);
-      if (extra) {
-        const x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
-        v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + extra.at(x, z));
-      }
-      if (layer) v = limit(v + layer.rise[i]);
-      this.h[i] = exact ? v : Math.round(v * def.res) / def.res;
-      if (this.h[i]) flat = false;
+      const x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
+      const at = sharp.size ? Sculpt.near(x, z) : 0, near = sharp.has(at);
+      if (extra) v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + (near ? extra.get(at) : extra.at(x, z)));
+      if (layer) v = limit(v + layer.rise[i] * (calm ? 1 - (near ? calm.get(at) : calm.at(x, z)) : 1));
+      this.h[i] = round(v);
+      if (fine) fine[i] = v;
+      if (near && air.has(at)) all.set(i, air.get(at)!.slice());
     }
+    if (def.paths && fine) {
+      const masks = layPaths(def.paths, fine, all, this.half, def.res, this.n, limit);
+      def.paths.forEach((p, i) => p.tex && this.layPaint({ ...p.tex, relief: 0 }, masks[i]));
+      for (const m of masks) m.f.forEach((f, o) => {
+        const i = m.x0 + (o % m.w) + this.n * (m.z0 + Math.floor(o / m.w));
+        if (f) this.h[i] = round(fine[i]);
+      });
+    }
+    let flat = true;
+    for (const v of this.h) if (v) flat = false;
     this.flat = flat;
-    if (!def.holes?.length && !def.bridges?.length) return;
-    const all = addBridges(def.bridges ?? [], this.h, this.half, def.res, this.n, limit);
-    if (def.bridges?.length) this.flat = false;
+    for (const [i, g] of all) {
+      // whole voxels, of which some stay above every gap that has ground above it
+      const out: Gaps = [];
+      for (let k = 0; k < g.length; k += 2) {
+        const over = k + 2 < g.length ? g[k + 2] : this.h[i], thick = over - g[k + 1], from = Math.round(g[k] * def.res) / def.res;
+        const to = thick <= 0 ? Math.round(g[k + 1] * def.res) / def.res : Math.min(Math.floor(g[k + 1] * def.res + 0.002) / def.res, Math.round(over * def.res) / def.res - (thick > 0.6 * c ? 2 : 1) * c);
+        addGap(out, from, to);
+      }
+      if (out.length) all.set(i, out);
+      else all.delete(i);
+    }
+    if (!def.holes?.length && !def.bridges?.length && !all.size) return;
+    addBridges(def.bridges ?? [], this.h, this.half, def.res, this.n, limit, all);
+    if (def.bridges?.length || all.size) this.flat = false;
     for (const i of all.keys()) this.bridged.add(i);
     for (const [i, gaps] of holeGaps(def.holes ?? [], this.half, def.res, this.n, this.h)) {
       const g = all.get(i);
@@ -216,9 +243,9 @@ export class Terrain {
   }
 
   /** Lays a texture on the ground: its colours, and its relief. Fades out in single voxels where the area does. */
-  private layPaint(t: TextureDef, m: Mask, a: Omit<AreaDef, 'h'>) {
+  private layPaint(t: TextureDef, m: Mask) {
     const n = this.n, c = this.cell, cell = { x: c, y: c, z: c };
-    const key = [this.half, this.def.res, a.x, a.z, a.points.join(), t.size, t.grain, t.seed].join('/');
+    const key = [this.half, this.def.res, m.x0, m.z0, m.w, m.d, t.size, t.grain, t.seed].join('/');
     let noise = Terrain.patterns.get(key);
     if (!noise) {
       if (Terrain.patterns.size > 60) Terrain.patterns.clear();

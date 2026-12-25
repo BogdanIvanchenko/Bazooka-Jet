@@ -1,14 +1,11 @@
 import type { GroundDef } from '../ground';
 import * as THREE from 'three';
 import { targetShape } from '../shapes';
-import type { SculptDef } from '../sculpt';
-import type { BridgeDef } from '../bridges';
-import type { HoleDef, RoundDef } from '../caves';
 import { boxDepth, boxRotation } from '../light';
 import { turnDoor } from '../door';
 import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
 import type { EditRule } from './rulecards';
-import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type WallDef } from '../leveldata';
+import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type TerrainDef, type WallDef } from '../leveldata';
 
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
 export type WallItem = { id: number; kind: 'wall' } & WallDef;
@@ -88,12 +85,15 @@ export function areaDefs(items: Item[]): AreaDef[] {
   return items.filter((i): i is AreaItem => i.kind === 'area' && (i.h !== 0 || !!i.tex)).map((a) => ({ x: a.x, z: a.z, h: a.h, slope: a.slope, points: a.points, ...(a.tex && { tex: a.tex }) }));
 }
 
-export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: BridgeDef[], holes: HoleDef[], rounds: RoundDef[], rules: EditRule[]): LevelData {
+/** What the editor keeps besides the objects. */
+export type Extras = Omit<TerrainDef, 'res' | 'ground' | 'areas'> & Pick<LevelData, 'patches' | 'lines' | 'designs'>;
+
+export function toLevel(s: Settings, items: Item[], { patches, lines, designs, ...ground }: Extras, rules: EditRule[]): LevelData {
   const refs = new Map(places(items));
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {

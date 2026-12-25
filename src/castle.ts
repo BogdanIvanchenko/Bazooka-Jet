@@ -1,4 +1,5 @@
 import { defaultCamera, LEVEL_VERSION, MOODS, defaultGlow, defaultLighting, defaultWater, type AreaDef, type GlowDef, type LevelData, type SoftBoxDef, type WallDef } from './leveldata';
+import { defaultDesigns } from './scatter';
 
 const STONE = '#5a5474', PALE = '#6c6486', ROOF = '#7c3440', WOOD = '#54392a', DARK = '#3c3850';
 
@@ -77,7 +78,7 @@ export function castleLevel(): LevelData {
 
   return {
     version: LEVEL_VERSION, name: 'Castle', arena: 44, border: true, weather: null, fires: [], zones: [], rules: [], springs: [], camera: defaultCamera(), objectRes: 12,
-    terrain: { res: 4, areas, sculpt: {}, bridges: [], holes: [], rounds: [] },
+    terrain: { res: 4, areas, sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, patches: [], lines: [], designs: defaultDesigns(),
     walls,
     targets: [
       { type: 'generator', x: 0, z: -4.4, rot: 0 },

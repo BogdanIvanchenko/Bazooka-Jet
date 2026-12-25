@@ -49,9 +49,8 @@ export function bridgeAt(d: BridgeDef, x: number, z: number): [number, number] |
   return [Math.min(middle, top) - thick, top];
 }
 
-/** Puts bridges on a square grid of n × n columns with the heights h, `res` per metre. Returns the air left under them. */
-export function addBridges(bridges: BridgeDef[], h: Float32Array, half: number, res: number, n: number, limit: (y: number) => number): Map<number, Gaps> {
-  const all = new Map<number, Gaps>();
+/** Puts bridges on a square grid of n × n columns with the heights h, `res` per metre. Adds the air left under them to `all`. */
+export function addBridges(bridges: BridgeDef[], h: Float32Array, half: number, res: number, n: number, limit: (y: number) => number, all = new Map<number, Gaps>()): Map<number, Gaps> {
   const index = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + half) * res)));
   for (const d of bridges) {
     const r = d.w * 1.6;

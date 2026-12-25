@@ -5,6 +5,8 @@ import { makeBoxBody, shapeBoxBody, swingBody } from '../light';
 import { disposeFireBody, makeFireBody, shapeFireBody } from '../fire';
 import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
+import { wallPieces, type DesignDef } from '../scatter';
+import { VoxelPiece } from '../scenery';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
 import { itemBox, type Item, type Prop, type ZoneItem } from './items';
@@ -251,6 +253,28 @@ export class Outlines {
 
 /** Small pictures for the palette, drawn once with a temporary renderer. */
 export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
+  return pictures(items.map((i) => () => {
+    const g = makeObject(i);
+    placeObject(g, i);
+    return { g, box: itemBox(i), done: () => disposeObject(g) };
+  }));
+}
+
+/** Pictures of the wall designs. */
+export function designPictures(designs: DesignDef[]): string[] {
+  return pictures(designs.map((d, i) => () => {
+    const g = new THREE.Group();
+    for (const w of wallPieces(i, { design: i, points: [[-1.4, 0], [1.4, 0]] }, { ...d, h: Math.min(d.h, 2.4) }, 12, () => 0, new Set())) {
+      const at = new THREE.Vector3(w.x, w.y, w.z).divideScalar(12), m = new THREE.Mesh(new VoxelPiece(w.cells, w, at, 1 / 12, {}, null).geometry(), voxelMat);
+      m.position.copy(at);
+      g.add(m);
+    }
+    const h = Math.min(d.h, 2.4);
+    return { g, box: new THREE.Box3(new THREE.Vector3(-1.3, 0, -d.t / 2), new THREE.Vector3(1.3, Math.max(h, 1.2), d.t / 2)), done: () => g.children.forEach((m) => (m as THREE.Mesh).geometry.dispose()) };
+  }));
+}
+
+function pictures(items: (() => { g: THREE.Object3D; box: THREE.Box3; done: () => void })[]): string[] {
   const r = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   r.setSize(112, 80);
   r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -260,18 +284,16 @@ export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
   sun.position.set(-3, 6, -4);
   scene.add(sun);
   const cam = new THREE.PerspectiveCamera(30, 112 / 80, 0.1, 100);
-  const urls = items.map((i) => {
-    const g = makeObject(i);
-    placeObject(g, i);
+  const urls = items.map((make) => {
+    const { g, box: b, done } = make();
     scene.add(g);
-    const b = itemBox(i);
     const c = b.getCenter(new THREE.Vector3());
     const d = (b.getSize(new THREE.Vector3()).length() / 2 / Math.sin(THREE.MathUtils.degToRad(15))) * 0.95;
     cam.position.copy(c).add(new THREE.Vector3(0.55, 0.6, -0.8).normalize().multiplyScalar(d));
     cam.lookAt(c);
     r.render(scene, cam);
     scene.remove(g);
-    disposeObject(g);
+    done();
     return r.domElement.toDataURL();
   });
   // geometry and shared materials stay alive for the main renderer
