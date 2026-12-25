@@ -117,7 +117,8 @@ away. This light casts no shadows and goes through other walls; the 48 nearest l
 **Ground material.** With nothing selected, *Material* in the Level group sets what all of the ground is made of: soil, sand, rocks, Mars soil,
 Moon soil, swamp, or the metal floor. Each is a texture (see below) plus *Dunes*, *Stones*, *Craters* and *Pools*, which shape the ground for
 real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. *Fill pools with water* turns on murky water.
-Ground areas, sculpting and holes work on top of it.
+Ground areas, sculpting and holes work on top of it. From 1.5 m below the baseline (`ROCK_DEPTH` in `src/terrain.ts`) all ground is rock, whatever the
+material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it.
 
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in

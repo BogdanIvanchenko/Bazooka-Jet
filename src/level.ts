@@ -179,12 +179,18 @@ export class Level {
     this.floor.uniforms.uCell.value = t.cell;
     this.floor.uniforms.uPaint.value?.dispose();
     this.floor.uniforms.uPaint.value = null;
+    this.floor.uniforms.uOwn.value?.dispose();
+    this.floor.uniforms.uOwn.value = null;
     this.floor.uniforms.uPainted.value = t.paint ? t.n : 0;
     if (t.paint) {
       const p = new THREE.DataTexture(t.paint, t.n, t.n);
       p.colorSpace = THREE.SRGBColorSpace;
       p.needsUpdate = true;
       this.floor.uniforms.uPaint.value = p;
+      const own = new THREE.DataTexture(t.own ?? new Uint8Array(t.n * t.n), t.n, t.n, THREE.RedFormat);
+      own.unpackAlignment = 1;
+      own.needsUpdate = true;
+      this.floor.uniforms.uOwn.value = own;
     }
     applyPaint(this.floor.uniforms, def.ground ?? undefined);
     this.floor.uniforms.uPlain.value = Number(!!def.ground);

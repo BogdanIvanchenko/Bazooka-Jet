@@ -3,7 +3,7 @@ import type { AreaDef, TerrainDef } from './leveldata';
 import { addBridges } from './bridges';
 import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
-import { layGround } from './ground';
+import { GROUNDS, layGround } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { bounced } from './light';
@@ -11,6 +11,9 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculp
 
 /** Fire can dig this far below the floor, or below the bottom of a pit, metres. Players can jump out of it. */
 export const DIG_DEPTH = 1.25;
+/** Ground this far below the baseline and deeper is rock, except where an area has a texture of its own, metres. */
+export const ROCK_DEPTH = 1.5;
+const ROCK = { ...GROUNDS.Rocks, seed: 0 };
 const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
 const DIG_SQUASH = 0.5; // craters are this much flatter than the blast that made them
 
@@ -42,6 +45,8 @@ export class Terrain {
   flat: boolean;
   /** Painted colour of every column (RGB, and how much of it), if there is any. */
   paint: Uint8Array<ArrayBuffer> | null = null;
+  /** How much of that comes from the textures of areas, if any have one. */
+  own: Uint8Array<ArrayBuffer> | null = null;
   private readonly caves = new Map<number, Gaps>();
   /** Columns with a bridge over them. */
   private readonly bridged = new Set<number>();
@@ -221,6 +226,7 @@ export class Terrain {
       for (let z = 0; z < m.d; z++) for (let x = 0; x < m.w; x++) noise[x + m.w * z] = paintNoise(t, (m.x0 + x + 0.5) * c - this.half, 0, (m.z0 + z + 0.5) * c - this.half, cell);
     }
     this.paint ??= new Uint8Array(n * n * 4);
+    this.own ??= new Uint8Array(n * n);
     for (let z = 0; z < m.d; z++)
       for (let x = 0; x < m.w; x++) {
         const f = m.f[x + m.w * z], v = noise[x + m.w * z], i = m.x0 + x + n * (m.z0 + z);
@@ -234,6 +240,7 @@ export class Terrain {
         p[4 * i + 1] = mix(1, (rgb >> 8) & 255);
         p[4 * i + 2] = mix(2, rgb & 255);
         p[4 * i + 3] = Math.round(now * 255);
+        this.own[i] = Math.max(this.own[i], Math.round(k * 255));
       }
   }
 
@@ -470,7 +477,8 @@ export class Terrain {
     for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - DIG_DEPTH - 1); y -= c) {
       if (!gone(y)) continue;
       const shade = 0.8 + 0.4 * Math.random();
-      const p = this.paint, own = p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
+      const deep = y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : -1;
+      const p = this.paint, own = deep >= 0 ? [deep >> 16, (deep >> 8) & 255, deep & 255] : p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
       const [R, G, B] = own ?? (y > base - c ? [74, 77, 83] : [96, 84, 70]);
       for (let e = 0; e < 2; e++)
         out.push({
@@ -1010,7 +1018,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, ...paintUniforms() };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1024,6 +1032,7 @@ export function groundMaterial(map: THREE.Texture) {
       .replace('#include <common>', `#include <common>
         varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
+        uniform sampler2D uOwn; uniform vec3 uRock[${ROCK.colors.length}];
         float gridLine(vec2 p) {
           vec2 d = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), 1e-5);
           return 1.0 - min(min(d.x, d.y), 1.0);
@@ -1051,6 +1060,19 @@ export function groundMaterial(map: THREE.Texture) {
             p.rgb *= 0.88;
           }
           diffuseColor.rgb = mix(diffuseColor.rgb, p.rgb, p.a);
+        }
+        if (vP.y < ${(-ROCK_DEPTH + 0.01).toFixed(2)}) {
+          // deep down it is rock
+          vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001), at = (c + 0.5) * uCell;
+          if (at.y < ${(-ROCK_DEPTH - 0.001).toFixed(3)}) {
+            vec3 q = at / ${ROCK.size.toFixed(2)};
+            float n = paintPatch(q) * 0.65 + paintPatch(q * 2.7 + 5.3) * 0.35;
+            float v = clamp(0.5 + (n - 0.5) * ${(2.2 * (1 - ROCK.grain)).toFixed(3)} + (paintHash(ivec3(c), 17) - 0.5) * ${ROCK.grain.toFixed(3)}, 0.0, 0.9999) * ${ROCK.colors.length}.0 - 0.5;
+            int k = int(floor(v));
+            vec3 rock = mix(uRock[max(0, k)], uRock[min(${ROCK.colors.length - 1}, k + 1)], clamp((v - float(k) - 0.5) / ${ROCK.soft.toFixed(2)} + 0.5, 0.0, 1.0));
+            float own = uPainted > 0 ? texelFetch(uOwn, clamp(ivec2(c.xz), ivec2(0), ivec2(uPainted - 1)), 0).r : 0.0;
+            diffuseColor.rgb = mix(rock * (vN.y < 0.5 ? 0.88 : 1.0), diffuseColor.rgb, own);
+          }
         }`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         if (vN.y > 0.5) {
