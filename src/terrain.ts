@@ -9,8 +9,8 @@ import { hash3, type RemovedVoxel } from './voxel';
 import { bounced } from './light';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
 
-/** Fire can dig this far below the floor, or below the bottom of a pit, metres. Players can jump out of it. */
-export const DIG_DEPTH = 1.25;
+/** Fire can dig this far below the floor, or below the bottom of a pit, metres: into the rock. Jumps reach out of such holes, see holeDepth(). */
+export const DIG_DEPTH = 3;
 /** Ground this far below the baseline and deeper is rock, except where an area has a texture of its own, metres. */
 export const ROCK_DEPTH = 1.5;
 const ROCK = { ...GROUNDS.Rocks, seed: 0 };
@@ -632,6 +632,32 @@ export class Terrain {
       }
     if (changed) this.loose = true;
     return changed;
+  }
+
+  /**
+   * How far below the rim of a hole that was shot into the ground a body at height `feet` is, 0 if in
+   * none. Open sides count, so the foot of a cliff that crumbled is no hole, and neither is a pit of the level itself.
+   */
+  holeDepth(x: number, z: number, feet: number): number {
+    const d = this.damage, i = this.cellAt(x, z);
+    if (!d || i < 0) return 0;
+    if (d.near?.[i]) {
+      // the floor that was there: that of the tunnel, or the top
+      const floors = (d.caves.get(i) ?? []).filter((_, k) => k % 2 === 0);
+      return Math.max(0, (floors.find((y) => y >= feet - 0.01) ?? d.base[i]) - feet);
+    }
+    let rim = d.base[i];
+    for (let k = 0; k < 16 && rim > feet; k++) {
+      const dx = Math.cos((k * Math.PI) / 8) * this.cell, dz = Math.sin((k * Math.PI) / 8) * this.cell;
+      let top = feet;
+      for (let s = 1; s * this.cell < 12 && top < rim; s++) {
+        const j = this.cellAt(x + dx * s, z + dz * s);
+        if (j < 0) break;
+        top = Math.max(top, this.h[j]);
+      }
+      rim = Math.min(rim, top);
+    }
+    return Math.max(0, rim - feet);
   }
 
   /** Columns within CARVE_NEAR of a tunnel. */

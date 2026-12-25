@@ -19,7 +19,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 |---|---|
 | WASD / arrows | Move |
 | Mouse | Aim (the **X** is the crosshair; the faint line shows the line of fire) |
-| Space | Jump (~1.5 m: you can land on cover and on targets) |
+| Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left mouse (hold) | Fire the current gun |
@@ -183,7 +183,7 @@ exported level to change it for everyone.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
   used for the mesh, collisions, shots and particles. Fire and blasts dig craters, at most
-  1.25 m (`DIG_DEPTH`) below the floor or the bottom of a pit, so players can jump out. Columns above
+  3 m (`DIG_DEPTH`) below the floor or the bottom of a pit, so they reach the rock. A jump out of such a hole goes as high as its rim (`holeDepth`). Columns above
   a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
 - **Bridges and rocks**: `src/bridges.ts` gives the bottom and top of one at any place; the ground adds them before the holes are cut. The view
   opens where one would hide the player (`updateCut` in `src/main.ts`).

@@ -736,7 +736,7 @@ function frame() {
   );
   if (mv.lengthSq() > 0) mv.normalize();
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
-  if (jumpRequest) motor.jump();
+  if (jumpRequest) motor.jump(pos);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing);
   jumpRequest = shiftRequest = false;
   const falling = motor.vy;

@@ -66,9 +66,11 @@ export class Motor {
     return this.sprintLeft > 0 && !this.sliding;
   }
 
-  jump() {
+  /** From a hole that was shot into the ground, as high as its rim if need be. */
+  jump(pos: THREE.Vector3) {
     if (!this.grounded || this.sliding) return;
-    this.vy = MOVE.jumpSpeed;
+    const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
+    this.vy = Math.max(MOVE.jumpSpeed, deep ? Math.sqrt(2 * MOVE.gravity * (deep + 0.45)) : 0);
     this.grounded = false;
   }
 
