@@ -32,7 +32,7 @@ export const defaultTexture = (): TextureDef => ({ ...TEXTURES.Grass, colors: [.
 const ease = (t: number) => t * t * (3 - 2 * t);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-function noise(x: number, y: number, z: number, seed: number): number {
+export function noise(x: number, y: number, z: number, seed: number): number {
   const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), u = ease(x - i), v = ease(y - j), w = ease(z - k);
   const h = (a: number, b: number, c: number) => hash3(i + a, j + b, k + c, seed);
   return lerp(lerp(lerp(h(0, 0, 0), h(1, 0, 0), u), lerp(h(0, 1, 0), h(1, 1, 0), u), v), lerp(lerp(h(0, 0, 1), h(1, 0, 1), u), lerp(h(0, 1, 1), h(1, 1, 1), u), v), w);

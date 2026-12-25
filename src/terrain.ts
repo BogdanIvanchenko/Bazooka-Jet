@@ -3,7 +3,8 @@ import type { AreaDef, TerrainDef } from './leveldata';
 import { addBridges } from './bridges';
 import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
-import { paintColor, paintNoise, type TextureDef } from './paint';
+import { layGround } from './ground';
+import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { bounced } from './light';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
@@ -65,6 +66,8 @@ export class Terrain {
     this.n = Math.ceil(arena * def.res - 1e-6);
     this.h = new Float32Array(this.n * this.n);
     let flat = true;
+    const layer = def.ground ? layGround(def.ground, this.half, def.res, this.n) : null;
+    if (layer) this.paint = new Uint8Array(layer.paint);
     for (const a of def.areas) {
       if (!a.h && !a.tex) continue;
       const m = this.mask(a);
@@ -83,6 +86,7 @@ export class Terrain {
         const x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
         v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + extra.at(x, z));
       }
+      if (layer) v = limit(v + layer.rise[i]);
       this.h[i] = exact ? v : Math.round(v * def.res) / def.res;
       if (this.h[i]) flat = false;
     }
@@ -1006,7 +1010,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 } };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1018,7 +1022,8 @@ export function groundMaterial(map: THREE.Texture) {
         vMapUv = (gUv + uHalf + 4.0) * uHalf / (2.0 * uHalf + 8.0);`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted; // cells per side
+        varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
+        ${PAINT}
         float gridLine(vec2 p) {
           vec2 d = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), 1e-5);
           return 1.0 - min(min(d.x, d.y), 1.0);
@@ -1030,7 +1035,12 @@ export function groundMaterial(map: THREE.Texture) {
           vec3 tint = vN.y < 0.5 ? vec3(3.4, 2.9, 2.4) : vec3(clamp(1.35 + vP.y * 0.12, 0.6, 2.2));
           diffuseColor.rgb *= tint * (0.82 + 0.36 * r);
         }
-        if (uPainted > 0 && vN.y > -0.5 && max(abs(vP.x), abs(vP.z)) < uHalf + 0.001) {
+        if (uPaintN > 0 && max(abs(vP.x), abs(vP.z)) >= uHalf + 0.001) {
+          // the ground goes on around the arena
+          vec2 k = (floor((vP.xz + uHalf) / uCell) + 0.5) * uCell - uHalf;
+          diffuseColor.rgb = mix(diffuseColor.rgb, paintAt(vec3(k.x, 0.0, k.y), vec3(uCell)), uPaintK.w);
+        }
+        if (uPainted > 0 && (vN.y > -0.5 || uPlain > 0) && max(abs(vP.x), abs(vP.z)) < uHalf + 0.001) {
           vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001);
           ivec2 last = ivec2(uPainted - 1);
           vec4 p = texelFetch(uPaint, clamp(ivec2(c.xz), ivec2(0), last), 0);
@@ -1048,7 +1058,7 @@ export function groundMaterial(map: THREE.Texture) {
           float m = max(a.x, a.y);
           if (m > uHalf - 0.85 && m < uHalf - 0.6) gl_FragColor.rgb = vec3(0.1441, 0.0908, 0.0060) * uSun[2].w;
           vec2 q = abs(a - uHalf * 0.54545);
-          if (min(length(q), length(a)) < 3.2) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.0423, 0.1441, 0.2159) * uSun[2].w, 0.08);
+          if (uPlain == 0 && min(length(q), length(a)) < 3.2) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.0423, 0.1441, 0.2159) * uSun[2].w, 0.08);
           if (uGrid > 0.0 && m < uHalf) {
             gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.4), 0.09 * gridLine(vP.xz / uGrid));
             gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 0.32, 0.05), 0.12 * (1.0 - min(min(a.x / fwidth(vP.x), a.y / fwidth(vP.z)), 1.0)));

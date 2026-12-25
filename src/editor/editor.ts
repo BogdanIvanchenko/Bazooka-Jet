@@ -5,8 +5,10 @@ import { boxDepth, type PlacedBox } from '../light';
 import { castleLevel } from '../castle';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
+import { WATER_LOOK, type WaterLook } from '../foam';
+import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
 import { TEXTURE, TEXTURES, defaultTexture, paintColor, paintNoise, type TextureDef } from '../paint';
 import { TARGET_TYPES, targetShape, type TargetType } from '../shapes';
 import { bridgeAt, nearBridge, type BridgeDef } from '../bridges';
@@ -144,7 +146,7 @@ const clamp = THREE.MathUtils.clamp;
 
 export class Editor {
   active = false;
-  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, objectRes: 12, lighting: defaultLighting(), water: null, weather: null };
+  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), water: null, weather: null };
   private items: Item[] = [];
   private selected = new Set<number>();
   private objects = new Map<number, THREE.Group>();
@@ -182,6 +184,7 @@ export class Editor {
   private readonly rawLoops = new Map<number, { pts: Pt[]; result: string }>();
   private groundKey = '';
   private tops: { box: THREE.Box3 }[] = [];
+  private lakeKey = ''; // the level's water, as its edges were last drawn
   private skyFlow = -1; // the version of the water that the rain knows of
   private airKey = ''; // what the water flows around, and the rain falls on
   private patchKey = '';
@@ -306,7 +309,7 @@ export class Editor {
   // ---------- state, history, saving ----------
 
   private setLevel(d: LevelData) {
-    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, objectRes: d.objectRes, lighting: { ...d.lighting }, water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
+    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
     this.items = itemsOf(d);
     this.sculpt = Sculpt.decode(d.terrain.sculpt);
     this.setHoles(d.terrain.holes);
@@ -1359,12 +1362,12 @@ export class Editor {
   /** Rebuilds the ground when an area, the arena or the voxel size changed. */
   private syncGround() {
     const areas = areaDefs(this.items);
-    const key = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.sculpt.version, this.holesVersion, this.openTunnels, areas]);
+    const key = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.set.ground, this.sculpt.version, this.holesVersion, this.openTunnels, areas]);
     if (key === this.groundKey) return;
     const { level } = this.host;
     // Only the ground comes from the game level; objects are drawn by the editor.
     if (!this.groundKey || level.arena !== this.set.arena / 2 || level.data.border !== this.set.border) level.load({ ...emptyLevel(), arena: this.set.arena, border: this.set.border });
-    level.setTerrain({ res: this.set.terrainRes, areas, sculpt: {}, bridges: this.bridges, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels);
+    level.setTerrain({ res: this.set.terrainRes, ground: this.set.ground, areas, sculpt: {}, bridges: this.bridges, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels);
     this.groundKey = key;
     this.patchKey = this.airKey = '';
   }
@@ -1372,8 +1375,8 @@ export class Editor {
   /** Lets the water blocks flow around everything, and the rain land on it. */
   private syncAir() {
     const solid = this.items.filter((i): i is WallItem | TargetItem => (i.kind === 'wall' || i.kind === 'target') && !this.cutAway(i));
-    const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !this.cutAway(i)), { flow, sky, view } = this.host.level;
-    if (springs.length || this.set.weather || flow.active) {
+    const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !this.cutAway(i)), { flow, sky, view, banks } = this.host.level, { water } = this.set;
+    if (springs.length || this.set.weather || flow.active || water || this.lakeKey) {
       const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, itemSize(i), i.tex?.relief]), this.set.water?.level, !!this.set.weather, this.openTunnels]);
       if (key !== this.airKey) {
         this.airKey = key;
@@ -1390,7 +1393,14 @@ export class Editor {
           return { box };
         });
         this.skyFlow = -1;
+        banks.build(this.set.arena / 2, water?.level ?? null, solids, water);
+        this.lakeKey = JSON.stringify(water ?? '');
       }
+      if (water && this.lakeKey !== JSON.stringify(water)) {
+        this.lakeKey = JSON.stringify(water);
+        banks.restyle(water);
+      }
+      if (!water) this.lakeKey = '';
     }
     flow.solve(8);
     if (!this.set.weather || this.skyFlow === flow.version) return;
@@ -1804,6 +1814,7 @@ export class Editor {
       this.choiceField(p, 'Outer walls', 'Walls around the arena. Without them the floor goes on, but players still stay inside the orange line', ['Off', 'On'], Number(this.set.border), (on) => (this.set.border = !!on));
       this.selectField(p, 'Ground voxels', TERRAIN_RES, this.set.terrainRes, (v) => (this.set.terrainRes = v));
       this.selectField(p, 'Object voxels', OBJECT_RES, this.set.objectRes, (v) => (this.set.objectRes = v));
+      if (!this.groundTool) this.groundFields(p);
       if (this.groundTool === 'lasso') {
         this.softField(p, null);
         this.smoothField(p, null);
@@ -1869,7 +1880,10 @@ export class Editor {
       this.glowFields(p, only);
     }
     const paintable = sel.filter((i): i is WallItem | TargetItem | AreaItem => i.kind === 'wall' || i.kind === 'target' || i.kind === 'area');
-    if (paintable.length) this.textureFields(p, paintable);
+    if (paintable.length) {
+      p.append(el('h3', {}, 'Texture'));
+      this.textureFields(p, paintable, { label: 'Texture', none: 'None', from: TEXTURES, custom: defaultTexture, clear: () => paintable.forEach((i) => delete i.tex) });
+    }
     p.append(el('div', { className: 'ed-row ed-loose' },
       this.button('Rotate', () => this.rotate(), 'R'),
       this.button('Duplicate', () => this.duplicate(), 'Ctrl+D'),
@@ -1923,6 +1937,7 @@ export class Editor {
     this.rangeField(p, 'Flow reach', 'How far it flows on level ground. It goes on wherever it runs down a step. 0 keeps it a block', s.reach, LIMITS.springReach, 0.5, 'm', (v) => (s.reach = v), true);
     this.rangeField(p, 'Flow speed', 'How fast it finds a new way when something breaks', s.speed, LIMITS.springSpeed, 0.5, 'm/s', (v) => (s.speed = v), true, 0.5);
     this.percentField(p, 'Clarity', 'How far you can see into it', s.clarity, (v) => (s.clarity = v));
+    this.waterLookFields(p, s, FLOW_RES);
   }
 
   private weatherFields(p: HTMLElement) {
@@ -1949,25 +1964,65 @@ export class Editor {
     this.colorField(p, 'Flash colour', '', w.boltColor, (c) => (w.boltColor = c));
   }
 
-  /** Texture of the selected objects and ground. They share the values of the first one that has any. */
-  private textureFields(p: HTMLElement, items: (WallItem | TargetItem | AreaItem)[]) {
-    p.append(el('h3', {}, 'Texture'));
-    const t = items.find((i) => i.tex)?.tex, names = Object.keys(TEXTURES);
-    const has = (n: string) => t && Object.entries(TEXTURES[n]).every(([k, v]) => JSON.stringify(t[k as keyof TextureDef]) === JSON.stringify(v));
-    const now = t ? names.find(has) ?? 'Custom' : 'None';
-    const s = el('select', { title: 'Pick one to start from, then change it below' }, ...['None', ...names, ...(now === 'Custom' || !t ? ['Custom'] : [])].map((n) => el('option', { value: n }, n)));
+  /** What the whole ground is made of. */
+  private groundFields(p: HTMLElement) {
+    const { set } = this;
+    const all = { get tex() { return set.ground ?? undefined; }, set tex(t: TextureDef | undefined) { set.ground = (t as GroundDef) ?? null; } };
+    this.textureFields(p, [all], { label: 'Material', none: 'Metal floor', from: GROUNDS, custom: () => ({ ...GROUNDS.Soil, seed: 1 }), clear: () => (set.ground = null) });
+    const g = set.ground;
+    if (!g) return;
+    // the other settings may have replaced it meanwhile
+    const change = (v: Partial<GroundDef>) => (set.ground = { ...set.ground!, ...v });
+    const share = (label: string, title: string, key: GroundNumber) => this.percentField(p, label, title, g[key], (v) => change({ [key]: v }));
+    const metres = (label: string, title: string, key: GroundNumber, step: number) => this.rangeField(p, label, title, g[key], GROUND[key][1], step, 'm', (v) => change({ [key]: v }), true, GROUND[key][0]);
+    metres('Dunes', 'Height of long ripples; 0 is none', 'dunes', 0.05);
+    if (g.dunes) metres('Dune width', 'From one to the next', 'duneSize', 0.5);
+    share('Stones', 'How many lie around; 0 is none', 'stones');
+    if (g.stones) {
+      metres('Stone size', '', 'stoneSize', 0.1);
+      this.colorField(p, 'Stone colour', '', g.stoneColor, (c) => change({ stoneColor: c }));
+    }
+    share('Craters', 'How many there are; 0 is none', 'craters');
+    if (g.craters) metres('Crater size', 'Width of the biggest', 'craterSize', 0.5);
+    share('Pools', 'Wet hollows; 0 is none. Turn on Water with a level below 0 to fill them', 'pools');
+    if (g.pools) {
+      metres('Pool size', '', 'poolSize', 0.5);
+      metres('Pool depth', '', 'poolDepth', 0.05);
+      this.colorField(p, 'Pool colour', 'Of the mud in them', g.poolColor, (c) => change({ poolColor: c }));
+      if (!set.water) p.append(el('div', { className: 'ed-row' }, this.button('Fill pools with water', () => {
+        set.water = { ...defaultWater(-0.25), color: '#5a6b3a', clarity: 0.35, waves: 0.15, shine: 0.4, foam: 0.25, foamWide: 0.4, foamColor: '#a9b48a', spray: 0 };
+        this.commit();
+      }, 'Turns on Water with murky colours')));
+    }
+  }
+
+  /** How water looks: the level's, or that of a water block. */
+  private waterLookFields(p: HTMLElement, w: WaterLook, res: number[]) {
+    this.selectField(p, 'Water voxels', res, w.res, (v) => (w.res = v));
+    this.percentField(p, 'Waves', 'How much the voxels go up and down', w.waves, (v) => (w.waves = v));
+    this.percentField(p, 'Foam', 'Along the edges of the water and where it lands; 0 is none', w.foam, (v) => (w.foam = v));
+    if (w.foam) this.rangeField(p, 'Foam width', 'How far it reaches from the edge', w.foamWide, WATER_LOOK.foamWide[1], 0.1, 'm', (v) => (w.foamWide = v), true, WATER_LOOK.foamWide[0]);
+    if (w.foam || w.spray) this.colorField(p, 'Foam colour', 'Also of the sprinkles', w.foamColor, (c) => (w.foamColor = c));
+    this.percentField(p, 'Sprinkles', 'Drops that jump up along the edges and in waterfalls; 0 is none', w.spray, (v) => (w.spray = v));
+    if (w.spray) this.rangeField(p, 'Sprinkle height', 'How high they fly', w.sprayTall, WATER_LOOK.sprayTall[1], 0.1, 'm', (v) => (w.sprayTall = v), true, WATER_LOOK.sprayTall[0]);
+  }
+
+  /** Texture of the selected objects and ground, or of all the ground. They share the values of the first one that has any. */
+  private textureFields(p: HTMLElement, items: { tex?: TextureDef }[], o: { label: string; none: string; from: Record<string, Omit<TextureDef, 'seed'>>; custom: () => TextureDef; clear: () => void }) {
+    const t = items.find((i) => i.tex)?.tex, names = Object.keys(o.from);
+    const has = (n: string) => t && Object.entries(o.from[n]).every(([k, v]) => JSON.stringify(t[k as keyof TextureDef]) === JSON.stringify(v));
+    const now = t ? names.find(has) ?? 'Custom' : o.none;
+    const s = el('select', { title: 'Pick one to start from, then change it below' }, ...[o.none, ...names, ...(now === 'Custom' || !t ? ['Custom'] : [])].map((n) => el('option', { value: n }, n)));
     s.value = now;
     s.addEventListener('change', () => {
       s.blur();
-      const from = TEXTURES[s.value] ?? (s.value === 'Custom' ? defaultTexture() : null);
+      const from = o.from[s.value] ?? (s.value === 'Custom' ? o.custom() : null);
       // objects of a level and their copies share textures, so they are replaced, not changed
-      for (const i of items) {
-        if (from) i.tex = { ...from, colors: [...from.colors], seed: t?.seed ?? 1 };
-        else delete i.tex;
-      }
+      if (from) for (const i of items) i.tex = { ...from, colors: [...from.colors], seed: t?.seed ?? 1 };
+      else o.clear();
       this.commit();
     });
-    p.append(el('label', {}, el('span', {}, 'Texture'), s));
+    p.append(el('label', {}, el('span', {}, o.label), s));
     if (!t) return;
     const swatch = el('canvas', { className: 'ed-swatch', width: 104, height: 40, title: 'Preview, 10 voxels per metre' });
     let shown = t;
@@ -2052,7 +2107,7 @@ export class Editor {
       this.set.water = on ? defaultWater(low < -0.5 ? -0.25 : 0.25) : null;
     });
     if (!w) return;
-    const percent = (label: string, title: string, key: 'clarity' | 'waves' | 'shine') =>
+    const percent = (label: string, title: string, key: 'clarity' | 'shine') =>
       this.rangeField(p, label, title, Math.round(w[key] * 100), 100, 5, '%', (v) => (w[key] = v / 100), true);
     this.rangeField(p, 'Level', 'Height of the surface; 0 is the normal ground', w.level, LIMITS.waterMax, 0.05, 'm', (v) => (w.level = v), true, LIMITS.waterMin);
     const c = el('input', { type: 'color', value: w.color });
@@ -2060,8 +2115,8 @@ export class Editor {
     c.addEventListener('change', () => this.commit());
     p.append(el('label', {}, el('span', {}, 'Colour'), c));
     percent('Clarity', 'How far you can see into it', 'clarity');
-    percent('Waves', 'Also makes the foam', 'waves');
     percent('Mirror', 'How strongly it reflects', 'shine');
+    this.waterLookFields(p, w, WATER_RES);
     this.choiceField(p, 'Deep water', 'Water deeper than about 1 m: blocks players, or they swim in it', ['Blocks', 'Swim'], Number(w.swim), (on) => (w.swim = !!on));
     p.append(el('div', { className: 'dim' }, 'Lower the ground to make lakes, or raise it to make islands.'));
   }

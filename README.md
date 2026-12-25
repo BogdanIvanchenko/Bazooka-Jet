@@ -114,9 +114,16 @@ bounced light and distance blur. Undo brings the level before it back.
 brightness and a window size. They light what is in front of them, less as the glowing parts are shot
 away. This light casts no shadows and goes through other walls; the 48 nearest lights without shadows are drawn.
 
+**Ground material.** With nothing selected, *Material* in the Level group sets what all of the ground is made of: soil, sand, rocks, Mars soil,
+Moon soil, swamp, or the metal floor. Each is a texture (see below) plus *Dunes*, *Stones*, *Craters* and *Pools*, which shape the ground for
+real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. *Fill pools with water* turns on murky water.
+Ground areas, sculpting and holes work on top of it.
+
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
 `src/level.ts`) blocks them, or they swim in it, as *Deep water* says. Things don't float in it.
+Water is made of voxels. The level's water and every water block have their own *Water voxels* (size), *Waves*, *Foam* along the edges with
+its *Foam width* and *Foam colour*, and *Sprinkles*, drops that jump up along the edges and in waterfalls, with their *Sprinkle height*.
 
 **Weather.** With nothing selected, the Level panel offers rain, snow, a sandstorm and a thunderstorm. Each starts with
 values that suit it, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
@@ -189,12 +196,15 @@ exported level to change it for everyone.
 - **Bounced light**: `src/bounce.ts` sends rays through the finished picture and averages them over many frames; the
   Lambert materials add the result in the next frame, more than natural on dark surfaces (`src/light.ts`).
 - **Glowing walls**: `src/glow.ts` works out the windows per voxel, in the shader and again for the light they give.
-- **Water**: `src/water.ts` draws the surface over the finished scene, with the scene drawn once more as its
+- **Ground materials**: `src/ground.ts` gives every column of the ground a height and a colour. The presets are `GROUNDS`.
+- **Foam and sprinkles**: `src/foam.ts`, for both kinds of water. `Banks` keeps how far it is to the edge of the level's water.
+- **Water**: `src/water.ts` follows each line of sight through columns of voxels and draws them over the finished scene, with the scene drawn once more as its
   mirror image. See-through things that don't write depth are drawn after it.
 - **Weather**: `src/weather.ts` moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
   topmost surface every 25 cm, for where they land and what gets covered.
 - **Fire**: `src/fire.ts`, cubes that the shader moves.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
+  It is drawn as boxes that the shader moves.
 - **Textures**: `src/paint.ts`, the same noise in the shader (whole walls) and in code (everything else). Keep both alike.
 - **Walls**: `src/wall.ts`. A wall is a plain box until it is hit; then only the damaged
   16×16×16 chunks become voxels (same size as the targets'). Parts cut off from the wall's

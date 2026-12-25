@@ -5,6 +5,7 @@ import { glowMaterial, glowUniforms, type GlowPanel } from './glow';
 import { paintedShape } from './shapes';
 import { applyPaint } from './paint';
 import { Flow } from './flow';
+import { Banks, Spray } from './foam';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type SpawnDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
@@ -81,6 +82,8 @@ export class Level {
   private terrainHit = false;
   /** Water that flows from the water blocks. */
   readonly flow: Flow;
+  /** Edges of the level's water, with foam and drops. */
+  readonly banks: Banks;
   readonly sky = new Skyline();
   private skyWait = 0; // until it is worked out again, once something changed
   private skyOld = true;
@@ -98,7 +101,9 @@ export class Level {
 
   constructor(scene: THREE.Scene, data: LevelData) {
     this.scene = scene;
-    this.flow = new Flow(scene);
+    const spray = new Spray(scene);
+    this.flow = new Flow(scene, spray);
+    this.banks = new Banks(spray);
     scene.add(this.ground.group, this.outer, this.group);
     this.load(data);
   }
@@ -128,6 +133,7 @@ export class Level {
       this.data.springs.map((s) => ({ ...s, base: this.terrain.floorOf(s) })),
     );
     this.flow.solve(400);
+    this.banks.build(this.arena, this.data.water?.level ?? null, (x, z) => this.solidsAt(x, z), this.data.water);
   }
 
   /** Heights from–to that are solid at a place. */
@@ -142,12 +148,14 @@ export class Level {
   /** Something was damaged around c: water may find a new way, and rain gets to new places. */
   touched(c: THREE.Vector3, r: number) {
     this.flow.invalidate(c, r);
+    this.banks.invalidate(c, r);
     this.skyOld = true;
   }
 
   /** Call every frame in play. */
   updateAir(dt: number) {
     this.flow.update(dt);
+    this.banks.update(dt);
     this.skyWait -= dt;
     if (!this.data.weather || !(this.skyOld || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
     this.skyFlow = this.flow.version;
@@ -178,6 +186,8 @@ export class Level {
       p.needsUpdate = true;
       this.floor.uniforms.uPaint.value = p;
     }
+    applyPaint(this.floor.uniforms, def.ground ?? undefined);
+    this.floor.uniforms.uPlain.value = Number(!!def.ground);
     this.view = openTunnels ? t.opened() : t;
     this.ground.sync(this.view, !this.data.border);
     this.terrainHit = false;
@@ -329,6 +339,7 @@ export class Level {
     this.terrainHit = false;
     if (fallen.length) {
       this.flow.invalidate();
+      this.banks.invalidate();
       this.skyOld = true;
     }
     return fallen;

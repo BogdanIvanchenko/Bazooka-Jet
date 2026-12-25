@@ -4,6 +4,8 @@ import defaultJson from './levels/default.json';
 import demoJson from './levels/demo.json';
 import { GROUND_MAX, GROUND_MIN, Sculpt, type SculptDef } from './sculpt';
 import { TEXTURE, type TextureDef } from './paint';
+import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
+import { WATER_LOOK, type WaterLook } from './foam';
 import { TARGET_TYPES, type TargetType } from './shapes';
 
 export const LEVEL_VERSION = 1;
@@ -11,6 +13,8 @@ export const LEVEL_VERSION = 1;
 export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12 };
 /** Voxels per metre that can be chosen. */
 export const TERRAIN_RES = [1, 2, 4, 8];
+export const WATER_RES = [2, 3, 4, 6, 8, 12, 16];
+export const FLOW_RES = [4, 8, 12, 16]; // parts of its cells of 25 cm
 export const OBJECT_RES = [4, 6, 8, 12, 16, 24];
 export const WALL_COLOR = '#3c424c';
 
@@ -124,8 +128,11 @@ export interface FireDef {
 }
 export const defaultFire = (): Omit<FireDef, 'x' | 'z'> => ({ w: 1, h: 1.5, power: 1, color: '#ff7a1e', light: 1, smoke: 0.4, smokeTall: 4, smokeColor: '#5a5550', sparks: 0.3, sparkTall: 3 });
 
+const FLOW_LOOK: WaterLook = { res: 8, waves: 0.5, foam: 0.6, foamWide: 0.4, foamColor: '#eef7ff', spray: 0.4, sprayTall: 0.6 };
+const LAKE_LOOK: WaterLook = { res: 6, waves: 0.5, foam: 0.6, foamWide: 0.8, foamColor: '#eef7ff', spray: 0.3, sprayTall: 0.5 };
+
 /** A block of water that keeps flowing, see flow.ts. */
-export interface SpringDef {
+export interface SpringDef extends WaterLook {
   x: number;
   z: number;
   y?: number;
@@ -138,18 +145,17 @@ export interface SpringDef {
   reach: number; // how far it flows on level ground, metres; 0 = it stays a block
   speed: number; // metres per second
 }
-export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, reach: 4, speed: 4 });
+export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, reach: 4, speed: 4, ...FLOW_LOOK });
 
 /** Water over the whole arena, wherever the ground is lower than its level. */
-export interface WaterDef {
+export interface WaterDef extends WaterLook {
   level: number; // metres above the normal ground
   color: string; // #rrggbb
   clarity: number; // 0 = murky, 1 = clear
-  waves: number; // 0–1
   shine: number; // how strongly it mirrors, 0–1
   swim: boolean; // else deep water stops players
 }
-export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f8c', clarity: 0.6, waves: 0.5, shine: 0.6, swim: false });
+export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f8c', clarity: 0.6, shine: 0.6, swim: false, ...LAKE_LOOK });
 
 /** How the player sees the level. */
 export interface CameraDef {
@@ -224,6 +230,7 @@ export interface AreaDef {
 }
 export interface TerrainDef {
   res: number; // voxels per metre
+  ground?: GroundDef | null; // what all of it is made of; without, a metal floor
   areas: AreaDef[];
   sculpt: SculptDef; // hand-sculpted heights, on top of the areas
   bridges: BridgeDef[]; // bridges and rocks in the air
@@ -286,6 +293,21 @@ export function parseLevel(raw: unknown): LevelData {
     if (g.style !== 'windows' && g.style !== 'all') throw new Error(`${at}.style “${String(g.style)}” is unknown`);
     return { glow: { style: g.style, color: hex(g.color, `${at}.color`), power: num(g.power, `${at}.power`, 0, LIMITS.power), size: num(g.size, `${at}.size`, LIMITS.windowMin, LIMITS.windowMax) } };
   };
+  const material = (v: unknown): { ground?: GroundDef } => {
+    if (!v) return {};
+    const at = 'terrain.ground', g = obj(v, at), from = GROUNDS.Soil;
+    return {
+      ground: {
+        ...texture(g, at).tex!, stoneColor: hex(g.stoneColor ?? from.stoneColor, `${at}.stoneColor`), poolColor: hex(g.poolColor ?? from.poolColor, `${at}.poolColor`),
+        ...(Object.fromEntries(Object.entries(GROUND).map(([k, [lo, hi]]) => [k, num(g[k] ?? from[k as GroundNumber], `${at}.${k}`, lo, hi)])) as Record<GroundNumber, number>),
+      },
+    };
+  };
+  const look = (v: Record<string, unknown>, at: string, from: WaterLook, res: number[]): WaterLook => ({
+    res: choice(v.res, `${at}.res`, res, from.res), waves: num(v.waves ?? from.waves, `${at}.waves`, 0, 1),
+    foam: num(v.foam ?? from.foam, `${at}.foam`, 0, 1), foamWide: num(v.foamWide ?? from.foamWide, `${at}.foamWide`, ...WATER_LOOK.foamWide), foamColor: hex(v.foamColor ?? from.foamColor, `${at}.foamColor`),
+    spray: num(v.spray ?? from.spray, `${at}.spray`, 0, 1), sprayTall: num(v.sprayTall ?? from.sprayTall, `${at}.sprayTall`, ...WATER_LOOK.sprayTall),
+  });
   const texture = (v: unknown, at: string): { tex?: TextureDef } => {
     if (v === undefined) return {};
     const t = obj(v, at);
@@ -316,6 +338,7 @@ export function parseLevel(raw: unknown): LevelData {
     objectRes: choice(l.objectRes, 'objectRes', OBJECT_RES, 12),
     terrain: {
       res: choice(ground.res, 'terrain.res', TERRAIN_RES, 4),
+      ...material(ground.ground),
       areas: list(ground.areas, 'terrain.areas', (a, at) => {
         if (!Array.isArray(a.points) || a.points.length < 3 || a.points.length > LIMITS.points) throw new Error(`${at}.points needs 3 to ${LIMITS.points} points`);
         return {
@@ -408,7 +431,7 @@ export function parseLevel(raw: unknown): LevelData {
       level: num(water.level, 'water.level', LIMITS.waterMin, LIMITS.waterMax),
       color: hex(water.color, 'water.color'),
       clarity: num(water.clarity, 'water.clarity', 0, 1),
-      waves: num(water.waves, 'water.waves', 0, 1),
+      ...look(water, 'water', LAKE_LOOK, WATER_RES),
       shine: num(water.shine, 'water.shine', 0, 1),
       swim: water.swim === true,
     },
@@ -425,7 +448,7 @@ export function parseLevel(raw: unknown): LevelData {
     springs: list(l.springs ?? [], 'springs', (s, at) => ({
       x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), up: num(s.up, `${at}.up`, 0, LIMITS.boxUp),
       sx: num(s.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax), sz: num(s.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax), h: num(s.h, `${at}.h`, LIMITS.sizeMin, LIMITS.heightMax),
-      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...height(s.y, at),
+      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...height(s.y, at),
     })),
     lighting: {
       ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, [fallback, lo, hi]]) => [k, num(light[k] ?? fallback, `lighting.${k}`, lo, hi)])) as Record<LightNumber, number>),

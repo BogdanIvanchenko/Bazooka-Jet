@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import type { SpringDef } from './leveldata';
+import { LIMITS, type SpringDef } from './leveldata';
 import { bounced } from './light';
+import { FOAM, cubes, emit, tickWater, waterTime, type Spray } from './foam';
+import { hash3 } from './voxel';
 
 /**
  * Flowing water, like a bucket of it in Minecraft. A water block never runs dry. From it, water
@@ -35,7 +37,8 @@ interface Spot {
 }
 
 export class Flow {
-  readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
+  private readonly meshes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.MeshLambertMaterial>[];
+  private readonly look = { uTint: { value: vectors() }, uLook: { value: vectors() }, uFoamTint: { value: vectors() } };
   private n = 0;
   private springs: PlacedSpring[] = [];
   private world: FlowWorld | null = null;
@@ -47,15 +50,20 @@ export class Flow {
   private wait = 0;
   private changed = false;
   private sinceMesh = 0;
-  private readonly time = { value: 0 };
   /** Goes up when the water changes. */
   version = 0;
 
-  constructor(scene: THREE.Scene) {
-    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), flowMaterial(this.time));
-    this.mesh.frustumCulled = this.mesh.visible = false;
-    this.mesh.receiveShadow = true;
-    scene.add(this.mesh);
+  constructor(scene: THREE.Scene, private readonly spray: Spray) {
+    // first only the depth, so that of all the voxels behind each other just the nearest shows
+    this.meshes = [true, false].map((first) => {
+      const m = new THREE.Mesh(cubes(), flowMaterial(this.look));
+      m.material.colorWrite = !first;
+      m.renderOrder = first ? -2 : -1;
+      m.frustumCulled = m.visible = false;
+      m.receiveShadow = !first;
+      scene.add(m);
+      return m;
+    });
   }
 
   /** Starts over with these water blocks. */
@@ -72,6 +80,7 @@ export class Flow {
 
   /** Lets it flow until nothing changes, or for this many milliseconds. */
   solve(ms: number) {
+    tickWater();
     const end = performance.now() + ms;
     while (this.queue.size && performance.now() < end) this.tick();
     if (!this.changed) return;
@@ -216,7 +225,7 @@ export class Flow {
 
   /** Call every frame. */
   update(dt: number) {
-    this.time.value += dt;
+    tickWater();
     this.sinceMesh += dt;
     if (this.queue.size) {
       const speed = this.springs.reduce((m, s) => Math.max(m, s.speed), 0) || 4;
@@ -252,23 +261,36 @@ export class Flow {
 
   // ---------- drawing ----------
 
+  /** Everything is made of boxes: columns for the water itself, and cubes that stick out of high sides and fall in waterfalls. */
   private draw() {
     this.version++;
-    const pos: number[] = [], nor: number[] = [], col: number[] = [], flow: number[] = [], idx: number[] = [];
-    const n = this.n, half = this.world!.half, tints = this.springs.map((s) => [...new THREE.Color(s.color).toArray(), 0.92 - 0.6 * s.clarity]);
-    let v = 0;
-    const quad = (p: number[][], N: number[], s: number, f: [number, number, number], deep: number[]) => {
-      p.forEach((q, i) => {
-        pos.push(q[0], q[1], q[2]);
-        nor.push(N[0], N[1], N[2]);
-        col.push(...(tints[s] ?? tints[0] ?? [0.2, 0.4, 0.8, 0.6]));
-        flow.push(f[0], f[1], f[2], deep[i]);
-      });
-      idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
-      v += 4;
+    const n = this.n, half = this.world!.half, sea = this.world!.sea, springs = this.springs, drops: Parameters<typeof emit>[0] = [];
+    let room = 24000;
+    let buf = new Float32Array(room * 12), count = 0;
+    const put = (kind: number, s: number, vox: number, x: number, y0: number, z: number, y1: number, edge: number, run: number, dx: number, dz: number, seed: number) => {
+      if (count >= room) {
+        const old = buf;
+        buf = new Float32Array((room *= 2) * 12);
+        buf.set(old);
+      }
+      const o = 12 * count++;
+      buf[o] = x; buf[o + 1] = y0; buf[o + 2] = z; buf[o + 3] = y1;
+      buf[o + 4] = edge; buf[o + 5] = run; buf[o + 6] = kind; buf[o + 7] = s;
+      buf[o + 8] = vox; buf[o + 9] = dx; buf[o + 10] = dz; buf[o + 11] = seed;
     };
-    /** Water next to a spot that it runs together with. */
-    const joined = (s: Spot, c: number): Spot | undefined => (this.spots.get(c) ?? []).find((o) => o.floor < s.head && o.head > s.floor && o.src === s.src && Math.abs(o.head - s.head) < 0.6);
+    springs.forEach((s, i) => {
+      const c = new THREE.Color(s.color), f = new THREE.Color(s.foamColor);
+      this.look.uTint.value[i].set(c.r, c.g, c.b, 0.95 - 0.6 * s.clarity);
+      this.look.uLook.value[i].set(1 / s.res, s.waves, s.foam, s.foamWide);
+      this.look.uFoamTint.value[i].set(f.r, f.g, f.b, s.speed / 4);
+    });
+    // fewer, bigger voxels when there is very much of it
+    let total = 0;
+    for (const list of this.spots.values()) for (const s of list) total += (springs[s.s].res * C) ** 2;
+    const coarser = Math.max(1, Math.sqrt(total / MOST_VOXELS));
+    const parts = (s: number) => Math.max(1, Math.round((springs[s].res * C) / coarser));
+
+    const near = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     const column = (x: number, z: number) => (x < 0 || z < 0 || x >= n || z >= n ? -1 : x + n * z);
     const open = (c: number, y: number) => {
       if (c < 0) return true;
@@ -276,88 +298,172 @@ export class Flow {
       for (let i = 0; i < a.length; i += 2) if (y > a[i] && y < a[i + 1]) return true;
       return false;
     };
+    // how far it is to the edge of the water, or to where it lands
+    const away = new Map<number, number>();
+    const queue: number[] = [];
+    for (const [c, list] of this.spots) {
+      const x = c % n, z = Math.floor(c / n), low = list[0];
+      let d = low.fall > low.head + 0.05 ? 0 : Infinity;
+      if (d) for (const [dx, dz] of near) {
+        const o = this.spots.get(column(x + dx, z + dz));
+        if (!o || o.every((q) => q.head < low.floor)) d = C / 2;
+      }
+      if (d === Infinity) continue;
+      away.set(c, d);
+      queue.push(c);
+    }
+    for (let i = 0; i < queue.length; i++) {
+      const c = queue[i], d = away.get(c)!, x = c % n, z = Math.floor(c / n);
+      if (d > 3) continue;
+      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
+        const o = column(x + a, z + b), e = d + (a && b ? C * Math.SQRT2 : C);
+        if (o < 0 || !this.spots.has(o) || e >= (away.get(o) ?? 9) - 1e-3) continue;
+        away.set(o, e);
+        queue.push(o);
+      }
+    }
+    const edgeAt = (x: number, z: number) => {
+      const c = column(x, z);
+      return c >= 0 && this.spots.has(c) ? Math.min(4, away.get(c) ?? 4) : -C / 2;
+    };
+
     for (const list of this.spots.values())
       for (const s of list) {
-        const x = s.c % n, z = Math.floor(s.c / n), x0 = x * C - half, z0 = z * C - half, x1 = x0 + C, z1 = z0 + C;
-        /** Height of the surface at a corner: the mean of the cells around it, or that of the block. */
-        const corner = (a: number, b: number): number => {
-          if (s.src) return s.head;
-          let sum = 0, k = 0, top = -Infinity;
-          for (const [i, j] of [[0, 0], [a, 0], [0, b], [a, b]]) {
-            const c = column(x + i, z + j), o = c < 0 ? undefined : c === s.c ? s : joined(s, c);
-            if (!o) continue;
-            if (o.src) top = Math.max(top, o.head);
-            sum += o.head;
-            k++;
-          }
-          return top > -Infinity ? top : sum / k;
-        };
-        const h = [corner(-1, -1), corner(-1, 1), corner(1, 1), corner(1, -1)], deep = h.map((y) => (s.src ? 1 : y - s.floor));
-        const sink = s.floor < this.world!.sea - EPS;
-        if (!sink) quad([[x0, h[0], z0], [x0, h[1], z1], [x1, h[2], z1], [x1, h[3], z0]], [0, 1, 0], s.s, [s.dx, s.dz, s.fall > s.head ? 2 : 0], deep);
-        const sides: [number, number, number, number, number, number][] = [[-1, 0, x0, z0, x0, z1], [0, 1, x0, z1, x1, z1], [1, 0, x1, z1, x1, z0], [0, -1, x1, z0, x0, z0]];
-        const at = [[0, 1], [1, 2], [2, 3], [3, 0]];
-        sides.forEach(([dx, dz, ax, az, bx, bz], k) => {
-          const c = column(x + dx, z + dz), next = c < 0 ? [] : this.spots.get(c) ?? [];
-          const ha = h[at[k][0]], hb = h[at[k][1]];
-          if (!sink && !joined(s, c) && !next.some((o) => o.src && o.head >= s.head && o.floor < s.head) && open(c, (s.floor + s.head) / 2)) {
-            const low = Math.max(s.floor, ...next.filter((o) => o.head < s.head).map((o) => o.head));
-            if (Math.min(ha, hb) > low + 0.01) quad([[ax, ha, az], [ax, low, az], [bx, low, bz], [bx, hb, bz]], [dx, 0, dz], s.s, [0, 0, s.src ? 0 : 1], [1, 1, 1, 1]);
-          }
-          if (s.fall > s.head + 0.05 && !next.some((o) => o.fall >= s.fall - 0.3 && o.floor < s.fall) && open(c, (s.head + s.fall) / 2))
-            quad([[ax, s.fall, az], [ax, s.head, az], [bx, s.head, bz], [bx, s.fall, bz]], [dx, 0, dz], s.s, [0, 0, 1], [1, 1, 1, 1]);
+        const spring = springs[s.s], x = s.c % n, z = Math.floor(s.c / n), x0 = x * C - half, z0 = z * C - half;
+        const k = parts(s.s), v = C / k, step = s.src ? 0 : this.stepOf(s.s) / C, deep = this.depthOf(s.s);
+        const run = s.src ? 0 : Math.max(0, (s.floor + deep - s.head) / step);
+        const sink = s.floor < sea - EPS, falls = s.fall > s.head + 0.05;
+        /** Is the side of this water open to the air at height y? */
+        const bare = near.map(([dx, dz]) => {
+          const c = column(x + dx, z + dz);
+          return { dx, dz, c, next: c < 0 ? [] : this.spots.get(c) ?? [] };
         });
+        if (!sink)
+          for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) {
+            const ox = (a + 0.5) * v - C / 2, oz = (b + 0.5) * v - C / 2, on = ox * s.dx + oz * s.dz;
+            // between the middles of four cells
+            const fx = ox / C, fz = oz / C, ix = fx < 0 ? -1 : 1, iz = fz < 0 ? -1 : 1, wx = Math.abs(fx), wz = Math.abs(fz);
+            const edge = (edgeAt(x, z) * (1 - wx) + edgeAt(x + ix, z) * wx) * (1 - wz) + (edgeAt(x, z + iz) * (1 - wx) + edgeAt(x + ix, z + iz) * wx) * wz;
+            put(0, s.s, v, x0 + C / 2 + ox, s.floor, z0 + C / 2 + oz, Math.max(s.floor + 0.03, s.head - on * step), s.src && !falls ? edge + 0.05 : edge, run + on, 0, 0, s.src ? 1 : 0);
+          }
+        // cubes that move in and out of the sides of a block
+        if (s.src && !sink)
+          for (const { dx, dz, c, next } of bare) {
+            const low = Math.max(s.floor, ...next.filter((o) => o.floor < s.head).map((o) => o.head));
+            if (s.head - low < 1.5 * v || !open(c, (low + s.head) / 2)) continue;
+            for (let y = low + v / 2; y < s.head - v * 0.4; y += v)
+              for (let a = 0; a < k; a++) {
+                const u = (a + 0.5) * v - C / 2;
+                put(1, s.s, v, x0 + C / 2 + (dx ? dx * (C / 2 - v / 2) : u), y, z0 + C / 2 + (dz ? dz * (C / 2 - v / 2) : u), 0, 9, 0, dx, dz, 0);
+              }
+          }
+        if (falls) {
+          put(3, s.s, v, x0 + C / 2, s.head - 0.05, z0 + C / 2, s.fall - v * 0.25, 9, 0, C, 0, 0);
+          if (bare.some(({ next, c }) => !next.some((o) => o.fall >= s.fall - 0.3 && o.floor < s.fall) && open(c, (s.head + s.fall) / 2)))
+            for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) {
+              const m = Math.min(40, Math.ceil((s.fall - s.head) / (v * 4)));
+              for (let q = 0; q < m; q++) put(2, s.s, v, x0 + (a + 0.5) * v, s.head, z0 + (b + 0.5) * v, s.fall, 9, 0, 0, 0, (q + hash3(s.c, a, b)) / m);
+            }
+          emit(drops, spring, x0 + C / 2, s.head, z0 + C / 2, 0, 0, 7, 1 + Math.min(1.5, (s.fall - s.head) * 0.3), s.c);
+        } else if (!sink && !s.src) {
+          const out = bare.find(({ next }) => !next.length);
+          if (out) emit(drops, spring, x0 + C / 2, s.head, z0 + C / 2, -out.dx, -out.dz, 1.2, 0.7, s.c);
+        }
       }
     // blocks that hang in the air, wholly or in part
-    this.springs.forEach((s, k) => {
-      const y0 = s.base + s.up, y1 = y0 + s.h, x0 = s.x - s.sx / 2, x1 = s.x + s.sx / 2, z0 = s.z - s.sz / 2, z1 = s.z + s.sz / 2;
+    springs.forEach((s, i) => {
       if (s.up < 0.05) return;
-      const D = [1, 1, 1, 1], S: [number, number, number] = [0, 0, 0];
-      quad([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], [0, 1, 0], k, S, D);
-      quad([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [-1, 0, 0], k, S, D);
-      quad([[x0, y1, z1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1]], [0, 0, 1], k, S, D);
-      quad([[x1, y1, z1], [x1, y0, z1], [x1, y0, z0], [x1, y1, z0]], [1, 0, 0], k, S, D);
-      quad([[x1, y1, z0], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0]], [0, 0, -1], k, S, D);
+      const y0 = s.base + s.up, y1 = y0 + s.h, bits = (w: number, v: number) => Math.max(1, Math.round(w / v));
+      const v = Math.max(C / parts(i), Math.sqrt((s.sx * s.sz) / 16000)), a = bits(s.sx, v), b = bits(s.sz, v);
+      for (let iz = 0; iz < b; iz++) for (let ix = 0; ix < a; ix++) {
+        const x = s.x + ((ix + 0.5) / a - 0.5) * s.sx, z = s.z + ((iz + 0.5) / b - 0.5) * s.sz;
+        put(0, i, v, x, y0, z, y1, 9, 0, 0, 0, 1);
+        for (const [dx, dz] of near) {
+          if (dx ? ix !== (dx > 0 ? a - 1 : 0) : iz !== (dz > 0 ? b - 1 : 0)) continue;
+          for (let y = y0 + v / 2; y < y1 - v * 0.4; y += v) put(1, i, v, x, y, z, 0, 9, 0, dx, dz, 0);
+        }
+      }
     });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
-    g.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
-    g.setIndex(idx);
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = g;
-    this.mesh.visible = v > 0;
+    this.spray.set('flow', drops);
+    const g = cubes(), data = new THREE.InstancedInterleavedBuffer(buf.subarray(0, 12 * count), 12);
+    ['aA', 'aB', 'aC'].forEach((name, i) => g.setAttribute(name, new THREE.InterleavedBufferAttribute(data, 4, 4 * i)));
+    g.instanceCount = count;
+    this.meshes[0].geometry.dispose();
+    for (const m of this.meshes) {
+      m.geometry = g;
+      m.visible = count > 0;
+    }
   }
 }
 
-/** Water with a pattern of small squares that runs along with it. */
-function flowMaterial(time: { value: number }): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide });
+const MOST_VOXELS = 60000; // on the surface of all flowing water
+function vectors() {
+  return Array.from({ length: LIMITS.springs }, () => new THREE.Vector4());
+}
+
+/** Places and colours the boxes of Flow.draw. */
+function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({ transparent: true });
   mat.defines = { NO_COVER: '' }; // nothing lies on it
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, bounced, { uFlowTime: time });
-    s.vertexShader = `attribute vec4 aFlow; varying vec4 vFlow; varying vec3 vFlowP;\n${s.vertexShader}`
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFlow = aFlow; vFlowP = position;');
-    s.fragmentShader = `varying vec4 vFlow; varying vec3 vFlowP; uniform float uFlowTime;
-      float flowHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-      float flowPatch(vec2 p) {
-        vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(flowHash(i), flowHash(i + vec2(1.0, 0.0)), f.x), mix(flowHash(i + vec2(0.0, 1.0)), flowHash(i + 1.0), f.x), f.y);
-      }
-      ${s.fragmentShader}`
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        {
-          bool falling = vFlow.z > 0.5 && vFlow.z < 1.5;
-          float still = step(abs(vFlow.x) + abs(vFlow.y), 0.01);
-          vec2 q = falling ? vec2(vFlowP.x + vFlowP.z, (vFlowP.y + uFlowTime * 4.5) * 0.35) : vFlowP.xz - vFlow.xy * uFlowTime * 1.7;
-          q = floor(q / 0.083);
-          float n = flowPatch(q * vec2(0.45, falling ? 0.8 : 0.45) + still * vec2(uFlowTime * 0.5, uFlowTime * 0.3));
-          float foam = smoothstep(0.66, 0.72, n) * 0.14 + smoothstep(0.84, 0.88, n) * (still > 0.5 ? 0.1 : 0.4);
-          if (!falling) foam += (1.0 - smoothstep(0.02, 0.09, vFlow.w)) * step(0.45, flowHash(q)) * 0.35;
-          if (vFlow.z > 1.5) foam += step(0.45, flowHash(q + floor(uFlowTime * 9.0))) * 0.55; // where it lands
-          diffuseColor.rgb = mix(diffuseColor.rgb * (0.85 + 0.3 * n), vec3(0.9, 0.96, 1.0), min(foam, 0.9));
-          diffuseColor.a = min(1.0, diffuseColor.a + foam * 0.5);
+    Object.assign(s.uniforms, bounced, look, { uWaterTime: waterTime });
+    s.vertexShader = `
+      attribute vec4 aA, aB, aC; // x, bottom, z, top; way to the edge, way it ran, kind, block; size, direction, seed
+      uniform vec4 uTint[${LIMITS.springs}], uLook[${LIMITS.springs}], uFoamTint[${LIMITS.springs}]; uniform float uWaterTime;
+      varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK;
+      ${FOAM}
+      ${s.vertexShader}`.replace('#include <begin_vertex>', `
+        int block = int(aB.w + 0.5);
+        vec4 tint = uTint[block], look = uLook[block], white = uFoamTint[block];
+        float v = aC.x, time = uWaterTime, pace = white.w, tone, foam = 0.0;
+        vec3 transformed;
+        vec2 cell = floor(aA.xz / v + 0.01);
+        if (aB.z < 0.5) {
+          // waves run away from the source, and rise and fall by half voxels
+          float run = aB.y, swell = foamPatch(aA.xz * 1.3 + vec2(time * 0.35, -time * 0.28));
+          float w = aC.w > 0.5 ? (swell - 0.5) * 2.2 : sin(run * 3.2 - time * pace * 3.4 + swell * 5.0) * 0.6 + (foamPatch(aA.xz * 2.9 - time * 0.6) - 0.5) * 1.1;
+          float q = v * 0.5, tall = aA.w - aA.y;
+          foam = foamOn((cell + 0.5) * v, max(aB.x, 0.0), look.w, look.z, time);
+          float fleck = aC.w < 0.5 && w > 0.5 && foamHash(cell + floor(run * 2.0 - time * pace * 1.2)) < 0.4 * look.z ? 0.7 : 0.0;
+          foam = max(foam, fleck);
+          float top = max(q * 0.4, floor((tall + w * look.y * min(0.05 + v * 0.8, tall * 0.7)) / q + 0.5) * q) + foam * q * 0.6;
+          transformed = vec3(aA.x + position.x * v, aA.y + (position.y + 0.5) * top, aA.z + position.z * v);
+          tone = foamHash(cell) * 0.4 + clamp(w * 0.35 + 0.35, 0.0, 0.6);
+        } else if (aB.z < 1.5) {
+          float n = foamPatch(vec2((aA.x + aA.z) * 3.0, aA.y * 3.0 + time * 0.9) + aC.yz * 7.0), out_ = floor(n * 4.0 - 1.2) * 0.22 * look.y;
+          float size = out_ > 0.0 ? v * 0.98 : 0.0;
+          transformed = vec3(aA.x, aA.y, aA.z) + vec3(aC.y, 0.0, aC.z) * out_ * v + position * size;
+          tone = n * 0.9 + 0.1 * foamHash(cell + aA.y);
+          foam = n > 0.8 && look.z > 0.0 ? 0.35 : 0.0;
+        } else if (aB.z < 2.5) {
+          float tall = aA.w - aA.y, way = aC.w + time * 4.5 / tall, turn = floor(way), down = fract(way);
+          vec2 r = vec2(foamHash(cell + turn * 0.37 + aC.w * 31.0), foamHash(cell.yx + turn * 0.71 + aC.w * 17.0));
+          vec3 at = vec3(aA.x, aA.w - down * tall, aA.z) + vec3(r.x - 0.5, 0.0, r.y - 0.5) * v * (0.7 + 1.6 * down);
+          float size = v * (0.6 + 0.6 * r.y);
+          transformed = at + position * vec3(size, size * (1.4 + 1.6 * r.x), size);
+          tone = 0.4 + 0.6 * r.x;
+          foam = r.x + 0.35 * down < 0.75 * look.z ? 0.9 : 0.0;
+        } else {
+          transformed = vec3(aA.x + position.x * aC.y, mix(aA.y, aA.w, position.y + 0.5), aA.z + position.z * aC.y);
+          tone = 0.3;
+        }
+        tone = floor(clamp(tone, 0.0, 0.999) * 5.0) / 4.0;
+        vec3 deep = tint.rgb * 0.62, light = mix(tint.rgb * 1.45, vec3(1.0), 0.07);
+        vWater = vec4(mix(mix(deep, light, tone), white.rgb * (0.9 + 0.1 * foamHash(cell + 3.0)), foam), min(1.0, tint.a + foam * 0.5));
+        vWaterP = transformed;
+        vWaterK = vec3(v, aB.z, foam);`);
+    s.fragmentShader = `varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK; uniform float uWaterTime;
+      float sideHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      ${s.fragmentShader}`.replace('#include <color_fragment>', `
+        diffuseColor = vWater;
+        if (vWaterK.y < 0.5 || vWaterK.y > 2.5) {
+          // tall sides are voxels on top of each other; those of a waterfall run down
+          vec3 N = normalize(cross(dFdx(vWaterP), dFdy(vWaterP)));
+          if (abs(N.y) < 0.5) {
+            float y = floor(vWaterP.y / vWaterK.x + (vWaterK.y > 2.5 ? uWaterTime * 4.5 / vWaterK.x : 0.0));
+            float u = floor(dot(vWaterP.xz, abs(N.zx)) / vWaterK.x + 0.01);
+            diffuseColor.rgb *= 0.75 + 0.45 * floor(sideHash(vec2(u, y)) * 4.0) / 3.0;
+          }
         }`);
   };
   mat.customProgramCacheKey = () => 'flow';

@@ -1,3 +1,4 @@
+import type { GroundDef } from '../ground';
 import * as THREE from 'three';
 import { targetShape } from '../shapes';
 import type { SculptDef } from '../sculpt';
@@ -27,6 +28,7 @@ export interface Settings {
   border: boolean;
   camera: CameraDef;
   terrainRes: number;
+  ground: GroundDef | null;
   objectRes: number;
   lighting: LightingDef;
   water: WaterDef | null;
@@ -58,7 +60,7 @@ export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: 
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], lighting: s.lighting,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], lighting: s.lighting,
   };
   for (const i of items) {
     if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.tex && { tex: i.tex }), ...at(i) });
