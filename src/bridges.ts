@@ -10,7 +10,7 @@ export interface BridgeDef {
   b: [number, number, number];
   w: number; // width, metres
   t: number; // thickness
-  arch: number; // how much higher the middle is
+  arch: number; // how much higher the middle is; below 0 it hangs down
   soft: number; // 0–1: how far, and how much, it widens where it meets the ground
   rough: number; // 0–1
   rock: boolean;

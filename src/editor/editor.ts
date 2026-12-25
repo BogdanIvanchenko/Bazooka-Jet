@@ -1120,7 +1120,7 @@ export class Editor {
       const now = one ?? s, live = !!one;
       this.rangeField(p, 'Width', '', now.w, LIMITS.bridgeWide, 0.5, 'm', (w) => set({ w }), live, 0.5);
       this.rangeField(p, 'Thickness', kind === 'rock' ? 'Where it sticks out of the hill' : 'In the middle', now.t, LIMITS.bridgeThick, 0.25, 'm', (t) => set({ t }), live, 0.25);
-      if (kind === 'bridge') this.rangeField(p, 'Arch', 'How much higher the middle is', now.arch, LIMITS.bridgeArch, 0.25, 'm', (arch) => set({ arch }), live);
+      if (kind === 'bridge') this.rangeField(p, 'Arch', 'How much higher the middle is. Below 0 it hangs down', now.arch, LIMITS.bridgeArch, 0.25, 'm', (arch) => set({ arch }), live, -LIMITS.bridgeArch);
       else this.rangeField(p, 'Slope', 'Whether it points up or down', one ? Math.round(THREE.MathUtils.radToDeg(Math.atan2(one.b[1] - one.a[1], Math.hypot(one.b[0] - one.a[0], one.b[2] - one.a[2])))) : s.slope, 60, 1, '°', (slope) => set({ slope }), live, -60);
       this.rangeField(p, 'Softness', 'How far, and how much, it widens where it meets the ground', Math.round(now.soft * 100), 100, 5, '%', (v) => set({ soft: v / 100 }), live);
       this.rangeField(p, 'Roughness', 'How uneven the rock is', Math.round(now.rough * 100), 100, 5, '%', (v) => set({ rough: v / 100 }), live);

@@ -340,7 +340,7 @@ export function parseLevel(raw: unknown): LevelData {
           b: point(b.b, `${at}.b`),
           w: num(b.w, `${at}.w`, 0.5, LIMITS.bridgeWide),
           t: num(b.t, `${at}.t`, 0.25, LIMITS.bridgeThick),
-          arch: num(b.arch ?? 0, `${at}.arch`, 0, LIMITS.bridgeArch),
+          arch: num(b.arch ?? 0, `${at}.arch`, -LIMITS.bridgeArch, LIMITS.bridgeArch),
           soft: num(b.soft ?? 0, `${at}.soft`, 0, 1),
           rough: num(b.rough ?? 0, `${at}.rough`, 0, 1),
           rock: b.rock === true,

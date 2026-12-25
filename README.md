@@ -91,7 +91,7 @@ Ground that holes cut off completely disappears. *Edge softness* widens a hole l
 it can also be changed later, for the selected holes.
 
 **Bridges and rocks.** A bridge joins the two points it is dragged between, at their heights. A rock sticks out from where the drag
-starts and gets thinner towards its tip. *Width*, *Thickness*, *Arch* (bridges) or *Slope* (rocks), *Softness* (how much the ends widen
+starts and gets thinner towards its tip. *Width*, *Thickness*, *Arch* (bridges; above 0 the middle rises, below 0 it hangs down) or *Slope* (rocks), *Softness* (how much the ends widen
 into the hill) and *Roughness* apply to the next one, and to those selected: click one to select it, Del removes it. *New shape* rolls the
 unevenness again. The *Smooth* tool works on them too. Players can walk over and under them, water runs through below, and shots
 break them: what is cut off falls. The other sculpting tools change the ground below, not the bridge.
