@@ -72,7 +72,7 @@ export const ACTS: Record<string, PartDef> = {
   remove: { label: 'Remove', say: 'remove {what}', fields: [solid] },
   message: { label: 'Show a message', say: '“{text}”', fields: [{ key: 'text', label: 'Text', kind: 'text', start: 'Look out!' }, secs('For', 4, 0.5)] },
   weather: { label: 'Change the weather', say: 'weather: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Thunderstorm', 'Rain', 'Snow', 'Sandstorm', 'Off') }] },
-  mood: { label: 'Change the light', say: 'light: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Night', 'Sunset', 'Overcast', 'Lanterns', 'Day') }, secs('Over', 2)] },
+  mood: { label: 'Change the light', say: 'light: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Morning', 'Day', 'Evening', 'Early dusk', 'Moonlit night', 'Dark night', 'Sunset', 'Overcast', 'Night', 'Lanterns') }, secs('Over', 2)] },
   move: { label: 'Move the players', say: 'move to {what}', fields: [{ key: 'what', label: 'To', kind: 'ref', of: ['spawn'] }] },
   wait: { label: 'Wait', say: 'wait {secs}', fields: [secs('Seconds', 2)] },
   switch: { label: 'Set a switch', say: '{name} {to}', fields: [name('switch', 'power'), { key: 'to', label: 'To', kind: 'choice', options: { on: 'on', off: 'off', flip: 'on ↔ off' } }] },

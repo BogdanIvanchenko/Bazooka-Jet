@@ -56,6 +56,8 @@ body.editing #hud { display: none; }
 .ed-design .ed-edit svg { width: 14px; height: 14px; fill: none; stroke: #e6e9ee; stroke-width: 1.6; stroke-linejoin: round; }
 .ed-over { margin: 6px 0; font-size: 12px; color: #ffc040; }
 
+#editor label.ed-wide select { width: 156px; }
+
 .ed-group { border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 .ed-group > summary { display: flex; align-items: center; gap: 7px; margin: 0 -4px; padding: 8px 4px; font-size: 13px; font-weight: 700; cursor: pointer; list-style: none; border-radius: 4px; }
 .ed-group > summary::-webkit-details-marker { display: none; }

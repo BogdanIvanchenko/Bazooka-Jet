@@ -91,5 +91,7 @@ export function castleLevel(): LevelData {
     softBoxes: lamps,
     water: { ...defaultWater(-0.25), color: '#2f6f9c', waves: 0.45, shine: 0.75, swim: true },
     lighting: { ...defaultLighting(), ...MOODS.Lanterns, exposure: 1.3, bounce: 0.6, blur: 0.4, blurNear: 7 },
+    time: 'Lanterns',
+    times: {},
   };
 }

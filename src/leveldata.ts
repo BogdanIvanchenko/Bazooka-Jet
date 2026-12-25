@@ -227,17 +227,34 @@ export const defaultLighting = (): LightingDef => ({
   ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, v]) => [k, v[0]])) as Record<LightNumber, number>), ...LIGHT_COLORS,
 });
 
-/** Ready-made light, as changes to the default. */
+/** Ready-made light, as changes to the default: the times of day, then other moods. */
 export const MOODS: Record<string, Partial<LightingDef>> = {
+  Morning: { sun: 1.7, sunColor: '#ffdfb4', sunTurn: 65, sunHeight: 27, ambient: 1.45, ambientColor: '#a8c6f0', shadow: 0.4, exposure: 1.2, background: '#33424f', fog: 0.35, fogHeight: 2, fogColor: '#e2e6ea', haze: 0.2 },
   Day: {},
+  Evening: { sun: 1.6, sunColor: '#ffc890', sunTurn: 290, sunHeight: 30, ambient: 1.2, ambientColor: '#b0b0d4', shadow: 0.45, exposure: 1.2, contrast: 1.05, vignette: 0.15, background: '#2c2226', fog: 0.12, haze: 0.2 },
+  'Early dusk': { sun: 0.7, sunColor: '#ff8a78', sunTurn: 280, sunHeight: 13, ambient: 1.1, ambientColor: '#7c80cc', shadow: 0.8, glow: 0.45, exposure: 1.35, contrast: 1.05, vignette: 0.3, background: '#1b1930', fog: 0.3, fogHeight: 2, fogColor: '#b8b4dc', haze: 0.35 },
+  'Moonlit night': { sun: 1.2, sunColor: '#a8c8ff', sunTurn: 40, sunHeight: 48, ambient: 0.5, ambientColor: '#4c66b0', shadow: 0.2, ao: 0.5, glow: 0.4, exposure: 1.3, contrast: 1.1, saturation: 0.85, vignette: 0.35, background: '#080d1a', fog: 0.25, haze: 0.35 },
+  'Dark night': { sun: 0.2, sunColor: '#7088c0', sunTurn: 40, sunHeight: 55, ambient: 0.6, ambientColor: '#4c60a0', shadow: 0.8, ao: 0.6, glow: 0.55, glowSize: 0.6, exposure: 1.3, contrast: 1.1, saturation: 0.8, vignette: 0.55, background: '#020308', fog: 0.2, haze: 0.5 },
   Sunset: { sun: 2, sunColor: '#ff9a55', sunTurn: 285, sunHeight: 25, ambient: 1.1, exposure: 1.3, ambientColor: '#9a8cd8', shadow: 0.5, glow: 0.4, contrast: 1.1, vignette: 0.3, background: '#2a1a24', fog: 0.25, fogHeight: 2, haze: 0.3 },
   Overcast: { sun: 0.4, sunColor: '#dfe6f0', ambient: 1.6, ambientColor: '#c8d2dc', shadow: 1, ao: 0.7, saturation: 0.7, background: '#3a4048', fog: 0.45, fogHeight: 4, haze: 0.2 },
   Night: { sun: 0.9, sunColor: '#8fb0ff', sunTurn: 40, sunHeight: 45, ambient: 0.8, exposure: 1.3, ambientColor: '#6078c0', shadow: 0.4, ao: 0.6, contrast: 1.1, vignette: 0.4, background: '#060912', fog: 0.35, haze: 0.35 },
   Lanterns: { sun: 0.4, sunColor: '#a890e0', sunHeight: 50, ambient: 0.9, ambientColor: '#8a70b8', shadow: 0.6, ao: 0.7, glow: 0.6, glowSize: 0.7, exposure: 1.5, contrast: 1.1, vignette: 0.6, background: '#17171b', fog: 0.4, haze: 0.5 },
 };
 
-/** The light of a mood. What is a matter of speed and taste stays as in `keep`. */
-export const moodOf = (name: string, keep: LightingDef): LightingDef => ({ ...defaultLighting(), ...MOODS[name], bounce: keep.bounce, blur: keep.blur, blurNear: keep.blurNear });
+/** How many of them are times of day. */
+export const TIMES = 6;
+/** The name for light from before a level knew its time of day. */
+export const CUSTOM = 'Custom';
+
+/** The light of a level: `lighting` is that of `time`; the others that were changed are in `times`. */
+export type DayDef = Pick<LevelData, 'lighting' | 'time' | 'times'>;
+/** The light of a time of day or mood, as set in the level. What is a matter of speed and taste stays as in `keep`. */
+export const moodOf = (name: string, day: DayDef, keep = day.lighting): LightingDef => ({
+  ...(name === day.time ? day.lighting : day.times[name] ?? { ...defaultLighting(), ...MOODS[name] }), bounce: keep.bounce, blur: keep.blur, blurNear: keep.blurNear,
+});
+/** Whether light is that of a mood, unchanged. */
+export const isMood = (l: LightingDef, name: string): boolean =>
+  name in MOODS && Object.entries(moodOf(name, { lighting: l, time: '', times: {} })).every(([k, v]) => l[k as keyof LightingDef] === v);
 
 /**
  * Part of the ground raised (h > 0) or dug (h < 0) by h metres. Areas that overlap
@@ -288,6 +305,8 @@ export interface LevelData {
   zones: ZoneDef[];
   rules: RuleDef[]; // see rules.ts
   lighting: LightingDef;
+  time: string; // the time of day or mood that is the light of
+  times: Record<string, LightingDef>; // other ones that were changed in this level
 }
 
 /** Checks untrusted JSON and returns a clean level; throws an Error that says what is wrong. */
@@ -317,7 +336,6 @@ export function parseLevel(raw: unknown): LevelData {
   };
   const ground: Record<string, unknown> = l.terrain === undefined ? { areas: [] } : obj(l.terrain, 'terrain');
   const sculpt = obj(ground.sculpt ?? {}, 'terrain.sculpt');
-  const light = obj(l.lighting ?? {}, 'lighting');
   const cam = obj(l.camera ?? {}, 'camera');
   const glow = (v: unknown, at: string): { glow?: GlowDef } => {
     if (v === undefined) return {};
@@ -367,6 +385,21 @@ export function parseLevel(raw: unknown): LevelData {
     if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`${at} is not a #rrggbb colour`);
     return v.toLowerCase();
   };
+  const light = (v: unknown, at: string): LightingDef => {
+    const o = obj(v, at);
+    return {
+      ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, [fallback, lo, hi]]) => [k, num(o[k] ?? fallback, `${at}.${k}`, lo, hi)])) as Record<LightNumber, number>),
+      ...(Object.fromEntries(Object.entries(LIGHT_COLORS).map(([k, c]) => [k, hex(o[k] ?? c, `${at}.${k}`)])) as Record<LightColor, string>),
+    };
+  };
+  const isTime = (n: unknown): n is string => typeof n === 'string' && (n === CUSTOM || Object.hasOwn(MOODS, n));
+  const lighting = light(l.lighting ?? {}, 'lighting');
+  if (l.time !== undefined && !isTime(l.time)) throw new Error(`time “${String(l.time)}” is unknown`);
+  const time = l.time ?? Object.keys(MOODS).find((m) => isMood(lighting, m)) ?? CUSTOM;
+  const times = Object.fromEntries(Object.entries(obj(l.times ?? {}, 'times')).filter(([k]) => k !== time).map(([k, v]) => {
+    if (!isTime(k)) throw new Error(`times “${k}” is unknown`);
+    return [k, light(v, `times.${k}`)];
+  }));
   const designs = list(l.designs ?? defaultDesigns(), 'designs', (d, at): DesignDef => {
     if (d.kind !== 'brick' && d.kind !== 'stone' && d.kind !== 'wood') throw new Error(`${at}.kind “${String(d.kind)}” is unknown`);
     return {
@@ -574,10 +607,9 @@ export function parseLevel(raw: unknown): LevelData {
         repeat: r.repeat, pause: num(r.pause, `${at}.pause`, 0, 600),
       };
     }),
-    lighting: {
-      ...(Object.fromEntries(Object.entries(LIGHTING).map(([k, [fallback, lo, hi]]) => [k, num(light[k] ?? fallback, `lighting.${k}`, lo, hi)])) as Record<LightNumber, number>),
-      ...(Object.fromEntries(Object.entries(LIGHT_COLORS).map(([k, c]) => [k, hex(light[k] ?? c, `lighting.${k}`)])) as Record<LightColor, string>),
-    },
+    lighting,
+    time,
+    times,
   };
 }
 
@@ -586,5 +618,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting() };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
 }

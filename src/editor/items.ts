@@ -32,7 +32,9 @@ export interface Settings {
   terrainRes: number;
   ground: GroundDef | null;
   objectRes: number;
-  lighting: LightingDef;
+  lighting: LightingDef; // of `time`
+  time: string;
+  times: Record<string, LightingDef>; // the other changed ones
   water: WaterDef | null;
   weather: WeatherDef | null;
 }
@@ -93,7 +95,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, .
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {

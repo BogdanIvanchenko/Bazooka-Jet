@@ -5,7 +5,7 @@ import { boxDepth, type PlacedBox } from '../light';
 import { castleLevel } from '../castle';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -195,7 +195,7 @@ const clamp = THREE.MathUtils.clamp;
 
 export class Editor {
   active = false;
-  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), water: null, weather: null };
+  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), time: 'Day', times: {}, water: null, weather: null };
   private items: Item[] = [];
   private selected = new Set<number>();
   private objects = new Map<number, THREE.Group>();
@@ -410,7 +410,7 @@ export class Editor {
   // ---------- state, history, saving ----------
 
   private setLevel(d: LevelData) {
-    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
+    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, time: d.time, times: structuredClone(d.times), water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
     this.items = itemsOf(d);
     this.setExtras({ ...d.terrain, patches: d.patches, lines: d.lines, designs: d.designs });
     this.rules = rulesOf(d, this.items);
@@ -3067,6 +3067,15 @@ export class Editor {
     p.append(el('div', { className: 'dim' }, 'Lower the ground to make lakes, or raise it to make islands.'));
   }
 
+  /** Shows another time of day, and keeps what was changed in this one. */
+  private switchTime(to: string) {
+    const s = this.set, light = { ...moodOf(to, s) };
+    if (!isMood(s.lighting, s.time)) s.times[s.time] = s.lighting;
+    delete s.times[to];
+    s.lighting = light;
+    s.time = to;
+  }
+
   /** Light of the whole level. */
   private lightingFields(p: HTMLElement) {
     const l = this.set.lighting;
@@ -3080,26 +3089,32 @@ export class Editor {
       c.addEventListener('change', () => this.commit());
       p.append(el('label', {}, el('span', {}, label), c));
     };
-    const now = JSON.stringify(l), mood = (m: string) => moodOf(m, l);
-    const same = Object.keys(MOODS).find((m) => Object.entries(mood(m)).every(([k, v]) => l[k as keyof LightingDef] === v));
-    p.append(el('h3', { title: same ?? 'Custom' }, 'Light'));
-    const moods = el('select', { title: 'Sets everything below at once, except bounced light and distance blur' }, ...(same ? [] : [el('option', { value: '' }, 'Custom')]), ...Object.keys(MOODS).map((m) => el('option', { value: m }, m)));
-    moods.value = same ?? '';
+    const s = this.set, names = Object.keys(MOODS), changed = s.time in MOODS && !isMood(l, s.time), night = /night/i.test(s.time);
+    p.append(el('h3', { title: s.time + (changed ? ' *' : '') }, 'Light'));
+    const option = (m: string) => el('option', { value: m }, m + (m in MOODS && (m === s.time ? changed : m in s.times) ? ' *' : ''));
+    const moods = el('select', { title: 'Each has its own settings below, which the level keeps; * marks changed ones. Only bounced light and distance blur are the same for all' },
+      el('optgroup', { label: 'Time of day' }, ...names.slice(0, TIMES).map(option)), el('optgroup', { label: 'More' }, ...names.slice(TIMES).map(option)), ...[s.time, ...Object.keys(s.times)].filter((m) => !(m in MOODS)).map(option));
+    moods.value = s.time;
     moods.addEventListener('change', () => {
       moods.blur();
-      if (!moods.value) return;
-      this.set.lighting = mood(moods.value);
-      if (JSON.stringify(this.set.lighting) !== now) this.commit();
+      if (moods.value === s.time) return;
+      this.switchTime(moods.value);
+      this.commit();
     });
-    p.append(el('label', {}, el('span', {}, 'Mood'), moods));
-    percent('Sun', 'Brightness of the sun; 0 for night', 'sun', 200);
-    colour('Sun colour', '', 'sunColor');
-    degrees('Sun direction', 'Where the sun stands around the level', 'sunTurn', 0, 359);
-    degrees('Sun height', 'Low for long shadows', 'sunHeight', 10, 85);
+    p.append(el('label', { className: 'ed-wide' }, el('span', {}, 'Time'), moods));
+    if (changed) p.append(el('div', { className: 'ed-row' }, this.button(`Reset ${s.time}`, () => {
+      s.lighting = moodOf(s.time, { lighting: l, time: '', times: {} });
+      this.commit();
+    }, 'As it was at first')));
+    const sun = night ? 'Moon' : 'Sun';
+    percent(sun, night ? 'Brightness of the moon; 0 for none' : 'Brightness of the sun', 'sun', 200);
+    colour(`${sun} colour`, '', 'sunColor');
+    degrees(`${sun} direction`, 'Where it stands around the level', 'sunTurn', 0, 359);
+    degrees(`${sun} height`, 'Low for long shadows', 'sunHeight', 10, 85);
     percent('Ambient light', 'Brightness of the light from all around', 'ambient', 200);
     colour('Ambient colour', 'Also the colour of the shadows', 'ambientColor');
     percent('Bounced light', 'Lit surfaces throw light in their colour on what is around them. 0 is off; anything else needs a better graphics card', 'bounce', 200);
-    percent('Shadow softness', 'How soft the sun’s shadows get away from what casts them', 'shadow');
+    percent('Shadow softness', 'How soft the shadows get away from what casts them', 'shadow');
     percent('Occlusion', 'Ambient occlusion: how dark corners and gaps get', 'ao');
     this.rangeField(p, 'Occlusion size', 'How far the darkening reaches out of corners', l.aoSize, 3, 0.1, 'm', (v) => (this.set.lighting.aoSize = v), true, 0.2);
     percent('Glow', 'How strongly bright things shine into their surroundings', 'glow');

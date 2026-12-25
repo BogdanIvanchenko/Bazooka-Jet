@@ -197,7 +197,10 @@ turned on, as it costs speed, and moods don't change it. Only what is on the scr
 line to the crosshair. The editor shows it only while it is being set. Moods don't change it either.
 *Fog* sets the mist over the ground (how thick, how high, how patchy, which colour; lights tint it) and
 the haze, which makes the air shine around lights. Both are off at 0, and walls don't stop either.
-*Mood* sets all of this at once: Day (the default), Sunset, Overcast, Night, Lanterns. A *soft box* (K) is a
+*Time* sets all of this at once: Morning, Day (the default), Evening, Early dusk, Moonlit night, Dark night, and
+the other moods Sunset, Overcast, Night, Lanterns. Each can be tuned: whatever is set under *Light*, *Fog* and *Picture*
+belongs to the one that is chosen, and the level keeps it when another is chosen. Changed ones have a `*`, and
+*Reset* brings back how they were. Rules that change the light use the tuned ones. A *soft box* (K) is a
 glowing box that lights what its front faces: bigger ones give softer light and shadows, not more
 light. Its panel sets height, size, brightness, reach, shadow softness, tilt, direction and colour. A level holds up to
 32 lights; the 6 soft boxes nearest to the view cast shadows, the others shine through walls. Lights

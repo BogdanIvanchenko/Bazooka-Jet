@@ -209,7 +209,7 @@ export class RulePlay implements RuleWorld {
       this.msg.classList.remove('hidden');
       this.left = Number(p.secs);
     } else if (p.type === 'weather') level.weather = p.to === 'Off' ? null : { ...WEATHERS[String(p.to)] };
-    else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
+    else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.data, level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
     else if (p.type === 'finish') this.finished = String(p.text) || 'Level complete';
     else if (p.what === null || p.what === undefined) return; // nothing was chosen
     else if (p.type === 'move') fx && this.host.move(level.standAt(start()));
@@ -260,6 +260,10 @@ function mix(a: LightingDef, b: LightingDef, t: number): LightingDef {
   const out: Record<string, string | number> = { ...b };
   for (const [k, v] of Object.entries(a)) {
     const w = b[k as keyof LightingDef];
+    if (k === 'sunTurn') { // the shorter way round
+      out[k] = (Number(v) + (((Number(w) - Number(v) + 540) % 360) - 180) * t + 360) % 360;
+      continue;
+    }
     out[k] = typeof v === 'number' ? v + (Number(w) - v) * t : `#${mixed.set(v).lerp(other.set(w), t).getHexString()}`;
   }
   return out as unknown as LightingDef;
