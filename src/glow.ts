@@ -113,6 +113,7 @@ export class WallGlow {
 export const glowUniforms = () => ({
   ...paintUniforms(),
   uGlowStyle: { value: 0 }, uGlowPower: { value: 0 }, uGlow: { value: new THREE.Color() },
+  uGlowMove: { value: new THREE.Vector3() }, // of a door: how far it slid
   uGlowMin: { value: new THREE.Vector3() }, uGlowMax: { value: new THREE.Vector3() }, uGlowCell: { value: new THREE.Vector3(1, 1, 1) },
   uGlowX: { value: new THREE.Vector4() }, uGlowY: { value: new THREE.Vector4() }, uGlowZ: { value: new THREE.Vector4() },
 });
@@ -123,8 +124,8 @@ export function glowMaterial(uniforms: GlowUniforms, p: THREE.MeshLambertMateria
   const mat = new THREE.MeshLambertMaterial(p);
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
-    s.vertexShader = `varying vec3 vGlowP, vGlowN;\n${s.vertexShader}`
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlowP = (modelMatrix * vec4(position, 1.0)).xyz; vGlowN = normal;');
+    s.vertexShader = `varying vec3 vGlowP, vGlowN; uniform vec3 uGlowMove;\n${s.vertexShader}`
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlowP = (modelMatrix * vec4(position, 1.0)).xyz - uGlowMove; vGlowN = normal;');
     s.fragmentShader = `varying vec3 vGlowP, vGlowN;
       uniform int uGlowStyle; uniform float uGlowPower; uniform vec3 uGlow, uGlowMin, uGlowMax, uGlowCell; uniform vec4 uGlowX, uGlowY, uGlowZ;
       bool glowRow(float k, vec4 r, float cell) {

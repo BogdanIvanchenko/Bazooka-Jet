@@ -32,16 +32,22 @@ export class VoxelWall extends VoxelGrid {
   private readonly trim: THREE.Mesh | null = null;
   private readonly inside: number; // colour of the broken surface
   readonly glow: WallGlow | null;
-  /** The light it gives now. */
-  panels: GlowPanel[] = [];
+  /** The light it gives now, where it stands when it hasn't moved. */
+  private still: GlowPanel[] = [];
+  /** How far it slid from its place, for doors. */
+  readonly moved = new THREE.Vector3();
+  /** Fire and explosions don't break it. */
+  strong = false;
+  /** Told how far it slid: its material works out windows and textures from that. */
+  onMove: THREE.Vector3 | null = null;
 
   /** `trimY` is the height of the glowing strip above the bottom, or null. `base` is the height of the ground. */
-  constructor(box: THREE.Box3, private readonly color: number, voxel: number, private readonly mats: WallMaterials, private readonly trimY: number | null, glow: GlowDef | undefined, base: number, private readonly tex?: TextureDef) {
+  constructor(box: THREE.Box3, private readonly color: number, voxel: number, private readonly mats: WallMaterials, private readonly trimY: number | null, glow: GlowDef | undefined, private readonly base: number, private readonly tex?: TextureDef) {
     const s = box.getSize(new THREE.Vector3());
     const n = s.clone().divideScalar(voxel).round().max(new THREE.Vector3(1, 1, 1));
     super(n.x, n.y, n.z, box.min, s.divide(n)); // voxels are stretched a little to fit the wall exactly
     this.glow = glow ? new WallGlow(glow, this.box, this.cell, n, base) : null;
-    this.panels = this.glow?.panels() ?? [];
+    this.still = this.glow?.panels() ?? [];
     this.cx = Math.ceil(n.x / C);
     this.cy = Math.ceil(n.y / C);
     this.cz = Math.ceil(n.z / C);
@@ -59,9 +65,26 @@ export class VoxelWall extends VoxelGrid {
     if (tex?.relief) this.roughen(tex.relief, base);
   }
 
+  /** The light it gives now. */
+  get panels(): GlowPanel[] {
+    if (!this.still.length || !this.moved.lengthSq()) return this.still;
+    // what is under the ground doesn't shine
+    return this.still.map((p) => ({ ...p, at: p.at.clone().add(this.moved) })).filter((p) => p.at.y > this.base);
+  }
+
+  /** Slides it to a place, seen from where it was built. */
+  moveTo(by: THREE.Vector3) {
+    const step = by.clone().sub(this.moved);
+    this.moved.copy(by);
+    this.origin.add(step);
+    this.box.translate(step);
+    this.group.position.copy(by);
+    this.onMove?.copy(by);
+  }
+
   private noiseAt(x: number, y: number, z: number): number {
-    const o = this.origin, s = this.cell;
-    return paintNoise(this.tex!, o.x + (x + 0.5) * s.x, o.y + (y + 0.5) * s.y, o.z + (z + 0.5) * s.z, s);
+    const o = this.origin, s = this.cell, m = this.moved;
+    return paintNoise(this.tex!, o.x - m.x + (x + 0.5) * s.x, o.y - m.y + (y + 0.5) * s.y, o.z - m.z + (z + 0.5) * s.z, s);
   }
 
   /** Takes voxels off the sides and the top, the more the lower the noise of the texture is there. */
@@ -190,8 +213,15 @@ export class VoxelWall extends VoxelGrid {
         }
   }
 
-  /** Brings the meshes in line with the voxels. */
+  /** Brings the meshes in line with the voxels. They are made for the place where it was built. */
   rebuild() {
+    const by = this.moved.clone();
+    this.moveTo(new THREE.Vector3());
+    this.build();
+    this.moveTo(by);
+  }
+
+  private build() {
     for (const c of this.dirtyChunks) {
       if (!this.chunks[c]) continue;
       let m = this.meshes.get(c);
@@ -210,7 +240,7 @@ export class VoxelWall extends VoxelGrid {
     if (this.restDirty) this.rebuildRest();
     this.restDirty = false;
     this.rebuildTrim();
-    if (this.glow) this.panels = this.glow.panels((x, y, z) => this.filled(x, y, z));
+    if (this.glow) this.still = this.glow.panels((x, y, z) => this.filled(x, y, z));
   }
 
   private rebuildRest() {

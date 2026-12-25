@@ -134,6 +134,12 @@ Dragging the orange dot of a selected zone or target to an object makes a rule, 
 listed, else those of the selected object. In a playtest the zones are shown, light up when they start something, and a list tells which
 rules ran and how switches and counters stand; Z hides that. Rules don't run while playing online yet, as every player would run them alone.
 
+**Doors.** The *Door* in the bottom bar is a wall that slides: down into the ground, up, or to a side, shown by a blue outline. *Slides* in its
+panel sets that, and makes a door of any other wall too. *Takes* is how long it needs, and *At start: Open* lets it begin open. Rules open and close
+doors, and can start when one has opened or closed, or ask whether it is; dragging the orange dot of a zone to a door makes it open. A door waits for players in its
+way and carries those on top of it. *Shots: Do nothing* keeps bullets, grenades and explosions from breaking a door or wall; new doors have it on. Checks count doors
+as open, and tell about a door that nothing opens. Without rules, so also online, doors stay as they start.
+
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
 `src/level.ts`) blocks them, or they swim in it, as *Deep water* says. Things don't float in it.
@@ -238,6 +244,8 @@ exported level to change it for everyone.
 - **Effects**: debris, sparks, muzzle flashes, dust and explosions (fireball, soot,
   shockwave ring) are all cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Doors**: `src/door.ts`. A door is a wall whose voxel grid moves, so bullets, players and water need nothing extra. What is built or worked out per
+  voxel uses the place where it was made (`moved` in `src/wall.ts`, `uGlowMove` in the shader).
 - **Movement**: `src/motor.ts`. Collision knows the player's height, so walls taller
   than a step block you unless you jump over them, and you fall when the voxels you
   stand on are shot away.

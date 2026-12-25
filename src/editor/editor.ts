@@ -17,12 +17,13 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatSt
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
-  areaDefs, itemBox, itemLabels, itemName, itemSize, itemsOf, newId, round3, rulesOf, toLevel, turnItem,
+  areaDefs, itemBox, itemLabels, itemName, itemSize, itemsOf, newId, refFits, round3, rulesOf, toLevel, turnItem,
   type AreaItem, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type WallItem, type ZoneItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
 import { ruleCards, ruleRefs, type EditRule } from './rulecards';
-import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefKind } from '../rules';
+import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefField } from '../rules';
+import { DOOR_SECS, DOOR_WAYS, defaultDoor, doorMove } from '../door';
 import { ZoneBody, zoneSpan } from '../zones';
 import { Outlines, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
 
@@ -64,6 +65,7 @@ const PRESETS: Preset[] = [
   { label: 'Wall', key: '1', make: wall(4, 1, 2.4) },
   { label: 'Cover', key: '2', make: wall(4, 1, 1.4) },
   { label: 'Pillar', key: '3', make: wall(1, 1, 3) },
+  { label: 'Door', key: '', make: () => ({ id: 0, kind: 'wall', x: 0, z: 0, sx: 2, sz: 0.5, h: 2.4, color: '#7d5a3c', strong: true, door: defaultDoor() }) },
   ...TARGET_TYPES.map((type, i): Preset => ({
     label: targetShape(type).name,
     key: String(i + 4),
@@ -124,7 +126,7 @@ const isZone = (t: GroundTool | null): t is ZoneTool => t === 'zoneRect' || t ==
 const ZONE_COLORS = ['#4fc3ff', '#c58bff', '#7ddc6f', '#ff7ab0', '#ffd24a', '#4fe0c0'];
 /** What a rule does with something it was linked to by dragging. */
 const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: Record<string, string>]>> = {
-  wall: () => ['blow', {}], target: () => ['blow', {}], spawn: () => ['move', {}],
+  wall: (i) => (i.kind === 'wall' && i.door ? ['door', { to: i.door.open ? 'close' : 'open' }] : ['blow', {}]), target: () => ['blow', {}], spawn: () => ['move', {}],
   light: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], fire: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], spring: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }],
 };
 
@@ -232,7 +234,7 @@ export class Editor {
   private rules: EditRule[] = [];
   private readonly openRules = new Set<number>();
   private hotRule: number | null = null; // the one under the mouse
-  private picking: { of: RefKind[]; done: (id: number) => void } | null = null;
+  private picking: { f: RefField; done: (id: number) => void } | null = null;
   private readonly zoneBodies = new Map<number, ZoneBody>();
   private links: { rule: number; pts: THREE.Vector2[] }[] = []; // as last drawn on the screen
   private pressed = false; // a mouse button is down
@@ -1649,6 +1651,10 @@ export class Editor {
     const o = this.outlines;
     o.begin();
     for (const i of this.selection) if (i.kind !== 'area' && i.kind !== 'zone') o.add(i, 0xff9a3c, this.groundAt(i));
+    for (const i of this.selection) if (i.kind === 'wall' && i.door) { // where it goes when it opens
+      const to = doorMove(i, i.door.way, i.h);
+      o.add({ ...i, x: i.x + to.x, z: i.z + to.z }, 0x4fc3ff, this.groundAt(i) + to.y);
+    }
     const canvasIdle = this.overCanvas && !this.drag;
     const handle = canvasIdle ? this.pickHandle() : this.drag?.mode === 'handle' ? this.drag.handle : null;
     let cursor = 'default';
@@ -1782,7 +1788,8 @@ export class Editor {
     let voxels = 0;
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
     const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
-    this.stats.textContent = `${n('wall')} walls · ${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${voxels.toLocaleString('en')} voxels`;
+    const doors = this.items.filter((i) => i.kind === 'wall' && i.door).length;
+    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${voxels.toLocaleString('en')} voxels`;
   }
 
   private buildProps() {
@@ -1965,6 +1972,7 @@ export class Editor {
     if (walls.length) this.colorField(p, 'Colour', '', walls[0].color, (c) => walls.forEach((w) => (w.color = c)));
     const only = walls.filter((i): i is WallItem => i.kind === 'wall');
     if (only.length) {
+      this.doorFields(p, only);
       this.choiceField(p, 'Orange strip', 'Along the top of walls from 0.6 m. A texture with displacement takes its place', ['Off', 'On'], Number(only[0].trim !== false), (on) => only.forEach((w) => {
         if (on) delete w.trim;
         else w.trim = false;
@@ -2049,10 +2057,10 @@ export class Editor {
         this.hotRule = null;
         this.commit();
       },
-      options: (of) => this.items.filter((i) => of.includes(i.kind as RefKind)).map((i) => ({ id: i.id, name: this.nameOf(i.id) })),
-      pick: (of, done) => {
+      options: (f) => this.items.filter((i) => refFits(f, i)).map((i) => ({ id: i.id, name: this.nameOf(i.id) })),
+      pick: (f, done) => {
         this.setPreset(null);
-        this.picking = { of, done };
+        this.picking = { f, done };
         this.toast('Click it in the level. Esc cancels.');
       },
       hover: (id) => (this.hotRule = id),
@@ -2086,11 +2094,11 @@ export class Editor {
 
   /** A click while a rule asks for an object. */
   private pickRef() {
-    const { of, done } = this.picking!, at = this.surfacePoint();
-    const hit = this.pick()?.item, zone = of.includes('zone') ? this.zoneAt() ?? (at && this.zoneAround(at)) : null;
-    const item = hit && of.includes(hit.kind as RefKind) ? hit : zone;
+    const { f, done } = this.picking!, at = this.surfacePoint();
+    const hit = this.pick()?.item, zone = f.of.includes('zone') ? this.zoneAt() ?? (at && this.zoneAround(at)) : null;
+    const item = hit && refFits(f, hit) ? hit : zone;
     if (!item) {
-      this.toast(`That doesn’t fit here. Click a ${of.map((k) => ({ zone: 'zone', target: 'target', wall: 'wall', light: 'light', fire: 'fire', spring: 'water block', spawn: 'player spawn' })[k]).join(' or ')}, or press Esc.`, true);
+      this.toast(`That doesn’t fit here. Click a ${f.doors ? 'door' : f.of.map((k) => ({ zone: 'zone', target: 'target', wall: 'wall', light: 'light', fire: 'fire', spring: 'water block', spawn: 'player spawn' })[k]).join(' or ')}, or press Esc.`, true);
       return;
     }
     this.picking = null;
@@ -2431,6 +2439,25 @@ export class Editor {
   }
 
   /** Light of the selected walls. They share the values of the first one that glows. */
+  private doorFields(p: HTMLElement, walls: WallItem[]) {
+    this.choiceField(p, 'Shots', 'What bullets, grenades and explosions do to it. Rules can always blow it up', ['Break it', 'Do nothing'], Number(!!walls[0].strong), (on) => walls.forEach((w) => {
+      if (on) w.strong = true;
+      else delete w.strong;
+    }));
+    const door = walls[0].door, wide = walls[0].sx >= walls[0].sz;
+    this.choiceField(p, 'Slides', 'A wall that slides is a door. Rules open and close it. The blue outline shows where it goes', ['No', 'Down', 'Up', ...(wide ? ['To the left', 'To the right'] : ['Backwards', 'Forwards'])], door ? DOOR_WAYS.indexOf(door.way) + 1 : 0, (k) => walls.forEach((w) => {
+      if (k) w.door = { ...(w.door ?? defaultDoor()), way: DOOR_WAYS[k - 1] };
+      else delete w.door;
+    }));
+    const doors = walls.filter((w) => w.door);
+    if (!door) return;
+    this.choiceField(p, 'At start', 'Rules can open and close it in play', ['Closed', 'Open'], Number(!!door.open), (open) => doors.forEach((w) => {
+      const { open: _open, ...rest } = w.door!;
+      w.door = { ...rest, ...(open && { open: true as const }) };
+    }));
+    this.numberField(p, 'Takes', () => walls[0].door!.secs, (v) => doors.forEach((w) => (w.door = { ...w.door!, secs: v })), ...DOOR_SECS, 0.1, 's');
+  }
+
   private glowFields(p: HTMLElement, walls: WallItem[]) {
     const styles: (GlowDef['style'] | null)[] = [null, 'windows', 'all'];
     const g = walls.find((w) => w.glow)?.glow, from = g ?? defaultGlow();
@@ -2565,7 +2592,7 @@ export class Editor {
     if (n) parent.append(el('div', { className: 'ed-row' }, this.button(n === 1 ? 'Delete hole' : `Delete ${n} holes`, () => this.remove(), 'Del')));
   }
 
-  private numberField(parent: HTMLElement, label: string, get: () => number, set: (v: number) => void, min: number, max: number, step: number) {
+  private numberField(parent: HTMLElement, label: string, get: () => number, set: (v: number) => void, min: number, max: number, step: number, unit = 'm') {
     const input = el('input', { type: 'number', min: String(min), max: String(max), step: String(step), value: String(get()) });
     input.addEventListener('change', () => {
       const v = input.valueAsNumber;
@@ -2576,7 +2603,7 @@ export class Editor {
       if (s !== this.last) this.commitKeepingFocus(label);
     });
     this.fields.push({ input, get: () => String(get()) });
-    parent.append(el('label', {}, el('span', {}, label), input, el('i', {}, 'm')));
+    parent.append(el('label', {}, el('span', {}, label), input, el('i', {}, unit)));
   }
 
   /** Voxel size picker; options are voxels per metre, shown as sizes. */

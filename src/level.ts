@@ -12,6 +12,7 @@ import { Sculpt } from './sculpt';
 import { DIG_DEPTH, GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
 import { cutaway } from './cutaway';
+import { Door, type DoorState } from './door';
 
 /** Walls lower than this get no glowing trim. */
 const TRIM_MIN_HEIGHT = 0.6;
@@ -74,6 +75,8 @@ export class Level {
   readonly walls: VoxelWall[] = [];
   /** The same in the order of the level file; null where one was removed as a whole. */
   private placed: (VoxelWall | null)[] = [];
+  private doors: (Door | null)[] = []; // in the same order
+  private doorWait = 0;
   /** As they are now: rules can change them. */
   weather: WeatherDef | null = null;
   lighting!: LightingDef;
@@ -239,6 +242,7 @@ export class Level {
       const w = this.makeWall(d);
       this.walls.push(w);
       this.placed.push(w);
+      this.doors.push(d.door ? new Door(w, d, d.door) : null);
       this.group.add(w.group);
     }
   }
@@ -251,13 +255,37 @@ export class Level {
   private clearWalls() {
     this.held.clear();
     for (const w of this.walls) w.dispose();
-    this.walls.length = this.placed.length = 0;
+    this.walls.length = this.placed.length = this.doors.length = 0;
     this.group.clear();
   }
 
   /** Wall number i of the level file, if it wasn't removed. */
   wall(i: number): VoxelWall | null {
     return this.placed[i] ?? null;
+  }
+
+  /** What the doors do, for all walls of the level file. */
+  doorStates(): DoorState[] {
+    return this.doors.map((d) => d?.state ?? null);
+  }
+
+  /** Opens or closes wall number i, if it is a door. */
+  turnDoor(i: number, to: 'open' | 'close' | 'flip') {
+    const d = this.doors[i];
+    if (d) d.opening = to === 'flip' ? !d.opening : to === 'open';
+  }
+
+  /** Call every frame in play. */
+  updateDoors(dt: number, players: { x: number; y: number; z: number }[]) {
+    this.doorWait -= dt;
+    for (const d of this.doors) {
+      if (!d?.update(dt, players, STEP, BODY)) continue;
+      // water and rain follow now and then, and once it is there
+      if (d.state === 'moving' && this.doorWait > 0) continue;
+      this.doorWait = 0.2;
+      const b = d.wall.box;
+      this.touched(b.getCenter(new THREE.Vector3()), b.getSize(new THREE.Vector3()).length());
+    }
   }
 
   /** Takes a whole wall away. Returns some of its voxels, for debris. */
@@ -267,7 +295,7 @@ export class Level {
     const low = Math.max(0, Math.ceil((this.terrain.floorOf(this.data.walls[i]) - w.origin.y) / w.cell.y)), step = Math.max(1, Math.round(Math.cbrt((w.nx * w.nz * (w.ny - low)) / 2500)));
     for (let y = low; y < w.ny; y += step) for (let z = 0; z < w.nz; z += step) for (let x = 0; x < w.nx; x += step)
       if (w.filled(x, y, z)) out.push({ x: w.origin.x + (x + 0.5) * w.cell.x, y: w.origin.y + (y + 0.5) * w.cell.y, z: w.origin.z + (z + 0.5) * w.cell.z, color: w.colorAt(x, y, z) });
-    this.placed[i] = null;
+    this.placed[i] = this.doors[i] = null;
     this.walls.splice(this.walls.indexOf(w), 1);
     this.group.remove(w.group);
     w.dispose();
@@ -288,8 +316,9 @@ export class Level {
     const base = this.terrain.floorOf(d), inside = base < this.terrain.at(d.x, d.z);
     const at = [d.x - d.sx / 2, d.x + d.sx / 2, d.z - d.sz / 2, d.z + d.sz / 2] as const;
     const [low] = this.terrain.range(...at), caves = this.terrain.caveRange(...at);
-    const roof = caves?.[1] ?? Infinity, above = !inside && roof <= low;
-    const bottom = above ? roof : Math.min(0, low, base, inside ? caves![0] : 0) - DIG_DEPTH, top = base + d.h;
+    const roof = caves?.[1] ?? Infinity, above = !d.door && !inside && roof <= low;
+    // a door only reaches down to the ground, so that it has a way to go
+    const bottom = d.door ? Math.min(base, inside ? caves![0] : low) : above ? roof : Math.min(0, low, base, inside ? caves![0] : 0) - DIG_DEPTH, top = base + d.h;
     const box = new THREE.Box3(new THREE.Vector3(d.x - d.sx / 2, bottom, d.z - d.sz / 2), new THREE.Vector3(d.x + d.sx / 2, top, d.z + d.sz / 2));
     const mats: WallMaterials = { body: mat, voxels: this.targetMat, trim: this.trimMat }, u = glowUniforms();
     if (d.glow || d.tex) {
@@ -298,6 +327,8 @@ export class Level {
       this.glowMats.push(mats.body, mats.voxels);
     }
     const w = new VoxelWall(box, parseInt(d.color.slice(1), 16), 1 / this.data.objectRes, mats, hasTrim(d) ? top - 0.3 - bottom : null, d.glow, base, d.tex);
+    w.strong = !!d.strong;
+    if (d.door) w.onMove = u.uGlowMove.value;
     if (above) {
       this.terrain.hold(box, 1);
       this.held.add(w);
@@ -359,7 +390,7 @@ export class Level {
 
   /** Carves walls and ground around c. The result doesn't depend on the order of the hits. */
   damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
-    for (const w of this.walls) if (w.box.distanceToPoint(c) <= r * 1.25) w.carve(c, r, seed, out);
+    for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * 1.25) w.carve(c, r, seed, out);
     if (this.terrain.dig(c, r, seed, out)) this.terrainHit = true;
   }
 

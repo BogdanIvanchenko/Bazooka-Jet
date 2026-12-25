@@ -152,6 +152,9 @@ export class RulePlay implements RuleWorld {
     const d = this.host.level.data.targets[t];
     return this.inZone(zone, { x: d.x, y: this.host.level.targets[t].box.min.y + 0.05, z: d.z });
   }
+  doors() {
+    return this.host.level.doorStates();
+  }
   gone(ref: string) {
     const [kind, i] = ref.split(':');
     return kind === 'wall' ? !this.host.level.wall(Number(i)) : !this.host.level.targets[Number(i)].alive;
@@ -175,7 +178,8 @@ export class RulePlay implements RuleWorld {
       if (kind === 'light') this.lampOn[i].on = turn(this.lampOn[i].on);
       else if (kind === 'fire') this.host.fires.turn(i, turn(this.host.fires.isOn(i)));
       else level.flow.turn(i, turn(level.flow.isOn(i)));
-    } else if (kind === 'wall') this.wall(i, p.type === 'blow');
+    } else if (p.type === 'door') level.turnDoor(i, p.to as 'open' | 'close' | 'flip');
+    else if (kind === 'wall') this.wall(i, p.type === 'blow');
     else {
       const t = level.targets[i];
       if (!t.alive) return;
@@ -193,8 +197,12 @@ export class RulePlay implements RuleWorld {
 
   private wall(i: number, blow: boolean) {
     const { level, effects } = this.host, d = level.data.walls[i];
-    if (!level.wall(i)) return;
-    const y = level.terrain.floorOf(d) + d.h / 2, voxels = level.removeWall(i), mid = new THREE.Vector3(d.x, y, d.z);
+    const w = level.wall(i);
+    if (!w) return;
+    // a door may be somewhere else by now, or hidden in the ground
+    const floor = level.terrain.floorOf(d), mid = new THREE.Vector3(d.x, floor + d.h / 2, d.z).add(w.moved), y = mid.y;
+    if (w.box.max.y < floor + 0.1) blow = false;
+    const voxels = level.removeWall(i);
     effects.voxelDebris(voxels, mid.clone().setY(y - 0.5), blow ? 10 : 2, blow ? 1100 : 600);
     if (!blow) return;
     const n = THREE.MathUtils.clamp(Math.round(Math.max(d.sx, d.sz) / 3), 1, 5);

@@ -4,7 +4,7 @@ import { BODY, DEEP, STEP } from '../level';
 import type { WaterDef } from '../leveldata';
 import { MOVE } from '../motor';
 import type { Terrain } from '../terrain';
-import { itemBox, itemName, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
+import { itemBox, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
 import { insideLoop } from './outline';
 import { ruleRefs, type EditRule } from './rulecards';
@@ -106,7 +106,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   const r = PLAYER_RADIUS;
   if (!terrain.flat) for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) h[x + n * z] = terrain.highest(pos(x), pos(z), r);
   items.forEach((w, k) => {
-    if (w.kind !== 'wall') return;
+    if (w.kind !== 'wall' || w.door) return; // doors count as open
     const b = boxes[k];
     for (let iz = at(b.min.z - r - CELL); iz <= at(b.max.z + r + CELL); iz++)
       for (let ix = at(b.min.x - r - CELL); ix <= at(b.max.x + r + CELL); ix++) {
@@ -117,7 +117,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
         wall[ix + n * iz] = 1;
       }
   });
-  const tunnels = tunnelFloors(terrain, n, pos, items.flatMap((w, k) => (w.kind === 'wall' ? [boxes[k]] : [])));
+  const tunnels = tunnelFloors(terrain, n, pos, items.flatMap((w, k) => (w.kind === 'wall' && !w.door ? [boxes[k]] : [])));
   const m = Math.ceil(0.5 / CELL); // players are kept 0.5 m away from the outer walls
   const start = spawns[0] ?? { x: 0, z: 0 };
   const lim = (i: number) => Math.min(n - 1 - m, Math.max(m, i));
@@ -212,13 +212,18 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
       }
     if (!open) issues.push({ text: `Players can’t reach ${z.name}`, ids: [z.id] });
   }
+  const opened = new Set(rules.flatMap((r) => r.acts.filter((a) => (a.type === 'door' && a.to !== 'close') || a.type === 'blow' || a.type === 'remove').map((a) => a.what)));
+  const doors = all.filter((i) => i.kind === 'wall' && i.door);
+  doors.forEach((d, i) => {
+    if (d.kind === 'wall' && d.strong && !d.door!.open && !opened.has(d.id)) issues.push({ text: `Door ${i + 1} never opens: drag the orange dot of a zone to it`, ids: [d.id] });
+  });
   issues.push(...checkRules(all, rules));
   return { issues, unreachable: far.list, traps: trap.list, cell: CELL };
 }
 
 /** Rules that can't work as they are. */
 function checkRules(items: Item[], rules: EditRule[]): Issue[] {
-  const out: Issue[] = [], ids = new Set<string | number>(items.map((i) => i.id));
+  const out: Issue[] = [], ids = new Set<string | number>(items.map((i) => i.id)), byId = new Map(items.map((i) => [i.id, i]));
   const acts = rules.flatMap((r) => r.acts), sent = (type: string) => new Set(acts.filter((a) => a.type === type).map((a) => a.name));
   const signals = sent('signal'), set = { switch: sent('switch'), counter: sent('counter') };
   rules.forEach((r, i) => {
@@ -227,6 +232,7 @@ function checkRules(items: Item[], rules: EditRule[]): Issue[] {
     for (const [defs, p] of parts) {
       const open = defs[p.type].fields.some((f) => f.kind === 'ref' && p[f.key] === null) || refsOf(defs, p).some((id) => !ids.has(id));
       if (open) say(`has nothing chosen for “${defs[p.type].label}”`);
+      else for (const f of defs[p.type].fields) if (f.kind === 'ref' && f.doors && !refFits(f, byId.get(Number(p[f.key]))!)) say(`needs a door, but its wall doesn’t slide`);
     }
     if (!r.acts.length) say('has no action');
     if (r.when.type === 'signal' && !signals.has(r.when.name)) say(`waits for the signal “${r.when.name}”, which no rule sends`);

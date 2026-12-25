@@ -23,12 +23,13 @@ export interface RuleDef {
 }
 
 export type Field = { key: string; label: string } & (
-  | { kind: 'ref'; of: RefKind[]; any?: string } // `any`: what to call "any of them", if that can be chosen
+  | { kind: 'ref'; of: RefKind[]; doors?: true; any?: string } // `any`: what to call "any of them", if that can be chosen
   | { kind: 'number'; min: number; max: number; step: number; start: number; unit?: string }
   | { kind: 'text'; start: string }
   | { kind: 'name'; group: 'switch' | 'counter' | 'signal'; start: string }
   | { kind: 'choice'; options: Record<string, string> }
 );
+export type RefField = Extract<Field, { kind: 'ref' }>;
 export interface PartDef {
   label: string;
   /** Short form for titles; {key} is the value of a field. */
@@ -40,6 +41,7 @@ const zone: Field = { key: 'zone', label: 'Zone', kind: 'ref', of: ['zone'] };
 const secs = (label: string, start: number, min = 0): Field => ({ key: 'secs', label, kind: 'number', min, max: 600, step: 0.5, start, unit: 's' });
 const name = (group: 'switch' | 'counter' | 'signal', start: string): Field => ({ key: 'name', label: 'Name', kind: 'name', group, start });
 const solid: Field = { key: 'what', label: 'What', kind: 'ref', of: ['wall', 'target'] };
+const door: Field = { key: 'what', label: 'Door', kind: 'ref', of: ['wall'], doors: true }; // doors are walls that slide
 const same = (...names: string[]) => Object.fromEntries(names.map((n) => [n, n]));
 
 export const WHENS: Record<string, PartDef> = {
@@ -48,6 +50,7 @@ export const WHENS: Record<string, PartDef> = {
   all: { label: 'All players are inside', say: 'All in {zone}', fields: [zone] },
   destroyed: { label: 'A target is destroyed', say: '{what} destroyed', fields: [{ key: 'what', label: 'Target', kind: 'ref', of: ['target'], any: 'Any target' }] },
   destroyedIn: { label: 'A target in a zone is destroyed', say: 'Target in {zone} destroyed', fields: [zone] },
+  door: { label: 'A door has opened or closed', say: '{what} {is}', fields: [door, { key: 'is', label: 'Is', kind: 'choice', options: { open: 'open', closed: 'closed' } }] },
   start: { label: 'The level starts', say: 'Level starts', fields: [] },
   timer: { label: 'Time has passed', say: 'After {secs}', fields: [secs('Seconds', 10, 0.5)] },
   signal: { label: 'A signal arrives', say: 'Signal “{name}”', fields: [name('signal', 'go')] },
@@ -57,12 +60,14 @@ export const IFS: Record<string, PartDef> = {
   zone: { label: 'Players in a zone', say: '{is} {zone}', fields: [zone, { key: 'is', label: 'Is', kind: 'choice', options: { any: 'someone in', all: 'everyone in', none: 'nobody in' } }] },
   destroyed: { label: 'Targets destroyed', say: '{n}+ targets destroyed', fields: [{ key: 'n', label: 'At least', kind: 'number', min: 1, max: 1000, step: 1, start: 3 }] },
   gone: { label: 'An object', say: '{what} {is}', fields: [solid, { key: 'is', label: 'Is', kind: 'choice', options: { gone: 'destroyed', there: 'still there' } }] },
+  door: { label: 'A door', say: '{what} {is}', fields: [door, { key: 'is', label: 'Is', kind: 'choice', options: { open: 'open', closed: 'closed' } }] },
   switch: { label: 'A switch', say: '{name} {is}', fields: [name('switch', 'power'), { key: 'is', label: 'Is', kind: 'choice', options: { on: 'on', off: 'off' } }] },
   counter: { label: 'A counter', say: '{name} {is} {n}', fields: [name('counter', 'keys'), { key: 'is', label: 'Is', kind: 'choice', options: { min: 'at least', eq: 'exactly', max: 'at most' } }, { key: 'n', label: 'Number', kind: 'number', min: -9999, max: 9999, step: 1, start: 1 }] },
 };
 
 export const ACTS: Record<string, PartDef> = {
   turn: { label: 'Turn on or off', say: '{what} {to}', fields: [{ key: 'what', label: 'What', kind: 'ref', of: ['light', 'fire', 'spring'] }, { key: 'to', label: 'To', kind: 'choice', options: { on: 'on', off: 'off', flip: 'on ↔ off' } }] },
+  door: { label: 'Open or close a door', say: '{to} {what}', fields: [door, { key: 'to', label: 'Do', kind: 'choice', options: { open: 'open', close: 'close', flip: 'open ↔ close' } }] },
   blow: { label: 'Blow up', say: 'blow up {what}', fields: [solid] },
   remove: { label: 'Remove', say: 'remove {what}', fields: [solid] },
   message: { label: 'Show a message', say: '“{text}”', fields: [{ key: 'text', label: 'Text', kind: 'text', start: 'Look out!' }, secs('For', 4, 0.5)] },
@@ -154,11 +159,13 @@ export interface RuleWorld {
   /** Did target t stand in this zone at the start? */
   targetIn(zone: number, t: number): boolean;
   gone(ref: string): boolean;
+  /** What each wall does, if it is a door. */
+  doors(): (string | null)[];
   /** Everything except waiting, switches, counters and signals. */
   act(p: Part): void;
 }
 
-type Event = { type: string; zone?: number; target?: number; name?: string };
+type Event = { type: string; zone?: number; target?: number; name?: string; wall?: number; is?: string };
 const indexOf = (ref: Value) => (typeof ref === 'string' ? Number(ref.split(':')[1]) : -1);
 
 export class RuleRunner {
@@ -171,6 +178,7 @@ export class RuleRunner {
   private rules: { def: RuleDef; done: boolean; wait: number; timer: number }[] = [];
   private jobs: { acts: Part[]; at: number; wait: number }[] = [];
   private alive: boolean[] = [];
+  private doors: (string | null)[] = [];
   /** Sent since the last frame. They arrive in the next one, once each, so rules can't run in circles forever. */
   private signals = new Set<string>();
   private fresh = true;
@@ -184,6 +192,7 @@ export class RuleRunner {
     this.jobs = [];
     this.signals.clear();
     this.alive = this.world.alive();
+    this.doors = this.world.doors();
     this.fresh = true;
   }
 
@@ -206,6 +215,9 @@ export class RuleRunner {
     const alive = this.world.alive();
     alive.forEach((a, target) => !a && this.alive[target] && events.push({ type: 'destroyed', target }));
     this.alive = alive;
+    const doors = this.world.doors();
+    doors.forEach((is, wall) => is && is !== this.doors[wall] && events.push({ type: 'door', wall, is }));
+    this.doors = doors;
 
     this.rules.forEach((r, i) => {
       r.wait = Math.max(0, r.wait - dt);
@@ -246,6 +258,7 @@ export class RuleRunner {
     if (w.type === 'destroyedIn') return e.type === 'destroyed' && w.zone !== null && this.world.targetIn(indexOf(w.zone), e.target!);
     if (w.type !== e.type) return false;
     if (w.type === 'destroyed') return w.what === 'any' || indexOf(w.what) === e.target;
+    if (w.type === 'door') return indexOf(w.what) === e.wall && w.is === e.is;
     if (w.type === 'signal') return w.name === e.name;
     return w.type === 'start' || indexOf(w.zone) === e.zone;
   }
@@ -257,6 +270,7 @@ export class RuleRunner {
     }
     if (p.type === 'destroyed') return this.alive.filter((a) => !a).length >= Number(p.n);
     if (p.type === 'gone') return p.what !== null && this.world.gone(String(p.what)) === (p.is === 'gone');
+    if (p.type === 'door') return this.doors[indexOf(p.what)] === p.is;
     const v = this.vars.get(String(p.name)) ?? 0, n = Number(p.n);
     if (p.type === 'switch') return !!v === (p.is === 'on');
     return p.is === 'eq' ? v === n : p.is === 'min' ? v >= n : v <= n;

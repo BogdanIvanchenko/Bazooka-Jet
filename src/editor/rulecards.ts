@@ -1,4 +1,4 @@
-import { ACTS, IFS, RULE_LIMITS, WHENS, newPart, refsOf, say, type Field, type Part, type PartDef, type RefKind, type RuleDef, type Value } from '../rules';
+import { ACTS, IFS, RULE_LIMITS, WHENS, newPart, refsOf, say, type Field, type Part, type PartDef, type RefField, type RuleDef, type Value } from '../rules';
 
 /** The panel with the rules of the level: one card per rule. */
 
@@ -12,10 +12,10 @@ export interface CardHost {
   newId(): number;
   commit(): void;
   /** Things a rule can point at. */
-  options(of: RefKind[]): { id: number; name: string }[];
+  options(f: RefField): { id: number; name: string }[];
   nameOf(id: string | number): string;
   /** Lets the user click an object in the level. */
-  pick(of: RefKind[], done: (id: number) => void): void;
+  pick(f: RefField, done: (id: number) => void): void;
   /** Marks the arrows of a rule while the mouse is over its card. */
   hover(id: number | null): void;
 }
@@ -75,12 +75,12 @@ export function ruleCards(host: CardHost, shown: EditRule[], open: Set<number>):
     let input: HTMLElement;
     if (f.kind === 'choice') input = select(Object.entries(f.options), String(p[f.key]), f.label, set);
     else if (f.kind === 'ref') {
-      const list = host.options(f.of), now = p[f.key], lost = now !== null && now !== 'any' && !list.some((o) => o.id === now);
+      const list = host.options(f), now = p[f.key], lost = now !== null && now !== 'any' && !list.some((o) => o.id === now);
       const s = select(
         [...(now === null || lost ? [['', lost ? 'Deleted' : 'Choose…'] as [string, string]] : []), ...(f.any ? [['any', f.any] as [string, string]] : []), ...list.map((o): [string, string] => [String(o.id), o.name])],
         now === null || lost ? '' : String(now), f.label, (v) => v && set(v === 'any' ? v : Number(v)));
       s.classList.toggle('ed-missing', now === null || lost);
-      input = make('span', { className: 'ed-ref' }, s, button('⌖', 'Click it in the level', () => host.pick(f.of, set)));
+      input = make('span', { className: 'ed-ref' }, s, button('⌖', 'Click it in the level', () => host.pick(f, set)));
     } else {
       const num = f.kind === 'number';
       const i = make('input', num ? { type: 'number', min: String(f.min), max: String(f.max), step: String(f.step), value: String(p[f.key]) } : { type: 'text', maxLength: f.kind === 'text' ? RULE_LIMITS.text : RULE_LIMITS.name, value: String(p[f.key]) });

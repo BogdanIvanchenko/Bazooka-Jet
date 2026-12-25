@@ -7,6 +7,7 @@ import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
 import { TARGET_TYPES, type TargetType } from './shapes';
+import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
 export const LEVEL_VERSION = 1;
@@ -44,6 +45,8 @@ export interface WallDef {
   color: string; // #rrggbb
   glow?: GlowDef;
   trim?: false; // without the orange strip
+  strong?: true; // can't be shot to pieces
+  door?: DoorDef; // it slides, see door.ts
   tex?: TextureDef;
 }
 /** Destructible voxel object. x, z is its centre; rot counts 90° turns. */
@@ -348,6 +351,12 @@ export function parseLevel(raw: unknown): LevelData {
     if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`${at} is not a #rrggbb colour`);
     return v.toLowerCase();
   };
+  const door = (v: unknown, at: string): { door?: DoorDef } => {
+    if (v === undefined) return {};
+    const d = obj(v, at);
+    if (!DOOR_WAYS.includes(d.way as DoorWay)) throw new Error(`${at}.way “${String(d.way)}” is unknown`);
+    return { door: { way: d.way as DoorWay, secs: num(d.secs, `${at}.secs`, ...DOOR_SECS), ...(d.open === true && { open: true as const }) } };
+  };
   const off = (v: unknown) => (v === true ? { off: true as const } : {});
   const count = (k: RefKind) => {
     const v = l[({ zone: 'zones', target: 'targets', wall: 'walls', light: 'softBoxes', fire: 'fires', spring: 'springs', spawn: 'spawns' } as const)[k]];
@@ -428,6 +437,8 @@ export function parseLevel(raw: unknown): LevelData {
         ...glow(w.glow, `${at}.glow`),
         ...texture(w.tex, `${at}.tex`),
         ...(w.trim === false && { trim: false as const }),
+        ...(w.strong === true && { strong: true as const }),
+        ...door(w.door, `${at}.door`),
         ...height(w.y, at),
       };
     }),

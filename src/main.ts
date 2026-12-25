@@ -831,6 +831,7 @@ function frame() {
 
   projectiles.update(dt);
   rules.update(dt, !net.online);
+  level.updateDoors(dt, rules.players());
 
   for (let i = 0; i < pendingExplosions.length; i++) {
     const p = pendingExplosions[i];

@@ -5,7 +5,8 @@ import type { SculptDef } from '../sculpt';
 import type { BridgeDef } from '../bridges';
 import type { HoleDef, RoundDef } from '../caves';
 import { boxDepth, boxRotation } from '../light';
-import { mapRule, type RuleDef } from '../rules';
+import { turnDoor } from '../door';
+import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
 import type { EditRule } from './rulecards';
 import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type WallDef } from '../leveldata';
 
@@ -96,7 +97,7 @@ export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: 
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
-    if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.tex && { tex: i.tex }), ...at(i) });
+    if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.strong && { strong: i.strong }), ...(i.door && { door: i.door }), ...(i.tex && { tex: i.tex }), ...at(i) });
     else if (i.kind === 'target') d.targets.push({ type: i.type, x: i.x, z: i.z, rot: i.rot, ...(i.tex && { tex: i.tex }), ...at(i) });
     else if (i.kind === 'spawn') d.spawns.push({ x: i.x, z: i.z, ...at(i) });
     else if (i.kind === 'light') {
@@ -115,6 +116,9 @@ export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: 
   }
   return d;
 }
+
+/** Can a rule's field point at this item? */
+export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind) && (!f.doors || (i.kind === 'wall' && !!i.door));
 
 /** Width, height and depth of an item, metres (an area has no height of its own). */
 export function itemSize(i: Item): { x: number; y: number; z: number } {
@@ -150,7 +154,7 @@ export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
 }
 
 export function itemName(i: Item): string {
-  if (i.kind === 'wall') return 'Wall';
+  if (i.kind === 'wall') return i.door ? 'Door' : 'Wall';
   if (i.kind === 'spawn') return 'Player spawn';
   if (i.kind === 'light') return i.lantern ? 'Lantern' : 'Soft box';
   if (i.kind === 'area') return i.h > 0 ? 'Raised ground' : i.h < 0 ? 'Lowered ground' : i.tex ? 'Painted ground' : 'Selected ground';
@@ -165,6 +169,7 @@ export function turnItem(i: Item, cx: number, cz: number) {
   const dx = i.x - cx, dz = i.z - cz;
   i.x = round3(cx + dz);
   i.z = round3(cz - dx);
+  if (i.kind === 'wall') turnDoor(i);
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
   if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
