@@ -540,16 +540,20 @@ const ringPts: THREE.Vector3[] = [];
 const raycaster = new THREE.Raycaster();
 let aimTarget: VoxelTarget | null = null;
 let inTunnel = false;
+let belowBridge = false; // it would hide the player
 
 const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player
-/** Opens the view into the tunnel the player is in, and closes it again outside. */
+const BRIDGE_CUT = 2.4; // the same below a bridge
+/** Opens the view into the tunnel the player is in or below the bridge in front of them, and closes it again outside. */
 function updateCut(dt: number, pos: THREE.Vector3) {
   const roof = level.terrain.ceiling(pos.x, pos.z, 0.1, pos.y + 1);
-  inTunnel = roof < Infinity;
-  const y = Math.min(roof - 0.01, pos.y + 2.2);
-  if (inTunnel) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
-  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : 0, 8, dt);
-  if (!inTunnel && cut.r.value < 0.3) cut.r.value = 0;
+  inTunnel = roof < Infinity && !level.terrain.bridgeOver(pos.x, pos.z);
+  const head = pos.clone().setY(pos.y + 1);
+  belowBridge = !inTunnel && level.terrain.bridgeBetween(head, head.clone().addScaledVector(camera.position.clone().sub(head).normalize(), 20));
+  const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || belowBridge;
+  if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : belowBridge ? BRIDGE_CUT : 0, 8, dt);
+  if (!open && cut.r.value < 0.3) cut.r.value = 0;
   cut.at.value.copy(pos).y += 1;
 }
 
@@ -566,6 +570,14 @@ function aimPoint(): THREE.Vector3 {
     }
   }
   let best = Math.min(200, level.raycastStatic(origin, direction, 200));
+  if (belowBridge && direction.y < 0) {
+    // the same through the smaller opening in a bridge
+    const p = origin.clone().addScaledVector(direction, best), axis = new THREE.Line3(cut.at.value, camera.position);
+    if (p.y > cut.y.value && axis.closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < cut.r.value * 0.9) {
+      origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
+      best = Math.min(200, level.raycastStatic(origin, direction, 200));
+    }
+  }
   aimTarget = null;
   for (const t of level.targets) {
     const h = t.raycast(origin, direction, best);

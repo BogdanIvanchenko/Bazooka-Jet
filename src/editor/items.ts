@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { targetShape } from '../shapes';
 import type { SculptDef } from '../sculpt';
+import type { BridgeDef } from '../bridges';
 import type { HoleDef, RoundDef } from '../caves';
 import { boxDepth, boxRotation } from '../light';
 import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type WallDef } from '../leveldata';
@@ -53,11 +54,11 @@ export function areaDefs(items: Item[]): AreaDef[] {
   return items.filter((i): i is AreaItem => i.kind === 'area' && (i.h !== 0 || !!i.tex)).map((a) => ({ x: a.x, z: a.z, h: a.h, slope: a.slope, points: a.points, ...(a.tex && { tex: a.tex }) }));
 }
 
-export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, holes: HoleDef[], rounds: RoundDef[]): LevelData {
+export function toLevel(s: Settings, items: Item[], sculpt: SculptDef, bridges: BridgeDef[], holes: HoleDef[], rounds: RoundDef[]): LevelData {
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, areas: areaDefs(items), sculpt, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], lighting: s.lighting,
+    terrain: { res: s.terrainRes, areas: areaDefs(items), sculpt, bridges, holes, rounds }, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], lighting: s.lighting,
   };
   for (const i of items) {
     if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.tex && { tex: i.tex }), ...at(i) });

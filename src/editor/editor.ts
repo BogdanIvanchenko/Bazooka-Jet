@@ -9,6 +9,7 @@ import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMIT
 import { fireLight } from '../fire';
 import { TEXTURE, TEXTURES, defaultTexture, paintColor, paintNoise, type TextureDef } from '../paint';
 import { TARGET_TYPES, targetShape, type TargetType } from '../shapes';
+import { bridgeAt, nearBridge, type BridgeDef } from '../bridges';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
 import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
 import { Terrain, type Mask } from '../terrain';
@@ -99,8 +100,16 @@ const HOLE_TOOL = { tool: 'hole' as const, label: 'Hole', key: 'H', icon: '<path
 const FLAT_TOOL: (typeof BRUSHES)[number] = { tool: 'flat', label: 'Flat', key: 'V', icon: '<path d="M4 28h54v12H4z"/><path class="solid" d="M31 4v16m-6-6 6 6 6-6"/>', color: 0xffd24a, hint: 'Hold the mouse and move to bring hills down, and pits up, to the base level of the ground. Softness leaves a slope at the edge.' };
 BRUSHES.push(FLAT_TOOL);
 const HOLE_COLOR = 0xb98cff;
-type GroundTool = AreaTool | BrushMode | 'hole';
-const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL];
+/** Tools that add ground in the air. */
+type SpanTool = 'bridge' | 'rock';
+const SPAN_TOOLS: { tool: SpanTool; label: string; key: string; icon: string; hint: string }[] = [
+  { tool: 'bridge', label: 'Bridge', key: 'C', icon: '<path d="M4 12h54v26h-8C48 16 14 16 12 38H4z"/>', hint: 'Press on one hill, drag to the other and let go.' },
+  { tool: 'rock', label: 'Rock', key: 'O', icon: '<path d="M4 6h14l38 8c-14 8-26 6-36 24H4z"/>', hint: 'Press on the edge or side of a hill, drag out to where the tip should be and let go.' },
+];
+const SPAN_COLOR = 0x4fe0c0;
+const isSpan = (t: GroundTool | null): t is SpanTool => t === 'bridge' || t === 'rock';
+type GroundTool = AreaTool | BrushMode | 'hole' | SpanTool;
+const GROUND_TOOLS = [...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS];
 
 type Drag =
   | { mode: 'pan'; at: THREE.Vector3 }
@@ -121,6 +130,8 @@ type Drag =
    * `on` is the hole that was pressed on: without moving the mouse, that only selects it.
    */
   | { mode: 'bore'; hole: HoleDef; grab: Pt; before: Terrain; on: HoleDef | null }
+  /** Dragging out a bridge or rock from `from`, over the ground as it was (`view`). `on` as for holes. */
+  | { mode: 'span'; tool: SpanTool; from: [number, number, number]; def: BridgeDef | null; view: Terrain; before: Terrain; on: BridgeDef | null; add: boolean }
   | { mode: 'box'; add: boolean }
   | { mode: 'handle'; handle: Handle; item: Exclude<Handled, AreaItem>; y: number; grab: number; fixed: number };
 
@@ -149,7 +160,16 @@ export class Editor {
   private sculpt = new Sculpt();
   private holes: HoleDef[] = [];
   private rounds: RoundDef[] = []; // where hole edges were smoothed
-  private holesVersion = 0; // of both
+  private bridges: BridgeDef[] = [];
+  private holesVersion = 0; // of all three
+  private readonly selectedBridges = new Set<BridgeDef>(); // never together with anything else
+  /** Settings for the next bridge and rock. `slope` is only for rocks, degrees. */
+  private readonly spans = {
+    bridge: { w: 3, t: 1, arch: 0.5, slope: 0, soft: 0.5, rough: 0.3 },
+    rock: { w: 4, t: 1.5, arch: 0, slope: 0, soft: 0.5, rough: 0.4 },
+  };
+  private readonly spanMeshes = new Map<BridgeDef, { mesh: THREE.Mesh; key: string }>();
+  private holeSoft = 0;
   private readonly selectedHoles = new Set<HoleDef>(); // never together with selected items
   private holeSize = 4; // diameter, metres
   private holeSlope = 0; // degrees, down is negative
@@ -253,7 +273,7 @@ export class Editor {
   }
 
   get level(): LevelData {
-    return toLevel(this.set, this.items, this.sculpt.encode(), this.holes, this.rounds);
+    return toLevel(this.set, this.items, this.sculpt.encode(), this.bridges, this.holes, this.rounds);
   }
 
   open() {
@@ -290,12 +310,13 @@ export class Editor {
     this.items = itemsOf(d);
     this.sculpt = Sculpt.decode(d.terrain.sculpt);
     this.setHoles(d.terrain.holes);
+    this.setBridges(d.terrain.bridges);
     this.rounds = d.terrain.rounds.slice();
     this.selected.clear();
   }
 
   private snapshot(): string {
-    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), sculpt: this.sculpt.encode(), holes: this.holes, rounds: this.rounds });
+    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), sculpt: this.sculpt.encode(), bridges: this.bridges, holes: this.holes, rounds: this.rounds });
   }
 
   /** Call after every finished edit: records undo, saves and re-checks. */
@@ -323,11 +344,12 @@ export class Editor {
     if (s === undefined) return;
     to.push(this.last);
     this.last = s;
-    const d = JSON.parse(s) as { set: Settings; items: Item[]; sculpt: SculptDef; holes: HoleDef[]; rounds: RoundDef[] };
+    const d = JSON.parse(s) as { set: Settings; items: Item[]; sculpt: SculptDef; bridges: BridgeDef[]; holes: HoleDef[]; rounds: RoundDef[] };
     this.set = d.set;
     this.items = d.items;
     this.sculpt = Sculpt.decode(d.sculpt);
     this.setHoles(d.holes);
+    this.setBridges(d.bridges);
     this.rounds = d.rounds;
     const ids = new Set(d.items.map((i) => i.id));
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
@@ -384,6 +406,7 @@ export class Editor {
   private select(ids: Iterable<number>) {
     this.selected = new Set(ids);
     this.selectedHoles.clear();
+    this.selectedBridges.clear();
     this.dropEmpty();
     this.buildProps();
   }
@@ -394,6 +417,12 @@ export class Editor {
   }
 
   private remove() {
+    if (this.selectedBridges.size) {
+      this.setBridges(this.bridges.filter((b) => !this.selectedBridges.has(b)));
+      this.dropRounds();
+      this.commit();
+      return;
+    }
     if (this.selectedHoles.size) {
       this.setHoles(this.holes.filter((h) => !this.selectedHoles.has(h)));
       this.dropRounds();
@@ -765,6 +794,7 @@ export class Editor {
       const p = this.surfacePoint(), tool = this.groundTool;
       if (!p) return;
       if (tool === 'rect' || tool === 'lasso') this.drag = { mode: 'draw', tool, y: p.y, pts: [[p.x, p.z]] };
+      else if (isSpan(tool)) this.startSpan(p, tool, e.shiftKey);
       else if (tool !== 'hole') this.startSculpt(p);
       else if (e.shiftKey) this.selectHole(this.holeAt(), true);
       else this.startHole(p);
@@ -772,6 +802,11 @@ export class Editor {
     }
     const hit = this.pick();
     if (!hit) {
+      const bridge = this.bridgeAt(this.surfacePoint());
+      if (bridge) {
+        this.selectBridge(bridge, e.shiftKey);
+        return;
+      }
       const hole = this.openHoleAt(this.surfacePoint());
       if (hole) {
         this.selectHole(hole, e.shiftKey);
@@ -817,6 +852,8 @@ export class Editor {
       else if (Math.hypot(p.x - d.pts.at(-1)![0], p.z - d.pts.at(-1)![1]) > 0.08) d.pts.push([p.x, p.z]);
     } else if (d.mode === 'bore') {
       this.boreTo(d);
+    } else if (d.mode === 'span') {
+      this.spanTo(d);
     } else if (d.mode === 'sculpt') {
       return; // done every frame, see sculptMore
     } else if (d.mode === 'move') {
@@ -854,6 +891,7 @@ export class Editor {
       else this.commit();
     } else if (d.mode === 'draw') this.finishArea(d);
     else if (d.mode === 'bore') this.finishHole(d);
+    else if (d.mode === 'span') this.finishSpan(d);
     else if (d.mode === 'sculpt') {
       this.sculpt.settle();
       this.commit();
@@ -894,13 +932,13 @@ export class Editor {
   private dab(d: Extract<Drag, { mode: 'sculpt' }>, x: number, y: number, z: number, amount: number) {
     const b = this.brush!;
     if (b.mode === 'smooth') {
-      if (this.holes.some((h) => nearHole(h, x, y, z, b.radius))) this.roundOff(b, x, y, z, amount);
+      if (this.holes.some((h) => nearHole(h, x, y, z, b.radius)) || this.bridges.some((q) => nearBridge(q, x, y, z, b.radius))) this.roundOff(b, x, y, z, amount);
       if (d.view.hollowAt(x, z) && y < d.view.at(x, z) - 0.3) return; // in a tunnel: leave the hill above alone
     }
     this.sculpt.apply(this.brush!, x, z, amount, d.area, this.set.arena / 2, d.flat);
   }
 
-  /** Evens out the edges of holes around a point; `amount` is 0–1. */
+  /** Evens out the edges of holes and bridges around a point; `amount` is 0–1. */
   private roundOff(b: Brush, x: number, y: number, z: number, amount: number) {
     const most = roundLimit(b.radius);
     let i = this.rounds.findIndex((q) => q[3] === b.radius && q[4] === b.softness && Math.hypot(q[0] - x, q[1] - y, q[2] - z) < b.radius / 5);
@@ -957,17 +995,153 @@ export class Editor {
     this.holes = h;
     for (const q of this.selectedHoles) if (!h.includes(q)) this.selectedHoles.delete(q);
     this.holesVersion++;
-    if (!h.length) this.openTunnels = false;
+    if (!h.length && !this.bridges.length) this.openTunnels = false;
   }
 
-  /** Smoothing goes with the hole it was for. */
+  // ---------- bridges and rocks ----------
+
+  private setBridges(b: BridgeDef[]) {
+    this.bridges = b;
+    for (const q of this.selectedBridges) if (!b.includes(q)) this.selectedBridges.delete(q);
+    this.holesVersion++;
+  }
+
+  private startSpan(p: THREE.Vector3, tool: SpanTool, add: boolean) {
+    const v = 1 / this.set.terrainRes, { level } = this.host;
+    this.drag = {
+      mode: 'span', tool, def: null, view: level.view, before: level.terrain, on: this.bridgeAt(p), add,
+      from: [round3(p.x), round3(clamp(Math.round(p.y / v) * v, GROUND_MIN, GROUND_MAX)), round3(p.z)],
+    };
+  }
+
+  private spanTo(d: Extract<Drag, { mode: 'span' }>) {
+    if (!d.def && this.mouse.distanceTo(this.downAt) < 4) return;
+    const p = d.tool === 'rock' ? this.floorPoint(d.from[1]) : this.surfacePoint(d.view);
+    if (!p) return;
+    const m = this.set.arena / 2, v = 1 / this.set.terrainRes, s = this.spans[d.tool];
+    const x = clamp(p.x, -m, m), z = clamp(p.z, -m, m), len = Math.hypot(x - d.from[0], z - d.from[2]);
+    if (len < 0.5) return;
+    if (!d.def) {
+      if (this.bridges.length >= LIMITS.items) return;
+      this.select([]);
+      const { w, t, arch, soft, rough } = s;
+      d.def = { a: d.from, b: [0, 0, 0], w, t, arch, soft, rough, rock: d.tool === 'rock', seed: Math.floor(Math.random() * 1e6) };
+      this.setBridges([...this.bridges, d.def]);
+    }
+    const y = d.tool === 'rock' ? d.from[1] + Math.tan(THREE.MathUtils.degToRad(s.slope)) * len : Math.round(p.y / v) * v;
+    d.def.b = [round3(x), round3(clamp(y, GROUND_MIN, GROUND_MAX)), round3(z)];
+    this.holesVersion++;
+  }
+
+  private finishSpan(d: Extract<Drag, { mode: 'span' }>) {
+    if (!d.def) {
+      this.selectBridge(d.on, d.add);
+      return;
+    }
+    const def = d.def;
+    this.syncGround();
+    if (this.host.level.terrain.same(d.before)) {
+      this.setBridges(this.bridges.filter((b) => b !== def));
+      this.syncGround();
+      this.toast(def.rock ? 'Nothing of it sticks out. Start at the edge of a hill and drag away from it, or make it thicker.' : 'There is no gap to cross, or it is too thin to hold. Drag from one hill to another, or make it thicker.', true);
+      this.buildProps();
+      return;
+    }
+    this.selectedBridges.add(def); // so that its settings can be tuned right away
+    this.commit();
+  }
+
+  /** The bridge or rock whose surface is seen at p. */
+  private bridgeAt(p: THREE.Vector3 | null): BridgeDef | null {
+    if (!p || !this.host.level.terrain.bridgeOver(p.x, p.z)) return null;
+    const c = 1.1 / this.set.terrainRes;
+    return [...this.bridges].reverse().find((b) => [[0, 0], [c, 0], [-c, 0], [0, c], [0, -c]].some(([x, z]) => {
+      const at = bridgeAt(b, p.x + x, p.z + z);
+      return at && p.y > at[0] - c && p.y < at[1] + c;
+    })) ?? null;
+  }
+
+  private selectBridge(b: BridgeDef | null, add = false) {
+    const next = new Set(add ? this.selectedBridges : []);
+    if (b) next.has(b) ? next.delete(b) : next.add(b);
+    this.select([]);
+    for (const q of next) this.selectedBridges.add(q);
+    this.buildProps();
+  }
+
+  /** Marks the bridges that are selected or under the mouse, and shows where one would start. */
+  private syncBridges() {
+    const tool = isSpan(this.groundTool) ? this.groundTool : null;
+    const idle = !this.drag && this.overCanvas && !this.preset && (tool || (!this.groundTool && !this.pick()));
+    const p = idle ? this.surfacePoint() : null, hit = this.bridgeAt(p);
+    for (const [b, m] of this.spanMeshes) {
+      if ((b === hit || this.selectedBridges.has(b)) && m.key === JSON.stringify(b)) continue;
+      this.tubeGroup.remove(m.mesh);
+      m.mesh.geometry.dispose();
+      (m.mesh.material as THREE.Material).dispose();
+      this.spanMeshes.delete(b);
+    }
+    for (const b of new Set(hit ? [...this.selectedBridges, hit] : this.selectedBridges)) {
+      let m = this.spanMeshes.get(b);
+      if (!m) {
+        const mesh = new THREE.Mesh(spanShape(b), new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false }));
+        mesh.renderOrder = 900;
+        this.spanMeshes.set(b, (m = { mesh, key: JSON.stringify(b) }));
+        this.tubeGroup.add(mesh);
+      }
+      const mat = m.mesh.material as THREE.MeshBasicMaterial, picked = this.selectedBridges.has(b);
+      mat.color.set(picked ? 0xff9a3c : SPAN_COLOR);
+      mat.opacity = picked ? 0.2 : 0.14;
+    }
+    if (!tool) return;
+    const at = p && !hit ? p : null;
+    this.ball.visible = !!at;
+    if (!at) return;
+    this.ball.position.copy(at);
+    this.ball.scale.set(this.spans[tool].w / 2, this.spans[tool].t / 2, this.spans[tool].w / 2);
+    this.ball.material.color.set(SPAN_COLOR);
+    this.ball.material.depthTest = false;
+  }
+
+  /** Settings of the selected bridges or rocks, and of the next one. */
+  private spanFields(p: HTMLElement, tool: SpanTool | null) {
+    const sel = [...this.selectedBridges], one = sel[0], kind: SpanTool = one ? (one.rock ? 'rock' : 'bridge') : tool!;
+    const s = this.spans[kind], same = sel.filter((b) => b.rock === one.rock), all = same.length === sel.length ? sel : [];
+    p.append(el('h3', {}, one ? (sel.length === 1 ? (one.rock ? 'Rock' : 'Bridge') : `${sel.length} bridges and rocks`) : `New ${kind}`));
+    const set = (change: Partial<typeof s>) => {
+      Object.assign(s, change);
+      for (const b of all) {
+        for (const k of ['w', 't', 'arch', 'soft', 'rough'] as const) if (change[k] !== undefined) b[k] = change[k];
+        if (change.slope !== undefined) b.b[1] = round3(clamp(b.a[1] + Math.tan(THREE.MathUtils.degToRad(change.slope)) * Math.hypot(b.b[0] - b.a[0], b.b[2] - b.a[2]), GROUND_MIN, GROUND_MAX));
+      }
+      this.holesVersion++;
+    };
+    if (!one || all.length) {
+      const now = one ?? s, live = !!one;
+      this.rangeField(p, 'Width', '', now.w, LIMITS.bridgeWide, 0.5, 'm', (w) => set({ w }), live, 0.5);
+      this.rangeField(p, 'Thickness', kind === 'rock' ? 'Where it sticks out of the hill' : 'In the middle', now.t, LIMITS.bridgeThick, 0.25, 'm', (t) => set({ t }), live, 0.25);
+      if (kind === 'bridge') this.rangeField(p, 'Arch', 'How much higher the middle is', now.arch, LIMITS.bridgeArch, 0.25, 'm', (arch) => set({ arch }), live);
+      else this.rangeField(p, 'Slope', 'Whether it points up or down', one ? Math.round(THREE.MathUtils.radToDeg(Math.atan2(one.b[1] - one.a[1], Math.hypot(one.b[0] - one.a[0], one.b[2] - one.a[2])))) : s.slope, 60, 1, '°', (slope) => set({ slope }), live, -60);
+      this.rangeField(p, 'Softness', 'How far, and how much, it widens where it meets the ground', Math.round(now.soft * 100), 100, 5, '%', (v) => set({ soft: v / 100 }), live);
+      this.rangeField(p, 'Roughness', 'How uneven the rock is', Math.round(now.rough * 100), 100, 5, '%', (v) => set({ rough: v / 100 }), live);
+      if (all.some((b) => b.rough)) p.append(el('div', { className: 'ed-row' }, this.button('New shape', () => {
+        for (const b of all) b.seed = Math.floor(Math.random() * 1e6);
+        this.holesVersion++;
+        this.commit();
+      }, 'Another uneven surface')));
+    }
+    if (tool) p.append(el('div', { className: 'dim ed-loose' }, `${SPAN_TOOLS.find((t) => t.tool === tool)!.hint} Click one to select it, Shift+click for more.`));
+    if (sel.length) p.append(el('div', { className: 'ed-row ed-loose' }, this.button(sel.length === 1 ? 'Delete' : `Delete ${sel.length}`, () => this.remove(), 'Del')));
+  }
+
+  /** Smoothing goes with the hole or bridge it was for. */
   private dropRounds() {
-    this.rounds = this.rounds.filter(([x, y, z, r]) => this.holes.some((h) => nearHole(h, x, y, z, r)));
+    this.rounds = this.rounds.filter(([x, y, z, r]) => this.holes.some((h) => nearHole(h, x, y, z, r)) || this.bridges.some((b) => nearBridge(b, x, y, z, r)));
   }
 
   /** Cuts the ground above the tunnels away, or puts it back. */
   private setOpen(on: boolean) {
-    if (on && !this.holes.length) {
+    if (on && !this.holes.length && !this.bridges.length) {
       this.toast('There are no tunnels yet. Bore one with the Hole tool (H).', true);
       return;
     }
@@ -1003,7 +1177,7 @@ export class Editor {
     for (let z = -r; z <= r + 1e-6; z += r / 6)
       for (let x = -r; x <= r + 1e-6; x += r / 6) if (x * x + z * z <= r * r + 1e-6) low = Math.min(low, t.under(p.x + x, p.z + z, p.y + 0.01));
     const v = 1 / this.set.terrainRes, floor = Math.round(Math.max(low, p.y - HOLE_RISE * r) / v) * v;
-    return { r, points: [[round3(p.x), round3(clamp(floor, GROUND_MIN, GROUND_MAX)), round3(p.z)]] };
+    return { r, ...(this.holeSoft && { soft: this.holeSoft }), points: [[round3(p.x), round3(clamp(floor, GROUND_MIN, GROUND_MAX)), round3(p.z)]] };
   }
 
   private startHole(p: THREE.Vector3) {
@@ -1190,7 +1364,7 @@ export class Editor {
     const { level } = this.host;
     // Only the ground comes from the game level; objects are drawn by the editor.
     if (!this.groundKey || level.arena !== this.set.arena / 2 || level.data.border !== this.set.border) level.load({ ...emptyLevel(), arena: this.set.arena, border: this.set.border });
-    level.setTerrain({ res: this.set.terrainRes, areas, sculpt: {}, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels);
+    level.setTerrain({ res: this.set.terrainRes, areas, sculpt: {}, bridges: this.bridges, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels);
     this.groundKey = key;
     this.patchKey = this.airKey = '';
   }
@@ -1282,7 +1456,7 @@ export class Editor {
     const area = GROUND_TOOLS.find((a) => e.code === `Key${a.key}`);
     if (p) this.setPreset(p === this.preset ? null : p);
     else if (area) this.setGroundTool(area.tool === this.groundTool ? null : area.tool);
-    else if (e.code === 'Escape') this.selectedHoles.size ? this.select([]) : this.preset || this.groundTool ? this.setGroundTool(null) : this.select([]);
+    else if (e.code === 'Escape') this.selectedHoles.size || this.selectedBridges.size ? this.select([]) : this.preset || this.groundTool ? this.setGroundTool(null) : this.select([]);
     else if (e.code === 'Delete' || e.code === 'Backspace') this.remove();
     else if (e.code === 'KeyR') this.rotate();
     else if (e.code === 'KeyT') this.toggleTop();
@@ -1386,6 +1560,7 @@ export class Editor {
     this.syncGround();
     this.syncPatch();
     this.syncHoles();
+    this.syncBridges();
     this.syncObjects();
     this.syncAir();
     const o = this.outlines;
@@ -1414,7 +1589,7 @@ export class Editor {
         if (!this.selected.has(hit.item.id)) o.add(hit.item, 0xe6e9ee, this.groundAt(hit.item));
       } else {
         const area = this.areaAt(this.surfacePoint());
-        if (this.openHoleAt(this.surfacePoint())) cursor = 'pointer';
+        if (this.bridgeAt(this.surfacePoint()) || this.openHoleAt(this.surfacePoint())) cursor = 'pointer';
         else if (area) cursor = this.selected.has(area.id) ? 'ns-resize' : 'pointer';
       }
     }
@@ -1602,6 +1777,7 @@ export class Editor {
       this.rangeField(p, 'Size', 'Width of the hole', this.holeSize, 12, 0.5, 'm', (v) => (this.holeSize = v), false, 3);
       this.rangeField(p, 'Slope', 'How steeply the hole goes up or down while you drag; 0 stays level', this.holeSlope, 30, 5, '°', (v) => (this.holeSlope = v), false, -30);
       p.append(el('div', { className: 'dim' }, 'Press on a hillside and drag into it. The hole follows the mouse, also inside the hill. Click a hole to select it, Shift+click for more.'));
+      this.holeSoftField(p);
       this.holeRow(p);
       const clear = this.button('Remove all holes', () => {
         this.setHoles([]);
@@ -1612,8 +1788,13 @@ export class Editor {
       p.append(el('div', { className: 'ed-row' }, clear));
       return;
     }
+    if (isSpan(this.groundTool) || this.selectedBridges.size) {
+      this.spanFields(p, isSpan(this.groundTool) ? this.groundTool : null);
+      return;
+    }
     if (this.selectedHoles.size) {
       p.append(el('h3', {}, this.selectedHoles.size === 1 ? 'Hole' : `${this.selectedHoles.size} holes`));
+      this.holeSoftField(p);
       this.holeRow(p);
       return;
     }
@@ -1945,6 +2126,19 @@ export class Editor {
     colour('Background', 'Around the level, and the colour of the distance', 'background');
   }
 
+  /** For the selected holes, or else the next one. */
+  private holeSoftField(p: HTMLElement) {
+    const sel = [...this.selectedHoles];
+    this.rangeField(p, 'Edge softness', 'How much the hole widens where it comes out of the hill. Inside it keeps its size', Math.round((sel.length ? sel[0].soft ?? 0 : this.holeSoft) * 100), 100, 5, '%', (v) => {
+      this.holeSoft = v / 100;
+      for (const h of sel) {
+        if (v) h.soft = v / 100;
+        else delete h.soft;
+      }
+      if (sel.length) this.holesVersion++;
+    }, !!sel.length);
+  }
+
   /** Button for the selected holes. */
   private holeRow(parent: HTMLElement) {
     const n = this.selectedHoles.size;
@@ -2070,7 +2264,7 @@ export class Editor {
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
-      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : 'Sculpt ground: '}${a.label.toLowerCase()} (${a.key})`);
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : 'Sculpt ground: '}${a.label.toLowerCase()} (${a.key})`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
       b.append(el('span', {}, a.label), el('kbd', {}, a.key));
       (area ? this.areaTiles : this.brushTiles).append(b);
@@ -2118,6 +2312,19 @@ const outlineKey = (a: AreaItem) => `${a.x}/${a.z}/${a.points.join()}`;
 
 const slopeFor = (points: Pt[], softness: number) => (softness > 0 ? round3(Math.min(LIMITS.slopeMax, loopDepth(points) * softness)) : 0);
 const softnessOf = (a: AreaItem) => (a.slope > 0 ? Math.min(1, a.slope / Math.min(LIMITS.slopeMax, Math.max(0.01, loopDepth(a.points)))) : 0);
+
+/** Rough shape of a bridge or rock, for marking it. */
+function spanShape(d: BridgeDef): THREE.BufferGeometry {
+  const a = new THREE.Vector3(d.a[0], 0, d.a[2]), b = new THREE.Vector3(d.b[0], 0, d.b[2]), dir = b.clone().sub(a), len = dir.length();
+  const g = new THREE.TubeGeometry(new THREE.LineCurve3(a, b) as unknown as THREE.Curve<THREE.Vector3>, 24, 1, 14), v = g.getAttribute('position'), p = new THREE.Vector3();
+  for (let i = 0; i < v.count; i++) {
+    p.fromBufferAttribute(v, i);
+    const u = clamp(((p.x - a.x) * dir.x + (p.z - a.z) * dir.z) / (len * len), 0, 1), thin = d.rock ? 0.12 + 0.88 * (1 - u) ** 0.7 : 1;
+    const x = a.x + dir.x * u, z = a.z + dir.z * u, y = d.a[1] + (d.b[1] - d.a[1]) * u + d.arch * 4 * u * (1 - u) - (d.t * thin) / 2;
+    v.setXYZ(i, x + (p.x - x) * (d.w / 2) * thin, y + p.y * (d.t / 2) * thin, z + (p.z - z) * (d.w / 2) * thin);
+  }
+  return g;
+}
 
 /** Shape of a hole, for showing where it runs. */
 function tube(h: HoleDef): THREE.BufferGeometry {

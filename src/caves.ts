@@ -6,6 +6,7 @@
 export interface HoleDef {
   r: number;
   points: [number, number, number][];
+  soft?: number; // 0–1: how much it widens where it comes out of the ground
 }
 
 /**
@@ -55,6 +56,16 @@ export function openColumn(top: number, gaps: Gaps): { h: number; caves: Gaps | 
   return { h, caves: k >= 0 ? gaps.slice(0, k + 2) : null };
 }
 
+/** Gaps without the heights from–to. */
+export function fillGap(g: Gaps, from: number, to: number): Gaps {
+  const out: Gaps = [];
+  for (let k = 0; k < g.length; k += 2) {
+    if (g[k] < from) out.push(g[k], Math.min(g[k + 1], from));
+    if (g[k + 1] > to) out.push(Math.max(g[k], to), g[k + 1]);
+  }
+  return out;
+}
+
 export const sameGaps = (a?: Gaps, b?: Gaps) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
 
 interface Raster {
@@ -64,9 +75,14 @@ interface Raster {
 }
 const cache = new WeakMap<HoleDef, Raster>();
 
-/** What the holes take out of a square grid of n × n columns, `res` per metre. */
-export function holeGaps(holes: HoleDef[], half: number, res: number, n: number): Map<number, Gaps> {
+/** What the holes take out of a square grid of n × n columns with the heights h, `res` per metre. */
+export function holeGaps(holes: HoleDef[], half: number, res: number, n: number, h: Float32Array): Map<number, Gaps> {
   const all = new Map<number, Gaps>();
+  const take = (i: number, from: number, to: number) => {
+    const g = all.get(i);
+    if (g) addGap(g, from, to);
+    else all.set(i, [from, to]);
+  };
   for (const hole of holes) {
     const key = `${half}/${res}`;
     let r = cache.get(hole);
@@ -77,8 +93,50 @@ export function holeGaps(holes: HoleDef[], half: number, res: number, n: number)
       if (!g) all.set(i, gaps.slice());
       else for (let k = 0; k < gaps.length; k += 2) addGap(g, gaps[k], gaps[k + 1]);
     }
+    if (hole.soft) flare(hole, hole.soft, half, res, n, h, take);
   }
   return all;
+}
+
+/** Rounds the edges off where a hole comes out of the ground: it widens there like a trumpet. */
+function flare({ r, points }: HoleDef, soft: number, half: number, res: number, n: number, h: Float32Array, take: (i: number, from: number, to: number) => void) {
+  const step = Math.min(0.25, 1 / res), path: { x: number; y: number; z: number; dx: number; dz: number; real: boolean }[] = [];
+  const line = (a: number[], b: number[], real: boolean) => {
+    const len = Math.hypot(b[0] - a[0], b[2] - a[2]), m = Math.ceil(len / step);
+    for (let i = 0; i < m; i++) path.push({ x: a[0] + ((b[0] - a[0]) * i) / m, y: a[1] + ((b[1] - a[1]) * i) / m, z: a[2] + ((b[2] - a[2]) * i) / m, dx: (b[0] - a[0]) / len, dz: (b[2] - a[2]) / len, real });
+  };
+  // a bit further than both ends, to see if the hole starts right at the edge of a hill
+  const past = (a: number[], b: number[]) => {
+    const len = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1;
+    return [b[0] + ((b[0] - a[0]) / len) * r * 1.5, b[1], b[2] + ((b[2] - a[2]) / len) * r * 1.5];
+  };
+  const last = points.length - 1;
+  if (last < 1) return;
+  line(past(points[1], points[0]), points[0], false);
+  for (let i = 0; i < last; i++) line(points[i], points[i + 1], true);
+  line(points[last], past(points[last - 1], points[last]), false);
+  const index = (v: number) => Math.floor((v + half) * res);
+  const covered = path.map((p) => {
+    const ix = index(p.x), iz = index(p.z);
+    return ix >= 0 && iz >= 0 && ix < n && iz < n && h[ix + n * iz] > p.y + (1 + HOLE_RISE) * r;
+  });
+  const wide = soft * r, deep = wide * 1.5;
+  // steps to the nearest mouth, from both sides
+  const away = new Float32Array(path.length).fill(Infinity);
+  for (let i = 1; i < path.length; i++) away[i] = covered[i] !== covered[i - 1] ? 0 : away[i - 1] + step;
+  for (let i = path.length - 2; i >= 0; i--) away[i] = Math.min(away[i], covered[i] !== covered[i + 1] ? 0 : away[i + 1] + step);
+  path.forEach((p, i) => {
+    if (away[i] > (covered[i] ? deep : 2 * r + wide)) return;
+    const more = covered[i] ? wide * (1 - Math.sqrt(1 - (1 - away[i] / deep) ** 2)) : wide, R = r + more, y = p.y + HOLE_RISE * R;
+    if (more < 0.5 / res) return;
+    for (let iz = Math.max(0, index(p.z - R)); iz <= Math.min(n - 1, index(p.z + R)); iz++)
+      for (let ix = Math.max(0, index(p.x - R)); ix <= Math.min(n - 1, index(p.x + R)); ix++) {
+        const ox = (ix + 0.5) / res - half - p.x, oz = (iz + 0.5) / res - half - p.z, side = Math.abs(ox * p.dz - oz * p.dx);
+        if (side >= R || Math.abs(ox * p.dx + oz * p.dz) > step + 0.1 * side) continue; // only a slice, so that it doesn't bulge
+        const tall = Math.sqrt(R * R - side * side), from = Math.round(Math.max(p.y, y - tall) * res) / res, to = Math.round((y + tall) * res) / res;
+        if (to > from) take(ix + n * iz, from, to);
+      }
+  });
 }
 
 /** Moves the ball from the point before `to` to `to`. */

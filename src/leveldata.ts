@@ -1,3 +1,4 @@
+import type { BridgeDef } from './bridges';
 import type { HoleDef, RoundDef } from './caves';
 import defaultJson from './levels/default.json';
 import demoJson from './levels/demo.json';
@@ -7,7 +8,7 @@ import { TARGET_TYPES, type TargetType } from './shapes';
 
 export const LEVEL_VERSION = 1;
 /** Limits enforced on every level file, metres. */
-export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12 };
+export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12 };
 /** Voxels per metre that can be chosen. */
 export const TERRAIN_RES = [1, 2, 4, 8];
 export const OBJECT_RES = [4, 6, 8, 12, 16, 24];
@@ -225,6 +226,7 @@ export interface TerrainDef {
   res: number; // voxels per metre
   areas: AreaDef[];
   sculpt: SculptDef; // hand-sculpted heights, on top of the areas
+  bridges: BridgeDef[]; // bridges and rocks in the air
   holes: HoleDef[]; // tunnels and caves, taken out of all that
   rounds: RoundDef[]; // where their edges were smoothed
 }
@@ -328,10 +330,28 @@ export function parseLevel(raw: unknown): LevelData {
         };
       }),
       sculpt: Sculpt.decode(sculpt as SculptDef).encode(), // checks it too
+      bridges: list(ground.bridges ?? [], 'terrain.bridges', (b, at) => {
+        const point = (q: unknown, what: string): [number, number, number] => {
+          if (!Array.isArray(q) || q.length !== 3) throw new Error(`${what} is not an [x, y, z] triple`);
+          return [num(q[0], what, -C, C), num(q[1], what, GROUND_MIN, GROUND_MAX), num(q[2], what, -C, C)];
+        };
+        return {
+          a: point(b.a, `${at}.a`),
+          b: point(b.b, `${at}.b`),
+          w: num(b.w, `${at}.w`, 0.5, LIMITS.bridgeWide),
+          t: num(b.t, `${at}.t`, 0.25, LIMITS.bridgeThick),
+          arch: num(b.arch ?? 0, `${at}.arch`, 0, LIMITS.bridgeArch),
+          soft: num(b.soft ?? 0, `${at}.soft`, 0, 1),
+          rough: num(b.rough ?? 0, `${at}.rough`, 0, 1),
+          rock: b.rock === true,
+          seed: num(b.seed ?? 0, `${at}.seed`, 0, 1e6),
+        };
+      }),
       holes: list(ground.holes ?? [], 'terrain.holes', (h, at) => {
         if (!Array.isArray(h.points) || !h.points.length || h.points.length > LIMITS.points) throw new Error(`${at}.points needs 1 to ${LIMITS.points} points`);
         return {
           r: num(h.r, `${at}.r`, LIMITS.holeMin, LIMITS.holeMax),
+          ...(h.soft ? { soft: num(h.soft, `${at}.soft`, 0, 1) } : {}),
           points: h.points.map((q: unknown, i): [number, number, number] => {
             const what = `${at}.points[${i}]`;
             if (!Array.isArray(q) || q.length !== 3) throw new Error(`${what} is not an [x, y, z] triple`);
@@ -419,5 +439,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], lighting: defaultLighting() };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, bridges: [], holes: [], rounds: [] }, walls: [], targets: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], lighting: defaultLighting() };
 }

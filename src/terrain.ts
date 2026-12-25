@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { AreaDef, TerrainDef } from './leveldata';
-import { addGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
+import { addBridges } from './bridges';
+import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
 import { paintColor, paintNoise, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
@@ -11,16 +12,6 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculp
 export const DIG_DEPTH = 1.25;
 const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
 const DIG_SQUASH = 0.5; // craters are this much flatter than the blast that made them
-
-/** Gaps without the heights from–to. */
-function fillGap(g: Gaps, from: number, to: number): Gaps {
-  const out: Gaps = [];
-  for (let k = 0; k < g.length; k += 2) {
-    if (g[k] < from) out.push(g[k], Math.min(g[k + 1], from));
-    if (g[k + 1] > to) out.push(Math.max(g[k], to), g[k + 1]);
-  }
-  return out;
-}
 
 /** Which cells an area covers, and how much of its height each one gets (0–1). */
 export interface Mask {
@@ -37,7 +28,9 @@ export interface Mask {
  * heights come on top and the sum is rounded to whole voxels. Without either it is
  * the flat floor at y = 0.
  *
- * Holes make columns hollow: `h` is always the topmost surface, and `caves` lists the
+ * Bridges add ground in the air on top of all that.
+ *
+ * Holes and bridges make columns hollow: `h` is always the topmost surface, and `caves` lists the
  * closed gaps below it. Nothing floats: ground that a hole cuts off completely is gone.
  */
 export class Terrain {
@@ -49,6 +42,8 @@ export class Terrain {
   /** Painted colour of every column (RGB, and how much of it), if there is any. */
   paint: Uint8Array<ArrayBuffer> | null = null;
   private readonly caves = new Map<number, Gaps>();
+  /** Columns with a bridge over them. */
+  private readonly bridged = new Set<number>();
   /** Damage, once there is any. */
   private damage: {
     base: Float32Array;
@@ -92,8 +87,16 @@ export class Terrain {
       if (this.h[i]) flat = false;
     }
     this.flat = flat;
-    if (!def.holes?.length) return;
-    for (const [i, gaps] of holeGaps(def.holes, this.half, def.res, this.n)) this.setColumn(i, this.h[i], gaps);
+    if (!def.holes?.length && !def.bridges?.length) return;
+    const all = addBridges(def.bridges ?? [], this.h, this.half, def.res, this.n, limit);
+    if (def.bridges?.length) this.flat = false;
+    for (const i of all.keys()) this.bridged.add(i);
+    for (const [i, gaps] of holeGaps(def.holes ?? [], this.half, def.res, this.n, this.h)) {
+      const g = all.get(i);
+      if (g) for (let k = 0; k < gaps.length; k += 2) addGap(g, gaps[k], gaps[k + 1]);
+      else all.set(i, gaps);
+    }
+    for (const [i, gaps] of all) this.setColumn(i, this.h[i], gaps);
     if (def.rounds?.length) this.round(def.rounds);
     this.dropLoose();
   }
@@ -309,6 +312,20 @@ export class Terrain {
   /** Is there a tunnel or cave below this point? */
   hollowAt(x: number, z: number): boolean {
     return this.caves.has(this.cellAt(x, z));
+  }
+
+  /** Is a bridge or a rock hanging over this point, or right beside it? */
+  bridgeOver(x: number, z: number): boolean {
+    const c = this.cell;
+    return this.bridged.size > 0 && [[0, 0], [c, 0], [-c, 0], [0, c], [0, -c]].some(([ox, oz]) => this.bridged.has(this.cellAt(x + ox, z + oz)));
+  }
+
+  /** Does a bridge stand between these two points? */
+  bridgeBetween(a: THREE.Vector3, b: THREE.Vector3): boolean {
+    if (!this.bridged.size) return false;
+    const n = Math.ceil(a.distanceTo(b) / 0.2), p = new THREE.Vector3();
+    for (let i = 0; i <= n; i++) if (this.bridged.has(this.cellAt(p.lerpVectors(a, b, i / n).x, p.z)) && this.solid(p)) return true;
+    return false;
   }
 
   /** The same ground with the tunnels cut open from above and the hills around them sloped back, to look into them. */

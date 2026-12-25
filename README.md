@@ -51,6 +51,8 @@ level, and once more returns to the editor with the level undamaged.
 | Drag selected ground up or down | Raise or dig it (its white handle moves it sideways) |
 | B / N / M / V, then hold the mouse on the ground | Sculpt: raise / lower / smooth / flat |
 | H, then drag into a hillside | Bore a hole or tunnel |
+| C, then drag from one hill to another | Bridge |
+| O, then drag away from the edge of a hill | Protruding rock |
 | Click a hole, Shift+click for more, then Del | Select and remove holes |
 | Click, Shift+click, drag a box | Select |
 | Drag | Move (hold Alt to ignore the grid) |
@@ -85,7 +87,14 @@ and drag out the other side for a tunnel. Its floor starts level with the ground
 *Size* is its width (3–12 m) and *Slope* how steeply it goes up or down while you drag. On flat
 ground, set the slope below 0. While the tool is selected, all holes show through the ground
 and a click selects one even inside a hill; without the tool, click its opening.
-Ground that holes cut off completely disappears.
+Ground that holes cut off completely disappears. *Edge softness* widens a hole like a trumpet where it comes out of the hill;
+it can also be changed later, for the selected holes.
+
+**Bridges and rocks.** A bridge joins the two points it is dragged between, at their heights. A rock sticks out from where the drag
+starts and gets thinner towards its tip. *Width*, *Thickness*, *Arch* (bridges) or *Slope* (rocks), *Softness* (how much the ends widen
+into the hill) and *Roughness* apply to the next one, and to those selected: click one to select it, Del removes it. *New shape* rolls the
+unevenness again. The *Smooth* tool works on them too. Players can walk over and under them, water runs through below, and shots
+break them: what is cut off falls. The other sculpting tools change the ground below, not the bridge.
 
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
 away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
@@ -168,6 +177,8 @@ exported level to change it for everyone.
   used for the mesh, collisions, shots and particles. Fire and blasts dig craters, at most
   1.25 m (`DIG_DEPTH`) below the floor or the bottom of a pit, so players can jump out. Columns above
   a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
+- **Bridges and rocks**: `src/bridges.ts` gives the bottom and top of one at any place; the ground adds them before the holes are cut. The view
+  opens where one would hide the player (`updateCut` in `src/main.ts`).
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
   ground under it from breaking.
