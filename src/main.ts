@@ -264,6 +264,7 @@ interface Remote {
   yaw: number;
   moving: boolean;
   a: number;
+  crouch: boolean;
 }
 const remotes = new Map<number, Remote>();
 const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -274,7 +275,7 @@ function addRemote(id: number, color: number) {
   const at = level.spawnPoint(id);
   ch.root.position.copy(at);
   scene.add(ch.root);
-  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0 });
+  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, crouch: false });
 }
 
 function clearRemotes() {
@@ -345,7 +346,7 @@ net.onMessage = (m: NetMsg) => {
     case 'state': {
       const r = remotes.get(m.from);
       if (!r) break;
-      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0 });
+      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, crouch: !!m.k });
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
       if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
       r.ch.torch = typeof m.f === 'number' ? m.f : null;
@@ -541,6 +542,8 @@ addEventListener('keydown', (e) => {
   if (mode === 'edit') return;
   keys.add(e.code);
   if (e.code === 'Space') e.preventDefault();
+  // with Ctrl held the browser would save, reload, or add a bookmark; Ctrl+W and a few others it gives away only in full screen, see below
+  if (e.ctrlKey && keys.has('ControlLeft') && !e.shiftKey && /^(Key|Digit)/.test(e.code)) e.preventDefault();
   if (e.repeat) return;
   if (e.code === 'Space') jumpRequest = true;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftRequest = true;
@@ -555,6 +558,27 @@ addEventListener('keydown', (e) => {
     if (net.online) net.send({ t: 'reset' });
     else startOver();
   }
+});
+// In full screen, Chrome and Edge let a page have Ctrl+W, Ctrl+1 and so on, if its address is localhost or https
+const fullBtn = document.getElementById('full-btn') as HTMLButtonElement;
+type KeyLock = { lock?(codes: string[]): Promise<void>; unlock?(): void };
+const keyboard = (navigator as Navigator & { keyboard?: KeyLock }).keyboard;
+fullBtn.addEventListener('click', async () => {
+  fullBtn.blur();
+  try {
+    if (document.fullscreenElement) return await document.exitFullscreen();
+    await document.documentElement.requestFullscreen();
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyZ', 'KeyN', 'KeyT', 'Digit1', 'Digit2']);
+  } catch { /* the browser doesn't allow it: all goes on as before */ }
+});
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  fullBtn.textContent = on ? 'Leave full screen' : 'Full screen';
+  if (!on) keyboard?.unlock?.();
+});
+// else Ctrl+W closes the page, and W is the way ahead: then the browser asks first
+addEventListener('beforeunload', (e) => {
+  if (mode !== 'edit' && keys.has('ControlLeft')) e.preventDefault();
 });
 addEventListener('keyup', (e) => {
   keys.delete(e.code);
@@ -587,12 +611,13 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 let wheelAcc = 0;
 addEventListener('wheel', (e) => {
   if (mode === 'edit') return;
+  if (e.ctrlKey) e.preventDefault(); // no zoom
   wheelAcc += e.deltaY;
   if (Math.abs(wheelAcc) < 40) return; // trackpads send many tiny steps
   const n = guns.length;
   selectWeapon((slot + (wheelAcc > 0 ? 1 : n - 1)) % n);
   wheelAcc = 0;
-}, { passive: true });
+}, { passive: false });
 
 // ---------- crosshair "X" + aim line ----------
 function crossTexture(): THREE.Texture {
@@ -714,7 +739,7 @@ function aimPoint(): THREE.Vector3 {
     origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
     if (level.terrain.solid(origin)) {
       aimTarget = null; // on the rock beside the tunnel: aim at it, level with the gun
-      return origin.addScaledVector(direction, Math.max(0, (player.root.position.y + 1.1 - origin.y) / direction.y));
+      return origin.addScaledVector(direction, Math.max(0, (muzzle.y - origin.y) / direction.y));
     }
   }
   let best = Math.min(200, level.raycastStatic(origin, direction, 200));
@@ -756,7 +781,7 @@ function nadeThrow(pos: THREE.Vector3) {
     to.set(pos.x + flat.x, -Infinity, pos.z + flat.y);
   }
   to.y = Math.max(to.y, level.terrain.under(to.x, to.z, Number.isFinite(to.y) ? to.y : pos.y + 1) + 0.12);
-  const from = muzzle.clone().setY(pos.y + 1.4);
+  const from = muzzle.clone().setY(pos.y + (motor.crouching ? 0.95 : 1.4));
   return { from, to, T: nadeFlightTime(flat.length()) };
 }
 
@@ -914,8 +939,9 @@ function frame() {
   );
   if (mv.lengthSq() > 0) mv.normalize();
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
+  motor.crouch = keys.has('ControlLeft');
   if (jumpRequest) motor.jump(pos);
-  if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing);
+  if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
   jumpRequest = shiftRequest = false;
   const falling = motor.vy;
   motor.update(dt, pos, mv, facing, onRam);
@@ -930,13 +956,13 @@ function frame() {
   // aim (while sliding the body faces the slide)
   aim = aimPoint();
   player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
-  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding });
+  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, crouch: motor.crouching });
   player.muzzle(muzzle);
   // the flashlight stays on this side of a wall right in front
-  const chest = new THREE.Vector3(pos.x, pos.y + 1.3, pos.z), ahead = aim.clone().sub(chest).normalize();
+  const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z), ahead = aim.clone().sub(chest).normalize();
   player.torch = torch ? THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-ahead.y, -1, 1))) : null;
   const flat = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
-  const torchReach = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 0.8) - 0.12, 0.05, 0.45) : 0.45;
+  const torchReach = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 1.2) - 0.12, 0.05, 1) : 1;
 
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
@@ -1015,7 +1041,7 @@ function frame() {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     r.ch.yaw += dy * k;
     wade(p, r.moving, dt);
-    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3 });
+    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, crouch: r.crouch });
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake
@@ -1054,7 +1080,7 @@ function frame() {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.crouching && { k: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

@@ -9,6 +9,8 @@ export const MOVE = {
   sprintCooldown: 3, // s after a sprint ends
   jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
   gravity: 24,
+  crouchMul: 0.45, // of the walking speed
+  crouchTall: 1.05, // m of room a crouching body needs
   landWindow: 0.35, // s after landing in which Shift slides instead of sprinting
   slideTime: 0.6,
   slideSpeed: 15, // m/s at the start of a slide …
@@ -43,6 +45,10 @@ export class Motor {
   private slideBuffer = 0;
   /** Metres the last update moved the player straight up or down by walking over steps. */
   stepped = 0;
+  /** Crouches, or has to because there is no room to stand up. */
+  crouching = false;
+  /** Wants to crouch: Ctrl is held. */
+  crouch = false;
 
   constructor(private level: Level) {}
 
@@ -51,8 +57,25 @@ export class Motor {
     const r = PLAYER_RADIUS;
     // into deep water: only for someone who is in it already
     if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
-    if (!this.level.blocked(x, z, r, pos.y)) return true;
-    return this.level.blocked(pos.x, pos.z, r, pos.y) && !this.level.blocked(x, z, r * 0.6, pos.y);
+    if (!this.level.blocked(x, z, r, pos.y, this.tall)) return true;
+    return this.level.blocked(pos.x, pos.z, r, pos.y, this.tall) && !this.level.blocked(x, z, r * 0.6, pos.y, this.tall);
+  }
+
+  private get tall() {
+    return this.crouching ? MOVE.crouchTall : BODY;
+  }
+
+  /** Is there something right above a crouching body? */
+  private roofed(pos: THREE.Vector3): boolean {
+    const r = PLAYER_RADIUS * 0.6;
+    return this.level.blocked(pos.x, pos.z, r, pos.y) && !this.level.blocked(pos.x, pos.z, r, pos.y, this.tall);
+  }
+
+  /** Stands up to jump or slide. False if there is no room. */
+  private standUp(pos: THREE.Vector3): boolean {
+    if (this.crouching && this.roofed(pos)) return false;
+    this.crouching = false;
+    return true;
   }
 
   /** Forgets all motion and cooldowns (new level, respawn). */
@@ -60,6 +83,7 @@ export class Motor {
     this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
     this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
     this.grounded = true;
+    this.crouch = this.crouching = false;
   }
 
   get sliding() {
@@ -71,21 +95,22 @@ export class Motor {
 
   /** From a hole that was shot into the ground, as high as its rim if need be. */
   jump(pos: THREE.Vector3) {
-    if (!this.grounded || this.sliding) return;
+    if (!this.grounded || this.sliding || !this.standUp(pos)) return;
     const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
     this.vy = Math.max(MOVE.jumpSpeed, deep ? Math.sqrt(2 * MOVE.gravity * (deep + 0.45)) : 0);
     this.grounded = false;
   }
 
   /** Shift: slide if we just landed, else sprint. `dir` is the move (or facing) direction. */
-  shift(dir: THREE.Vector2) {
-    if (this.sliding) return;
+  shift(dir: THREE.Vector2, pos: THREE.Vector3) {
+    if (this.sliding || !this.standUp(pos)) return;
     if (this.grounded && this.landWindow > 0) this.startSlide(dir);
     else if (!this.grounded) this.slideBuffer = 0.2; // pressed a moment before touching down
-    else if (this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = MOVE.sprintTime;
+    else if (!this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = MOVE.sprintTime;
   }
 
   private startSlide(dir: THREE.Vector2) {
+    this.crouching = false;
     this.slideDir.copy(dir).normalize();
     this.slideLeft = MOVE.slideTime;
     this.slideMul = 1;
@@ -104,6 +129,7 @@ export class Motor {
    */
   update(dt: number, pos: THREE.Vector3, move: THREE.Vector2, facing: THREE.Vector2, onRam: (h: RamHit) => void) {
     const r = PLAYER_RADIUS;
+    this.crouching = (this.crouch && this.grounded && !this.sliding) || (this.crouching && this.roofed(pos));
     this.landWindow = Math.max(0, this.landWindow - dt);
     this.slideBuffer = Math.max(0, this.slideBuffer - dt);
     this.ramCd = Math.max(0, this.ramCd - dt);
@@ -121,7 +147,7 @@ export class Motor {
       vx = this.slideDir.x * sp;
       vz = this.slideDir.y * sp;
     } else if (move.lengthSq() > 0) {
-      const sp = this.speed * (this.sprinting ? MOVE.sprintMul : 1);
+      const sp = this.speed * (this.crouching ? MOVE.crouchMul : this.sprinting ? MOVE.sprintMul : 1);
       vx = move.x * sp;
       vz = move.y * sp;
     }
@@ -176,7 +202,7 @@ export class Motor {
       const from = pos.y;
       pos.y += this.vy * dt;
       if (this.vy > 0) {
-        const top = this.level.terrain.ceiling(pos.x, pos.z, r, from + 1) - BODY;
+        const top = this.level.terrain.ceiling(pos.x, pos.z, r, from + 1) - this.tall;
         if (pos.y > top) {
           pos.y = Math.max(from, top); // bumped the head
           this.vy = 0;

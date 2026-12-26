@@ -22,6 +22,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
+| Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | Left mouse (hold) | Fire the current gun |
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
@@ -241,6 +242,10 @@ exported level to change it.
   builds a level from it, and `src/editor/` is the editor.
 - **Rules**: `src/rules.ts` lists all triggers, conditions and actions with their settings; the file format, the cards and the titles come from that list.
   `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
+- **Characters**: `src/body.ts` describes a man with round shapes, cuts him into 2.2 cm voxels once and hangs them on bones. `src/character.ts` moves the
+  bones: how it steps follows from how the character really moves, so feet don't slip, and knees and elbows are worked out from where feet and hands have
+  to be. Every player's computer does this by itself. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
+  elsewhere the browser asks first.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
   used for the mesh, collisions, shots and particles. Fire and blasts dig craters down to the

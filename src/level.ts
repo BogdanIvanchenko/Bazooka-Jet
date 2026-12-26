@@ -477,19 +477,19 @@ export class Level {
   }
 
   /**
-   * True if a body standing at height `feet` with its circle at (x,z) overlaps
+   * True if a body of height `tall` standing at height `feet` with its circle at (x,z) overlaps
    * higher ground, walls, cover or a target's voxels. Anything lower than feet + STEP is
    * stepped over (or stood on), so jumping clears cover.
    */
-  blocked(x: number, z: number, r: number, feet = 0): boolean {
-    let head = feet + BODY;
+  blocked(x: number, z: number, r: number, feet = 0, tall = BODY): boolean {
+    let head = feet + tall;
     if (this.terrain.hollow) head += Math.max(0, this.terrain.highest(x, z, r * 0.6, feet + STEP) - feet); // stepping up needs headroom
     if (this.terrain.blocks(x, z, r, feet + STEP, head)) return true;
     for (const s of this.solids)
       if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
-    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
-    for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
-    for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + BODY)) return true;
+    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
+    for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
+    for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
     return false;
   }
 
