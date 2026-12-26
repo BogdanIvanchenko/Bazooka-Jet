@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cutaway } from './cutaway';
+import { GrassMotion, type Tuft, type Walker } from './grass';
 import type { LevelData } from './leveldata';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
@@ -136,14 +136,6 @@ function tuft(): THREE.BufferGeometry {
   return g;
 }
 
-interface Tuft {
-  x: number;
-  y: number;
-  z: number;
-  mesh: THREE.InstancedMesh;
-  i: number;
-  patch: number;
-}
 const NONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 /** Everything that was painted or drawn on the ground: rocks, grass and walls. Grass is only for the eye. */
@@ -157,20 +149,12 @@ export class Scenery {
   private readonly tiles = new Map<number, VoxelPiece[]>();
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly tuftGeo = tuft();
-  private readonly time = { value: 0 };
-  private readonly grassMat: THREE.MeshLambertMaterial;
+  private readonly motion = new GrassMotion();
+  private readonly grassMat = this.motion.mat;
+  private reach = 0; // of characters in the grass, the longest
 
   constructor(scene: THREE.Scene, private readonly mat: THREE.Material) {
     scene.add(this.group);
-    this.grassMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.grassMat.onBeforeCompile = (s) => {
-      s.uniforms.uTime = this.time;
-      s.vertexShader = `uniform float uTime; attribute float aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
-        vec3 root = instanceMatrix[3].xyz;
-        float wind = sin(uTime * 1.7 + root.x * 0.6 + root.z * 0.4) + 0.5 * sin(uTime * 4.1 + root.x * 1.9 - root.z * 1.3);
-        transformed.xz += vec2(0.8, 0.5) * wind * aSway * 0.22 * position.y * position.y;`);
-    };
-    cutaway(this.grassMat, 'grass');
   }
 
   private static tile = (x: number, z: number) => Math.floor(x / TILE) + 512 + 1024 * (Math.floor(z / TILE) + 512);
@@ -264,14 +248,16 @@ export class Scenery {
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
         sway[i] = p.sway;
-        const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, mesh, i, patch }, near = this.tufts.get(k);
+        this.reach = Math.max(this.reach, p.reach);
+        const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);
         else this.tufts.set(k, [t]);
       });
       geo.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
+      geo.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2), 2).setUsage(THREE.DynamicDrawUsage));
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
-      mesh.onBeforeRender = () => void (this.time.value = (performance.now() / 1000) % 3600);
+      mesh.boundingSphere!.radius += 1; // it leans out of it
       this.group.add(mesh);
     }
   }
@@ -295,12 +281,11 @@ export class Scenery {
       p.carve(c, hole, seed, out);
       if (ground) p.shaken = true;
     }
-    for (let b = Math.floor((c.z - r) / TILE); b <= Math.floor((c.z + r) / TILE); b++)
-      for (let a = Math.floor((c.x - r) / TILE); a <= Math.floor((c.x + r) / TILE); a++) for (const t of this.tufts.get(a + 512 + 1024 * (b + 512)) ?? []) {
-        if ((t.x - c.x) ** 2 + (t.y - c.y) ** 2 + (t.z - c.z) ** 2 > r * r) continue;
-        t.mesh.setMatrixAt(t.i, NONE);
-        t.mesh.instanceMatrix.needsUpdate = true;
-      }
+    for (const t of this.tuftsNear(c.x, c.z, r)) {
+      if ((t.x - c.x) ** 2 + (t.y - c.y) ** 2 + (t.z - c.z) ** 2 > r * r) continue;
+      t.mesh.setMatrixAt(t.i, NONE);
+      t.mesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /** Once per frame: lets loose pieces fall and brings the meshes in line. */
@@ -335,6 +320,17 @@ export class Scenery {
     return piece && { t, piece };
   }
 
+  /** Moves the grass; call every frame. `wind` is null without weather. */
+  moveGrass(dt: number, wind: THREE.Vector3 | null, walkers: Walker[]) {
+    if (this.count.grass) this.motion.update(dt, wind, walkers, (x, z) => this.tuftsNear(x, z, this.reach));
+  }
+
+  /** At least those within r metres. */
+  private *tuftsNear(x: number, z: number, r: number): Generator<Tuft> {
+    for (let b = Math.floor((z - r) / TILE); b <= Math.floor((z + r) / TILE); b++)
+      for (let a = Math.floor((x - r) / TILE); a <= Math.floor((x + r) / TILE); a++) yield* this.tufts.get(a + 512 + 1024 * (b + 512)) ?? [];
+  }
+
   /** Number of the patch whose grass is at a place on the ground, or −1. */
   grassAt(p: THREE.Vector3): number {
     let best = -1, d = 0.3;
@@ -362,6 +358,8 @@ export class Scenery {
     this.pieces.length = 0;
     this.tiles.clear();
     this.tufts.clear();
+    this.motion.clear();
+    this.reach = 0;
     this.wanted = { rocks: 0, grass: 0, wall: 0 };
     Object.assign(this.count, this.wanted);
   }

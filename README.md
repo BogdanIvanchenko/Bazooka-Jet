@@ -126,7 +126,9 @@ the way it follows the ground without its bumps. It runs on the ground below a b
 
 **Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
-grass is only for the eye. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
+grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
+behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
+*Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
 pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 15,000 tufts, 600 m of wall.
 
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
@@ -248,6 +250,7 @@ exported level to change it.
   bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
 - **Scattered things**: a level stores brush strokes, curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
+- **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
   ground under it from breaking.

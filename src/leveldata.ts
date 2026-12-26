@@ -8,7 +8,7 @@ import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
 import { PATH, type PathDef } from './paths';
-import { DESIGN, PATCH, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
+import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
@@ -532,7 +532,8 @@ export function parseLevel(raw: unknown): LevelData {
       return {
         kind: k, strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
         r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, PATCH[`${k}Density`][0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
-        vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
+        vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
+        push: num(p.push ?? REACT.push, `${at}.push`, 0, 1), reach: num(p.reach ?? REACT.reach, `${at}.reach`, ...PATCH.reach), wobble: num(p.wobble ?? REACT.wobble, `${at}.wobble`, 0, 1), pace: num(p.pace ?? REACT.pace, `${at}.pace`, ...PATCH.pace), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
         cuts: few(p.cuts ?? [], `${at}.cuts`, SCENERY.cuts).map((c, i): [number, number, number] => {
           const what = `${at}.cuts[${i}]`;
           if (!Array.isArray(c) || c.length !== 3) throw new Error(`${what} does not have 3 numbers`);

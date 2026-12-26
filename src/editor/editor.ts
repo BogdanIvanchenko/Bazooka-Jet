@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import './editor.css';
 import type { Level } from '../level';
 import { boxDepth, type PlacedBox } from '../light';
+import type { Walker } from '../grass';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
@@ -1575,9 +1576,17 @@ export class Editor {
     this.rangeField(p, 'Density', rock ? 'Rocks per square metre' : 'Tufts per square metre', now.density, hi, rock ? 0.05 : 0.5, '/m²', (v) => set({ density: v }), live, lo);
     this.rangeField(p, rock ? 'Size' : 'Height', '', now.size, big, 0.05, 'm', (v) => set({ size: v }), live, small);
     this.percentField(p, 'Variation', 'How much their sizes differ', now.vary, (v) => set({ vary: v }));
-    if (!rock) this.percentField(p, 'Sway', 'How much it moves in the wind', now.sway, (v) => set({ sway: v }));
     this.colorField(p, 'Dark colour', '', now.color, (c) => set({ color: c }));
     this.colorField(p, 'Light colour', '', now.color2, (c) => set({ color2: c }));
+    if (!rock) {
+      p.append(el('h3', {}, 'Movement'));
+      this.percentField(p, 'Wind', 'How much it bends and sways in the wind. The weather sets how strong the wind is and where it blows; without weather there is a light breeze', now.sway, (v) => set({ sway: v }));
+      this.percentField(p, 'Bending', 'How far characters push it aside. At 0 it doesn’t react to them', now.push, (v) => set({ push: v }));
+      this.rangeField(p, 'Reach', 'From how far away characters push it', now.reach, PATCH.reach[1], 0.1, 'm', (v) => set({ reach: v }), true, PATCH.reach[0]);
+      this.percentField(p, 'Wiggling', 'How long it swings after someone went through. 0 stops at once', now.wobble, (v) => set({ wobble: v }));
+      this.rangeField(p, 'Wiggle speed', 'Swings per second: low for soft, high for stiff grass', now.pace, PATCH.pace[1], 0.1, '/s', (v) => set({ pace: v }), true, PATCH.pace[0]);
+      p.append(el('div', { className: 'dim ed-loose' }, 'Move the mouse through the grass to try it.'));
+    }
     const { wanted } = this.host.level.scenery, most = rock ? SCENERY.rocks : SCENERY.grass, over = (rock ? wanted.rocks : wanted.grass) - most;
     if (over > 0) p.append(el('div', { className: 'ed-over' }, `A level shows ${most.toLocaleString('en')} ${rock ? 'rocks' : 'tufts'}; ${over.toLocaleString('en')} are left out. Lower the density or erase some.`));
     p.append(el('div', { className: 'dim ed-loose' }, tool ? (live ? 'Painting on adds to this patch, and the settings change all of it.' : 'Hold the mouse and paint on the ground.') : rock ? 'Players can hide behind rocks and shoot them to pieces. They are no targets.' : 'Grass is only for the eye. Shots clear it.'));
@@ -2122,6 +2131,13 @@ export class Editor {
 
   get weather(): WeatherDef | null {
     return this.set.weather;
+  }
+
+  /** While grass is being set up, the mouse goes through it like a character. */
+  get walkers(): Walker[] {
+    const on = !this.drag && this.overCanvas && (this.groundTool ? SCATTER[this.groundTool] === 'grass' : this.drawn.some((d) => d.kind === 'patch' && d.def.kind === 'grass'));
+    const p = on ? this.surfacePoint() : null;
+    return p ? [{ id: 0, x: p.x, y: p.y, z: p.z }] : [];
   }
 
   get lighting(): LightingDef {

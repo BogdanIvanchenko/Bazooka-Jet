@@ -14,7 +14,12 @@ export interface PatchDef {
   vary: number; // how much sizes differ, 0–1
   color: string;
   color2: string;
-  sway: number; // of grass in the wind, 0–1
+  // how grass moves, see grass.ts
+  sway: number; // in the wind, 0–1
+  push: number; // how far characters push it aside, 0–1
+  reach: number; // from how far away, metres
+  wobble: number; // how long it swings afterwards, 0–1
+  pace: number; // how fast, swings per second
   seed: number;
   cuts: [x: number, z: number, r: number][]; // erased again
 }
@@ -36,13 +41,15 @@ export interface DesignDef {
   wear: number; // 0–1
 }
 
-export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [0.5, 25], rockSize: [0.2, 3], grassSize: [0.1, 1.5] } as const;
+export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [0.5, 25], rockSize: [0.2, 3], grassSize: [0.1, 1.5], reach: [0.3, 2], pace: [0.5, 6] } as const;
+/** How grass reacts to characters, unless it is set otherwise. */
+export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
 export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, cuts: 1000, lines: 100, linePoints: 80, rocks: 400, grass: 15000, wall: 600 } as const;
 
 export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'rock'
-  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0 }
-  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4 });
+  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
+  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...REACT });
 export const defaultDesigns = (): DesignDef[] => [
   { kind: 'brick', name: 'Brick', h: 2.4, t: 0.5, size: 0.6, color: '#8a4632', color2: '#a9603f', joint: '#6e675e', wear: 0.2 },
   { kind: 'stone', name: 'Stone', h: 1.6, t: 0.7, size: 0.7, color: '#5d6067', color2: '#8d9096', joint: '#3c3a38', wear: 0.35 },

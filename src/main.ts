@@ -897,6 +897,7 @@ function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'edit') {
     editor.update(dt);
+    level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
     const light = updateWeather(dt, editor.weather, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
     lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
     post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
@@ -996,6 +997,7 @@ function frame() {
   for (const t of level.targets) if (t.alive && t.dirty) t.rebuild();
   effects.crumble(level.settle());
   level.updateAir(dt);
+  level.scenery.moveGrass(dt, level.weather && windOf(level.weather), rules.players());
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
 
   effects.update(dt);
