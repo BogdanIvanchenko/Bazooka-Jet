@@ -11,7 +11,7 @@ import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
-import { DIG_DEPTH, GroundMesh, Terrain, groundMaterial } from './terrain';
+import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
 import { cutaway } from './cutaway';
 import { Door, type DoorState } from './door';
@@ -224,7 +224,7 @@ export class Level {
     // outer walls stay 2.4 m above the ground next to them and reach down into pits and craters
     const w = 1, L = A * 2 + w * 2, e = t.cell;
     const side = (x: number, z: number, sx: number, sz: number, near: [number, number]) =>
-      this.addBox({ x, z, sx, sz }, Math.min(0, near[0]) - DIG_DEPTH, Math.max(0, near[1]) + 2.4);
+      this.addBox({ x, z, sx, sz }, Math.min(t.hard, near[0]), Math.max(0, near[1]) + 2.4);
     const near = (...at: [number, number, number, number]): [number, number] => {
       const [lo, hi] = t.range(...at);
       return [Math.min(lo, t.caveRange(...at)?.[0] ?? lo), hi];
@@ -350,7 +350,7 @@ export class Level {
     const [low] = this.terrain.range(...at), caves = this.terrain.caveRange(...at);
     const roof = caves?.[1] ?? Infinity, above = !d.door && !inside && roof <= low;
     // a door only reaches down to the ground, so that it has a way to go
-    const bottom = d.door ? Math.min(base, inside ? caves![0] : low) : above ? roof : Math.min(0, low, base, inside ? caves![0] : 0) - DIG_DEPTH, top = base + d.h;
+    const bottom = d.door ? Math.min(base, inside ? caves![0] : low) : above ? roof : Math.min(this.terrain.hard, low, base, inside ? caves![0] : 0), top = base + d.h;
     const box = new THREE.Box3(new THREE.Vector3(d.x - d.sx / 2, bottom, d.z - d.sz / 2), new THREE.Vector3(d.x + d.sx / 2, top, d.z + d.sz / 2));
     const mats: WallMaterials = { body: mat, voxels: this.targetMat, trim: this.trimMat }, u = glowUniforms();
     if (d.glow || d.tex) {
@@ -422,12 +422,14 @@ export class Level {
 
   // ---------- damage to walls and ground ----------
 
-  /** Carves walls and ground around c. The result doesn't depend on the order of the hits. */
-  damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
-    for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * w.soft * 1.25) w.carve(c, r * w.soft, seed, out);
+  /** Carves walls and ground around c. The result doesn't depend on the order of the hits. False if there was nothing to break. */
+  damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): boolean {
+    const walls = this.walls.filter((w) => !w.strong && w.box.distanceToPoint(c) <= r * w.soft * 1.25);
+    for (const w of walls) w.carve(c, r * w.soft, seed, out);
     const dug = this.terrain.dig(c, r, seed, out);
     if (dug) this.terrainHit = true;
     this.scenery.damage(c, r, r * softness('rock'), seed, dug, out);
+    return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
   }
 
   /** The ground under a destroyed target no longer holds. */

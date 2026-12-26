@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { insideLoop, type Pt } from './editor/outline';
 import type { ZoneDef } from './leveldata';
-import { DIG_DEPTH, type Terrain } from './terrain';
+import type { Terrain } from './terrain';
 
 /** Trigger zones: where they reach, and how they look in the editor and in the live view of a playtest. */
 
@@ -31,7 +31,7 @@ export function zoneSpan(t: Terrain, z: ZoneDef): ZoneSpan {
         base = Math.max(base, h);
       }
     // it goes on in craters, but not in tunnels below
-    span = { base, lo: lo - (t.caveRange(min.x, max.x, min.y, max.y) ? 0.5 : DIG_DEPTH + 0.5), hi: base + z.h };
+    span = { base, lo: (t.caveRange(min.x, max.x, min.y, max.y) ? lo : Math.min(lo, t.hard)) - 0.5, hi: base + z.h };
   }
   spans.set(z, { terrain: t, key, points: z.points, span });
   return span;

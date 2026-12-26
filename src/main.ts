@@ -110,8 +110,9 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
     if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
   }
   // a slide only rams targets; fire and blasts also break walls and ground
+  let broke = m.k === 'x' || !!m.h?.length;
   if (m.k !== 'r') {
-    level.withDoors(m.m, () => level.damageStatic(c, m.r, m.s, fx ? removed : undefined));
+    level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined) || broke));
     effects.groundChanged(c, m.r * 1.2);
   }
   if (fx) {
@@ -137,7 +138,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
       effects.voxelDebris(removed, c.clone().sub(n).setY(c.y - 0.2), 4, 24);
     }
   }
-  level.touched(c, m.r * 1.25);
+  if (broke) level.touched(c, m.r * 1.25); // shots at unbreakable ground change nothing
   checkExplosions(fx);
 }
 

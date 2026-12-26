@@ -150,7 +150,8 @@ away. This light casts no shadows and goes through other walls; the 48 nearest l
 Moon soil, swamp, or the metal floor. Each is a texture (see below) plus *Dunes*, *Stones*, *Craters* and *Pools*, which shape the ground for
 real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. *Fill pools with water* turns on murky water.
 Ground areas, sculpting and holes work on top of it. From 1.5 m below the baseline (`ROCK_DEPTH` in `src/terrain.ts`) all ground is rock, whatever the
-material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it.
+material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it. In play, nothing from there down can be shot
+away, which also saves weak computers work. In the editor the ground can still be dug as deep as before, with pits and tunnels.
 
 **Trigger zones and rules.** A zone (Z, or Y for the lasso) is a box that players don't see. Everything in the box counts, also a tunnel that
 runs through it. The *Rules* panel says what happens in play. Each rule has *When* (a player enters or leaves, all players are inside, a target
@@ -241,8 +242,8 @@ exported level to change it.
   `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
-  used for the mesh, collisions, shots and particles. Fire and blasts dig craters, at most
-  3 m (`DIG_DEPTH`) below the floor or the bottom of a pit, so they reach the rock. A jump out of such a hole goes as high as its rim (`holeDepth`). Columns above
+  used for the mesh, collisions, shots and particles. Fire and blasts dig craters down to the
+  rock, 1.5 m below the baseline (`ROCK_DEPTH`), which doesn't break. A jump out of such a hole goes as high as its rim (`holeDepth`). Columns above
   a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
 - **Bridges and rocks**: `src/bridges.ts` gives the bottom and top of one at any place; the ground adds them before the holes are cut. The view
   opens where one would hide the player (`updateCut` in `src/main.ts`).

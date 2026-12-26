@@ -11,9 +11,10 @@ import { layPaths } from './paths';
 import { bounced } from './light';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
 
-/** Fire can dig this far below the floor, or below the bottom of a pit, metres: into the rock. Jumps reach out of such holes, see holeDepth(). */
-export const DIG_DEPTH = 3;
-/** Ground this far below the baseline and deeper is rock, except where an area has a texture of its own, metres. */
+/**
+ * Ground this far below the baseline and deeper can't be shot away; only the editor digs there. It also looks like
+ * rock, except where an area has a texture of its own. Metres.
+ */
 export const ROCK_DEPTH = 1.5;
 const ROCK = { ...GROUNDS.Rocks, seed: 0 };
 const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
@@ -43,6 +44,8 @@ export class Terrain {
   readonly half: number;
   readonly cell: number;
   readonly n: number;
+  /** Fire digs down to this height, a whole number of voxels. Jumps reach out of such holes, see holeDepth(). */
+  readonly hard: number;
   readonly h: Float32Array;
   flat: boolean;
   /** Painted colour of every column (RGB, and how much of it), if there is any. */
@@ -70,6 +73,7 @@ export class Terrain {
   constructor(arena: number, readonly def: Pick<TerrainDef, 'res' | 'areas'> & Partial<TerrainDef>, sculpt: Sculpt | null, exact = false) {
     this.half = arena / 2;
     this.cell = 1 / def.res;
+    this.hard = Math.ceil(-ROCK_DEPTH * def.res) / def.res;
     this.n = Math.ceil(arena * def.res - 1e-6);
     this.h = new Float32Array(this.n * this.n);
     const layer = def.ground ? layGround(def.ground, this.half, def.res, this.n) : null;
@@ -501,7 +505,7 @@ export class Terrain {
   private crumbs(i: number, out: RemovedVoxel[], gone: (y: number) => boolean, top = this.h[i], low = -Infinity) {
     const c = this.cell, x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
     const base = this.damage?.base[i] ?? top;
-    for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - DIG_DEPTH - 1); y -= c) {
+    for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - 1); y -= c) {
       if (!gone(y)) continue;
       const shade = 0.8 + 0.4 * Math.random();
       const deep = y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : -1;
@@ -621,7 +625,7 @@ export class Terrain {
    * out, so cliffs crumble instead of getting caves. Only close to a tunnel does it cut out
    * a pocket, else shooting in a tunnel would lower the hill above it.
    *
-   * Every column only remembers the deepest crater bottom (`floor`) and the total height
+   * Nothing below `hard` breaks. Every column only remembers the deepest crater bottom (`floor`) and the total height
    * blown out of it (`loss`), so the result doesn't depend on the order of the hits.
    */
   dig(c: THREE.Vector3, radius: number, seed: number, out?: RemovedVoxel[]): boolean {
@@ -631,7 +635,7 @@ export class Terrain {
       caves: new Map(this.caves), near: this.nearCaves(), cuts: new Map(),
     });
     const r = Math.max(radius, 1.25 * this.cell), reach = r * 1.2; // at least one voxel deep
-    if (Math.abs(c.x) > this.half + reach || Math.abs(c.z) > this.half + reach) return false;
+    if (c.y + reach <= this.hard || Math.abs(c.x) > this.half + reach || Math.abs(c.z) > this.half + reach) return false;
     let changed = false;
     for (let iz = this.clampIndex(c.z - reach); iz <= this.clampIndex(c.z + reach); iz++)
       for (let ix = this.clampIndex(c.x - reach); ix <= this.clampIndex(c.x + reach); ix++) {
@@ -639,12 +643,13 @@ export class Terrain {
         const x = (ix + 0.5) * this.cell - this.half, z = (iz + 0.5) * this.cell - this.half;
         const k = lim * lim - (x - c.x) ** 2 - (z - c.z) ** 2;
         if (k <= 0) continue;
-        const i = ix + n * iz, tall = Math.sqrt(k);
+        const i = ix + n * iz, tall = Math.sqrt(k), took = Math.min(2 * tall, c.y + tall - this.hard); // height of what breaks
+        if (took <= 0) continue;
         const before = this.h[i], gaps = this.caves.get(i);
         if (d.near?.[i]) {
           let cuts = d.cuts.get(i);
           if (!cuts) d.cuts.set(i, (cuts = []));
-          addGap(cuts, c.y - tall * DIG_SQUASH, c.y + tall);
+          addGap(cuts, Math.max(this.hard, c.y - tall * DIG_SQUASH), c.y + tall);
           if (!this.settle(i)) continue;
           changed = true;
           if (out) this.crumbs(i, out, (y) => this.solidIn(before, gaps, y) && !this.solidIn(this.h[i], this.caves.get(i), y), before, c.y - reach);
@@ -652,7 +657,7 @@ export class Terrain {
         }
         if (c.y - tall > d.base[i]) continue; // went off above it
         d.floor[i] = Math.min(d.floor[i], c.y - tall * DIG_SQUASH);
-        d.loss[i] += Math.round(tall * 2000); // whole millimetres add up the same in any order
+        d.loss[i] += Math.round(took * 1000); // whole millimetres add up the same in any order
         if (!this.settle(i)) continue;
         changed = true;
         if (out) this.crumbs(i, out, () => true, before, this.h[i]);
@@ -711,14 +716,14 @@ export class Terrain {
     if (d.near?.[i]) {
       const caves = d.caves.get(i), cuts = d.cuts.get(i), gaps = caves?.slice() ?? [];
       if (cuts && !this.keep?.[i]) {
-        const deepest = Math.min(0, b, caves?.[0] ?? 0) - DIG_DEPTH, res = this.def.res;
-        for (let k = 0; k < cuts.length; k += 2) addGap(gaps, Math.round(Math.max(deepest, cuts[k]) * res) / res, Math.round(cuts[k + 1] * res) / res);
+        const res = this.def.res;
+        for (let k = 0; k < cuts.length; k += 2) addGap(gaps, Math.round(cuts[k] * res) / res, Math.round(cuts[k + 1] * res) / res);
       }
       return this.setColumn(i, b, gaps);
     }
     let v = b;
     if (d.floor[i] < b && !this.keep?.[i]) {
-      v = Math.max(d.floor[i], b - d.loss[i] / 1000, Math.min(0, b) - DIG_DEPTH);
+      v = Math.max(d.floor[i], b - d.loss[i] / 1000, this.hard);
       v = Math.min(b, Math.round(v * this.def.res) / this.def.res);
     }
     if (v === this.h[i]) return false;
