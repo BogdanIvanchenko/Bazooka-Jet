@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { cut } from './cutaway';
-import { CONFIG, ROLES, loadConfig, onConfig, useConfig } from './config';
+import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level } from './level';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
@@ -901,6 +901,7 @@ function frame() {
     level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
     const light = updateWeather(dt, editor.weather, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
     lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
+    level.scenery.shadeGrass(null, 0);
     post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
     return;
   }
@@ -1031,6 +1032,7 @@ function frame() {
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
+  level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
   // crosshair X on the aim point, joined to the gun by a faint line (the bullet range)

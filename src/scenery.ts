@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GrassMotion, type Tuft, type Walker } from './grass';
 import type { LevelData } from './leveldata';
+import type { Beam } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
 import { VoxelGrid, hash3, type RemovedVoxel } from './voxel';
@@ -104,38 +105,6 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
 }
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
-/** Four blades of grass, 1 m high. */
-function tuft(): THREE.BufferGeometry {
-  const pos: number[] = [], nor: number[] = [], col: number[] = [], ind: number[] = [], W = 0.035;
-  [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]].forEach(([x, z, h], b) => {
-    // two boxes on top of each other, the upper one moved a little
-    for (const [y0, y1, off, w] of [[0, h * 0.55, 0, W], [h * 0.55, h, 0.03, W * 0.75]]) {
-      const ox = x + off * Math.cos(b * 2), oz = z + off * Math.sin(b * 2);
-      const face = (p: number[][], n: number[]) => {
-        const v = pos.length / 3;
-        for (const [a, y, c] of p) {
-          pos.push(ox + a * w, y, oz + c * w);
-          nor.push(n[0] * 0.5, 0.86, n[2] * 0.5); // mostly lit like the ground
-          const k = 0.45 + 0.65 * y;
-          col.push(k, k, k);
-        }
-        ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
-      };
-      face([[1, y0, 1], [1, y0, -1], [1, y1, -1], [1, y1, 1]], [1, 0, 0]);
-      face([[-1, y0, -1], [-1, y0, 1], [-1, y1, 1], [-1, y1, -1]], [-1, 0, 0]);
-      face([[-1, y0, 1], [1, y0, 1], [1, y1, 1], [-1, y1, 1]], [0, 0, 1]);
-      face([[1, y0, -1], [-1, y0, -1], [-1, y1, -1], [1, y1, -1]], [0, 0, -1]);
-      face([[-1, y1, 1], [1, y1, 1], [1, y1, -1], [-1, y1, -1]], [0, 1, 0]);
-    }
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(ind);
-  return g;
-}
-
 const NONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 /** Everything that was painted or drawn on the ground: rocks, grass and walls. Grass is only for the eye. */
@@ -148,7 +117,7 @@ export class Scenery {
   private readonly group = new THREE.Group();
   private readonly tiles = new Map<number, VoxelPiece[]>();
   private readonly tufts = new Map<number, Tuft[]>();
-  private readonly tuftGeo = tuft();
+  private readonly fields: THREE.InstancedMesh[] = []; // of grass
   private readonly motion = new GrassMotion();
   private readonly grassMat = this.motion.mat;
   private reach = 0; // of characters in the grass, the longest
@@ -242,7 +211,8 @@ export class Scenery {
     });
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), at = new THREE.Vector3(), size = new THREE.Vector3(), a = new THREE.Color(), b = new THREE.Color();
     for (const list of fields.values()) {
-      const geo = this.tuftGeo.clone(), sway = new Float32Array(list.length), mesh = new THREE.InstancedMesh(geo, this.grassMat, list.length);
+      list.sort((a, b) => hash3(a.s.id, 2, 2) - hash3(b.s.id, 2, 2)); // mixed up, see field()
+      const mesh = this.motion.field(list.length), sway = new Float32Array(list.length);
       list.forEach(({ p, s, y, patch }, i) => {
         const wide = 0.6 + 0.8 * Math.min(1.5, s.size);
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
@@ -253,11 +223,10 @@ export class Scenery {
         if (near) near.push(t);
         else this.tufts.set(k, [t]);
       });
-      geo.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
-      geo.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2), 2).setUsage(THREE.DynamicDrawUsage));
-      mesh.receiveShadow = true;
+      mesh.geometry.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
       mesh.computeBoundingSphere();
       mesh.boundingSphere!.radius += 1; // it leans out of it
+      this.fields.push(mesh);
       this.group.add(mesh);
     }
   }
@@ -325,6 +294,11 @@ export class Scenery {
     if (this.count.grass) this.motion.update(dt, wind, walkers, (x, z) => this.tuftsNear(x, z, this.reach));
   }
 
+  /** Call before drawing: `share` (0–1) of the grass in the beam of a flashlight casts shadows. */
+  shadeGrass(beam: Beam | null, share: number) {
+    this.motion.shade(beam, share, this.fields);
+  }
+
   /** At least those within r metres. */
   private *tuftsNear(x: number, z: number, r: number): Generator<Tuft> {
     for (let b = Math.floor((z - r) / TILE); b <= Math.floor((z + r) / TILE); b++)
@@ -357,6 +331,7 @@ export class Scenery {
     this.group.clear();
     this.pieces.length = 0;
     this.tiles.clear();
+    this.fields.length = 0;
     this.tufts.clear();
     this.motion.clear();
     this.reach = 0;

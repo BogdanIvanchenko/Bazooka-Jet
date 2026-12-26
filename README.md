@@ -47,7 +47,8 @@ These are the defaults; the configurator changes them.
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
 - **Weapons**: damage, fire rate, range, accuracy, magazine and reload time; for grenades damage, blast radius, throwing range and cooldown.
-- **Inventory**: brightness, range, beam width and colour of the flashlight.
+- **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
+  At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³.
 - **Characters**: name, health, armor and speed of the three roles. Nothing hurts players yet, so health and armor are only shown.
 
@@ -252,6 +253,7 @@ exported level to change it.
 - **Scattered things**: a level stores brush strokes, curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
+  Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
   ground under it from breaking.

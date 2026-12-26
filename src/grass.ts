@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cutaway } from './cutaway';
+import type { Beam } from './light';
 import type { PatchDef } from './scatter';
 
 /** One tuft: where it stands, and its number in its mesh. */
@@ -35,6 +36,57 @@ const CALM = new THREE.Vector2(1.27, 0.8);
 const MOST = 1.45; // radians a tuft leans at most
 const BODY = 1.6;
 const STEP = 1 / 60; // seconds
+const LOW = 0.6; // height of the shadow blades at most, metres: else tall grass would swallow a flashlight, which is held at 1.3 m
+const SHADE = [8, 13]; // metres from a flashlight: where the shadows of grass get fewer, and where they end
+const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]]; // x, z, height
+const WIDE = 0.035;
+
+/**
+ * Four blades of grass, 1 m high. The first `shade` indices are flat blades that only shadow maps
+ * get, as there are many and nobody sees their shape; the others are what is seen.
+ */
+function tuft(): { geo: THREE.BufferGeometry; shade: number } {
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], ind: number[] = [];
+  BLADES.forEach(([x, z, h], b) => {
+    const v = pos.length / 3, dx = Math.cos(b * 0.8) * WIDE, dz = Math.sin(b * 0.8) * WIDE;
+    for (const [y, w] of [[0, 1], [h * 0.55, 1], [h, 0.7]])
+      for (const s of [-1, 1]) {
+        pos.push(x + s * w * dx, y, z + s * w * dz);
+        nor.push(0, 1, 0);
+        col.push(1, 1, 1);
+      }
+    for (const k of [v, v + 2]) ind.push(k, k + 1, k + 3, k, k + 3, k + 2);
+  });
+  const shade = ind.length;
+  BLADES.forEach(([x, z, h], b) => {
+    // two boxes on top of each other, the upper one moved a little
+    for (const [y0, y1, off, w] of [[0, h * 0.55, 0, WIDE], [h * 0.55, h, 0.03, WIDE * 0.75]]) {
+      const ox = x + off * Math.cos(b * 2), oz = z + off * Math.sin(b * 2);
+      const face = (p: number[][], n: number[]) => {
+        const v = pos.length / 3;
+        for (const [a, y, c] of p) {
+          pos.push(ox + a * w, y, oz + c * w);
+          nor.push(n[0] * 0.5, 0.86, n[2] * 0.5); // mostly lit like the ground
+          const k = 0.45 + 0.65 * y;
+          col.push(k, k, k);
+        }
+        ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
+      };
+      face([[1, y0, 1], [1, y0, -1], [1, y1, -1], [1, y1, 1]], [1, 0, 0]);
+      face([[-1, y0, -1], [-1, y0, 1], [-1, y1, 1], [-1, y1, -1]], [-1, 0, 0]);
+      face([[-1, y0, 1], [1, y0, 1], [1, y1, 1], [-1, y1, 1]], [0, 0, 1]);
+      face([[1, y0, -1], [-1, y0, -1], [-1, y1, -1], [1, y1, -1]], [0, 0, -1]);
+      face([[-1, y1, 1], [1, y1, 1], [1, y1, -1], [-1, y1, -1]], [0, 1, 0]);
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(ind);
+  geo.setDrawRange(shade, Infinity);
+  return { geo, shade };
+}
 
 /**
  * How grass moves. The wind is worked out in the shader. Characters push tufts aside, and these
@@ -42,7 +94,10 @@ const STEP = 1 / 60; // seconds
  * by itself, as grass is only for the eye.
  */
 export class GrassMotion {
-  readonly mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  readonly mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
+  private readonly depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  private readonly tuft = tuft();
+  private beam: Beam | null = null;
   private readonly wind = { value: new THREE.Vector4(1, 0, 0, 0) }; // direction, steady lean, gusts
   private readonly phase = { value: 0 };
   private readonly air = CALM.clone();
@@ -64,7 +119,47 @@ export class GrassMotion {
         transformed.z += dot(off, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
         transformed.y *= cos(angle);`);
     };
+    const bend = this.mat.onBeforeCompile;
+    this.depthMat.onBeforeCompile = (s, r) => {
+      bend.call(this.mat, s, r);
+      s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y *= min(1.0, ${LOW} / length(instanceMatrix[1].xyz));\n#include <project_vertex>`);
+    };
+    this.depthMat.customProgramCacheKey = () => 'grass-depth';
     cutaway(this.mat, 'grass');
+  }
+
+  /** A mesh for `n` tufts. Its first ones should be spread over all of it: they are those that cast shadows. */
+  field(n: number): THREE.InstancedMesh {
+    const { geo, shade } = this.tuft, m = new THREE.InstancedMesh(geo.clone(), this.mat, n);
+    m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
+    m.receiveShadow = true;
+    m.customDepthMaterial = this.depthMat;
+    // only the flashlight gets it, not the sun and other lights
+    m.onBeforeShadow = (_r, _o, _c, camera) => {
+      m.count = camera === this.beam?.camera ? m.userData.casts : 0;
+      m.geometry.setDrawRange(0, shade);
+    };
+    m.onAfterShadow = () => {
+      m.count = n;
+      m.geometry.setDrawRange(shade, Infinity);
+    };
+    return m;
+  }
+
+  /** Call before drawing: the grass in this beam casts shadows, `share` (0–1) of it. */
+  shade(beam: Beam | null, share: number, fields: Iterable<THREE.InstancedMesh>) {
+    this.beam = beam;
+    const v = new THREE.Vector3();
+    for (const m of fields) {
+      m.castShadow = false;
+      if (!beam || !share) continue;
+      const { center, radius } = m.boundingSphere!, along = v.subVectors(center, beam.at).dot(beam.dir), side = Math.sqrt(Math.max(0, v.lengthSq() - along * along));
+      if (side * Math.cos(beam.half) - along * Math.sin(beam.half) > radius || along < -radius) continue;
+      const near = Math.max(0, v.length() - radius);
+      if (near > beam.range) continue;
+      m.userData.casts = Math.round(m.count * share * THREE.MathUtils.clamp((SHADE[1] - near) / (SHADE[1] - SHADE[0]), 0, 1));
+      m.castShadow = m.userData.casts > 0;
+    }
   }
 
   clear() {

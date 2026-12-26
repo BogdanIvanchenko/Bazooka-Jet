@@ -17,7 +17,7 @@ export interface RoleConfig { name: string; hp: number; armor: number; speed: nu
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
-  inventory: { flashlight: { power: number; range: number; angle: number; color: string } };
+  inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }>;
   characters: Record<RoleKey, RoleConfig>;
 }
@@ -58,6 +58,7 @@ export const SECTIONS: SectionDef[] = [
       num('range', 'Range', 22, 5, 50, 1, 'm'),
       num('angle', 'Beam width', 50, 15, 110, 1, '°'),
       { key: 'color', label: 'Colour', kind: 'color', start: '#fff1d6' },
+      num('grass', 'Grass shadows', 50, 0, 100, 5, '%', 'How much of the grass in the beam casts a shadow. At 0 none does, which is the fastest. In co-op this setting stays your own'),
     ] },
   ] },
   { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone.', items: [
@@ -104,6 +105,10 @@ export function useConfig(raw: unknown) {
   for (const f of heard) f();
 }
 
+/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows, 0–1. */
+export const MINE = { grass: 0.5 };
+const keepMine = () => (MINE.grass = CONFIG.inventory.flashlight.grass / 100);
+
 /** Back to this player's own settings. */
 export function loadConfig() {
   let raw: unknown = null;
@@ -111,11 +116,13 @@ export function loadConfig() {
     raw = JSON.parse(localStorage.getItem(STORE) ?? 'null');
   } catch { /* damaged or blocked: the defaults */ }
   useConfig(raw);
+  keepMine();
 }
 
 /** Uses these settings and keeps them. False if the browser doesn't let it. */
 export function saveConfig(raw: unknown): boolean {
   useConfig(raw);
+  keepMine();
   try {
     localStorage.setItem(STORE, JSON.stringify(CONFIG));
     return true;

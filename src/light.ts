@@ -382,6 +382,15 @@ function fillHaze(boxes: PlacedBox[]) {
 
 // ---------- lights ----------
 
+/** The beam of a flashlight that has a shadow map, drawn by `camera`. `half` is half its width, radians. */
+export interface Beam {
+  camera: THREE.Camera;
+  at: THREE.Vector3;
+  dir: THREE.Vector3;
+  half: number;
+  range: number;
+}
+
 interface Slot {
   light: THREE.SpotLight | THREE.PointLight;
   box: PlacedBox | null;
@@ -474,6 +483,19 @@ export class Lighting {
     ].slice(0, MAX_BOXES);
     rest.forEach((b, i) => this.write(FIRST_PLAIN + i, b, 0));
     boxCount[0] = rest.length + this.writePanels(panels, focus, FIRST_PLAIN + rest.length, MAX_PLAIN - rest.length);
+  }
+
+  /** The burning flashlight nearest to `focus`, if there is one. Call after `update`. */
+  beam(focus: THREE.Vector3): Beam | null {
+    let best: Slot | null = null, d = Infinity;
+    for (const s of this.slots) {
+      if (!s.box?.beam || s.box.power <= 0) continue;
+      const away = Math.hypot(s.box.x - focus.x, s.box.z - focus.z);
+      if (away < d) [best, d] = [s, away];
+    }
+    if (!best) return null;
+    const l = best.light as THREE.SpotLight, b = best.box!;
+    return { camera: l.shadow.camera, at: l.position, dir: l.target.position.clone().sub(l.position).normalize(), half: THREE.MathUtils.degToRad(b.beam! / 2), range: b.range };
   }
 
   /** The nearest `room` panels, from number `first` on. Returns how many. */
