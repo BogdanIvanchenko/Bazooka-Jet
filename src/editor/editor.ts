@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import './editor.css';
 import type { Level } from '../level';
 import { boxDepth, type PlacedBox } from '../light';
-import { castleLevel } from '../castle';
+import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
 import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
@@ -232,6 +232,8 @@ export class Editor {
   private sceneryAt = 0; // when it was made, and
   private sceneryTook = 0; // … how long that took, ms
   private picturesOf = '';
+  private readonly pictures = new Map<string, string>(); // of the objects, for the configurator
+  readonly configurator = new Configurator(() => this.pictures);
   private readonly selectedBridges = new Set<BridgeDef>(); // never together with anything else
   /** Settings for the next bridge and rock. `slope` is only for rocks, degrees. */
   private readonly spans = {
@@ -3230,6 +3232,54 @@ export class Editor {
     for (const f of this.fields) if (f.input.value !== f.get()) f.input.value = f.get();
   }
 
+  /** Button with a list that drops down; null is a line between entries. */
+  private menu(entries: ([label: string, note: string, run: () => void] | null)[]): HTMLElement {
+    const list = el('div', { id: 'ed-menu-list', hidden: true }), wrap = el('div', { id: 'ed-menu' });
+    const show = (on: boolean) => {
+      list.hidden = !on;
+      open.classList.toggle('active', on);
+      open.ariaExpanded = String(on);
+    };
+    const open = this.button('☰ Menu', () => {
+      show(list.hidden === true);
+      if (!list.hidden) items[0].focus();
+    });
+    open.ariaLabel = 'Menu';
+    open.ariaHasPopup = 'menu';
+    open.ariaExpanded = 'false';
+    list.role = 'menu';
+    for (const e of entries) {
+      if (!e) {
+        list.append(el('hr'));
+        continue;
+      }
+      const b = this.button('', () => {
+        show(false);
+        e[2]();
+      });
+      b.role = 'menuitem';
+      b.append(e[0], el('small', {}, e[1]));
+      list.append(b);
+    }
+    const items = [...list.querySelectorAll('button')];
+    wrap.addEventListener('keydown', (e) => {
+      if (list.hidden) return;
+      e.stopPropagation(); // the editor has other plans for these keys
+      const i = items.indexOf(document.activeElement as HTMLButtonElement), n = items.length;
+      if (e.code === 'Escape') {
+        show(false);
+        open.focus();
+      } else if (e.code === 'Tab') show(false);
+      else if (e.code === 'ArrowDown') items[(i + 1) % n].focus();
+      else if (e.code === 'ArrowUp') items[(i + n - 1) % n].focus();
+      else return;
+      if (e.code !== 'Tab') e.preventDefault();
+    });
+    addEventListener('pointerdown', (e) => !wrap.contains(e.target as Node) && show(false), true);
+    wrap.append(open, list);
+    return wrap;
+  }
+
   private button(label: string, run: () => void, title = ''): HTMLButtonElement {
     const b = el('button', { type: 'button', title }, label);
     if (label) b.ariaLabel = label; // else the tooltip names it
@@ -3271,6 +3321,7 @@ export class Editor {
     this.file.addEventListener('change', () => void this.importFile());
 
     const pics = thumbnails(PRESETS.map((p) => p.make()));
+    PRESETS.forEach((p, i) => this.pictures.set(p.label === 'Wall' ? 'Walls' : p.label === 'Door' ? 'Doors' : p.label, pics[i]));
     PRESETS.forEach((p, i) => {
       const b = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${p.label} (${p.key})`);
       b.append(el('img', { src: pics[i], alt: '', draggable: false }), el('span', {}, p.label), el('kbd', {}, p.key));
@@ -3298,12 +3349,14 @@ export class Editor {
         key('Right-drag', 'orbit'), key('Middle-drag / WASD', 'pan'), key('Wheel', 'zoom'), key('F', 'focus'), key('Shift', 'multi-select'),
         key('R', 'rotate'), key('Alt', 'no snapping'), key('Esc', 'stop placing'), key('F2', 'play'), key('P', 'play from the mouse')));
     const top = el('div', { id: 'ed-top' },
-        this.nameInput,
-        this.button('New', () => this.replace(emptyLevel(), 'New level. Undo brings the old one back.')),
+        this.menu([
+          ['New', 'An empty level', () => this.replace(emptyLevel(), 'New level. Undo brings the old one back.')],
+          ['Import', 'Open a level file', () => this.file.click()],
+          ['Export', 'Save the level as a file', () => this.exportFile()],
+          null,
+          ['Configurator', 'Weapons, inventory, objects, characters', () => this.configurator.open()],
+        ]), this.nameInput,
         this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
-        this.button('Castle', () => this.replace(parseLevel(castleLevel()), 'Castle loaded. Undo brings the old one back.'), 'Sample level with water, lanterns and lit windows'),
-        this.button('Import', () => this.file.click(), 'Open a level file'),
-        this.button('Export', () => this.exportFile(), 'Save the level as a file'),
         gap(), this.undoBtn, this.redoBtn, gap(),
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,

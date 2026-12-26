@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CONFIG, softness } from './config';
 import { VoxelTarget, type RemovedVoxel } from './voxel';
 import { VoxelWall, type WallMaterials } from './wall';
 import { glowMaterial, glowUniforms, type GlowPanel } from './glow';
@@ -359,6 +360,7 @@ export class Level {
     }
     const w = new VoxelWall(box, parseInt(d.color.slice(1), 16), 1 / this.data.objectRes, mats, hasTrim(d) ? top - 0.3 - bottom : null, d.glow, base, d.tex);
     w.strong = !!d.strong;
+    w.soft = softness(d.door ? 'door' : 'wall');
     if (d.door) w.onMove = u.uGlowMove.value;
     if (above) {
       this.terrain.hold(box, 1);
@@ -388,7 +390,7 @@ export class Level {
     this.data.targets.forEach((d, i) => {
       const shape = paintedShape(d.type, d.rot, this.data.objectRes, d.tex);
       const origin = new THREE.Vector3(d.x - (shape.nx * voxel) / 2, this.terrain.floorOf(d), d.z - (shape.nz * voxel) / 2);
-      const t = new VoxelTarget(i, shape.name, shape.nx, shape.ny, shape.nz, origin, shape.colors.slice(), this.targetMat, voxel);
+      const t = new VoxelTarget(i, shape.name, shape.nx, shape.ny, shape.nz, origin, shape.colors.slice(), this.targetMat, voxel, CONFIG.objects[d.type].hp);
       t.rebuild();
       this.targets.push(t);
       this.terrain.hold(t.box, 1);
@@ -422,10 +424,10 @@ export class Level {
 
   /** Carves walls and ground around c. The result doesn't depend on the order of the hits. */
   damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
-    for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * 1.25) w.carve(c, r, seed, out);
+    for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * w.soft * 1.25) w.carve(c, r * w.soft, seed, out);
     const dug = this.terrain.dig(c, r, seed, out);
     if (dug) this.terrainHit = true;
-    this.scenery.damage(c, r, seed, dug, out);
+    this.scenery.damage(c, r, r * softness('rock'), seed, dug, out);
   }
 
   /** The ground under a destroyed target no longer holds. */

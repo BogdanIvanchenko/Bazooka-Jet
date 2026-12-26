@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cut } from './cutaway';
+import { CONFIG, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level } from './level';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
@@ -10,7 +11,7 @@ import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, ty
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
 import { Character } from './character';
-import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit } from './weapons';
+import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { Motor, MOVE, type RamHit } from './motor';
 import { Dashes } from './dashes';
 import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
@@ -46,6 +47,7 @@ addEventListener('resize', () => {
 });
 
 // ---------- world ----------
+loadConfig();
 const level = new Level(scene, DEFAULT_LEVEL);
 const effects = new Effects(scene);
 const weather = new Weather(scene);
@@ -84,21 +86,28 @@ let nadeCooldown = 0;
 let nadeCounter = 0;
 
 const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
-(window as unknown as { game: object }).game = { level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, remotes: () => remotes,  level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
 const queued = new Set<number>();
 const UP = new THREE.Vector3(0, 1, 0);
 
+/** What a blast hurts: all of its damage in the middle, a quarter at the edge. */
+function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'> {
+  return { h: level.targets.flatMap((t): [number, number][] => {
+    const d = t.box.distanceToPoint(c);
+    return t.alive && d < r ? [[t.id, Math.round(damage * (1 - (0.75 * d) / r))]] : [];
+  }) };
+}
+
 /** Applies an impact to everything it reaches. Same result on every client. */
 function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   const c = new THREE.Vector3(...m.p);
   const removed: RemovedVoxel[] = [];
   for (const t of level.targets) {
-    if (!t.alive) continue;
-    if (t.box.distanceToPoint(c) > m.r * 1.25) continue;
-    t.carve(c, m.r, m.s, fx ? removed : undefined);
+    const hit = m.h?.find(([id]) => id === t.id);
+    if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
   }
   // a slide only rams targets; fire and blasts also break walls and ground
   if (m.k !== 'r') {
@@ -141,7 +150,8 @@ function checkExplosions(fx: boolean) {
   }
 }
 
-/** >60% of voxels gone: the rest bursts, and the blast carves its neighbours. */
+const BURST = { r: 2.2, damage: 250 };
+/** No health left: it bursts, and the blast hurts its neighbours. */
 function explodeTarget(t: VoxelTarget, fx: boolean) {
   if (!t.alive) return;
   const rest: RemovedVoxel[] = [];
@@ -155,7 +165,7 @@ function explodeTarget(t: VoxelTarget, fx: boolean) {
     effects.explosion(c, 2.2);
   }
   // Derived locally on every client (deterministic seed), so it is never sent.
-  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: 2.2, s: t.id * 7919 + 13, k: 'x' }, fx);
+  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
 }
 
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
@@ -175,9 +185,9 @@ function doorsNear(p: THREE.Vector3, r: number): Pick<ImpactMsg, 'm'> {
 
 const seed = () => (Math.random() * 1e9) | 0;
 
-function onBulletHit(h: BulletHit, crater: number) {
+function onBulletHit(h: BulletHit, { damage, craterRadius: crater }: GunSpec) {
   const p = h.point.clone().addScaledVector(h.dir, 0.06);
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...doorsNear(p, crater) };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(h.target && { h: [[h.target.id, damage]] }), ...doorsNear(p, crater) };
   applyImpact(m, true, h.normal);
   net.send(m);
 }
@@ -187,13 +197,13 @@ function onBulletEnd(p: THREE.Vector3) {
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...doorsNear(p, GRENADE.radius) };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, GRENADE.radius, GRENADE.damage), ...doorsNear(p, GRENADE.radius) };
   applyImpact(m, true);
   net.send(m);
 }
 
 function onRam(h: RamHit) {
-  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z] };
+  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z], h: level.targets.filter((t) => t.alive && t.box.distanceToPoint(h.point) < MOVE.ramRadius).map((t) => [t.id, MOVE.ramDamage]) };
   applyImpact(m, true);
   net.send(m);
 }
@@ -278,12 +288,15 @@ net.onMessage = (m: NetMsg) => {
       scene.remove(player.root);
       player = new Character(m.color);
       player.setWeapon(slot);
+      player.setRole(role);
       scene.add(player.root);
       clearRemotes();
       if (bringing || (brought && !m.level)) { // the level of this player, also after the server was started anew
-        net.send({ t: 'level', data: level.data });
+        net.send({ t: 'level', data: level.data, config: CONFIG });
         resetLevel();
       } else {
+        if (m.config) useConfig(m.config);
+        else net.send({ t: 'config', data: CONFIG });
         useLevel(m.level);
         for (const e of m.log) { // catch up silently
           if (e.t === 'act') rules.run(e, false);
@@ -300,9 +313,15 @@ net.onMessage = (m: NetMsg) => {
     case 'level':
       if (m.from === net.id) resetLevel();
       else {
+        if (m.config) useConfig(m.config);
         useLevel(m.data);
         brought = false;
       }
+      respawn(level.spawnPoint(net.id));
+      break;
+    case 'config':
+      if (m.from !== net.id) useConfig(m.data);
+      resetLevel();
       respawn(level.spawnPoint(net.id));
       break;
     case 'act':
@@ -327,6 +346,8 @@ net.onMessage = (m: NetMsg) => {
       if (!r) break;
       Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0 });
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
+      if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
+      r.ch.torch = typeof m.f === 'number' ? m.f : null;
       break;
     }
     case 'shot': {
@@ -424,6 +445,7 @@ function startLevel(data: LevelData) {
 
 function openEditor() {
   net.close('Playtest · co-op is off');
+  loadConfig(); // the others may have had other settings
   brought = bringing = false;
   clearRemotes();
   setMode('edit');
@@ -479,6 +501,32 @@ let shiftRequest = false;
 let nadeAiming = false; // RMB / G held: show the arc
 let nadeRelease = false; // released: throw
 
+const ROLE_STORE = 'voxel-shooter.role';
+let role = 0;
+try {
+  role = Math.max(0, ROLES.findIndex((r) => r === localStorage.getItem(ROLE_STORE)));
+} catch { /* storage is blocked: the first one */ }
+function selectRole(i: number) {
+  role = i;
+  player.setRole(i);
+  try {
+    localStorage.setItem(ROLE_STORE, ROLES[i]);
+  } catch { /* then only until the page is closed */ }
+  showRole();
+}
+function showRole() {
+  const c = CONFIG.characters[ROLES[role]];
+  motor.speed = c.speed;
+  hud.role.textContent = c.name;
+  hud.roleStats.textContent = `Health ${c.hp} · Armor ${c.armor}`;
+}
+let torch = false;
+function toggleTorch() {
+  torch = !torch;
+  hud.torch.classList.toggle('active', torch);
+  hud.torch.ariaPressed = String(torch);
+}
+
 function selectWeapon(i: number) {
   if (i === slot || i < 0 || i >= guns.length) return;
   guns[slot].holster();
@@ -497,6 +545,8 @@ addEventListener('keydown', (e) => {
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftRequest = true;
   if (e.code === 'KeyR') guns[slot].reload();
   if (e.code === 'KeyG') nadeAiming = true;
+  if (e.code === 'KeyF') toggleTorch();
+  if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyZ') rules.live = !rules.live;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit) selectWeapon(Number(digit[1]) - 1);
@@ -713,6 +763,9 @@ function nadeThrow(pos: THREE.Vector3) {
 const $ = (id: string) => document.getElementById(id)!;
 const hud = {
   slots: $('slots'),
+  role: $('role-name'),
+  roleStats: $('role-stats'),
+  torch: document.createElement('div'),
   gunLabel: $('gun-label'),
   ammo: $('ammo-cur'),
   ammoMax: $('ammo-max'),
@@ -737,13 +790,31 @@ GUNS.forEach((spec, i) => {
   });
   hud.slots.appendChild(el);
 });
+hud.torch.className = 'slot';
+hud.torch.role = 'button';
+hud.torch.title = 'Flashlight (F)';
+hud.torch.innerHTML = '<b>F</b>LIGHT';
+hud.torch.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  toggleTorch();
+});
+hud.slots.append(hud.torch);
+$('role').addEventListener('click', () => {
+  $('role').blur();
+  selectRole((role + 1) % ROLES.length);
+});
 function updateSlots() {
-  [...hud.slots.children].forEach((el, i) => el.classList.toggle('active', i === slot));
+  [...hud.slots.children].slice(0, GUNS.length).forEach((el, i) => el.classList.toggle('active', i === slot));
   const s = GUNS[slot];
   hud.gunLabel.textContent = `${s.name.toUpperCase()} · ${s.rpm} RPM${s.spreadDeg ? '' : ' · NO SPREAD'}`;
   hud.ammoMax.textContent = ` / ${s.magazine}`;
 }
-updateSlots();
+selectRole(role);
+onConfig(() => {
+  updateSlots();
+  showRole();
+  for (const g of guns) g.refill();
+});
 
 let bars: { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget }[] = [];
 function buildBars() {
@@ -751,7 +822,7 @@ function buildBars() {
   bars = level.targets.map((t) => {
     const el = document.createElement('div');
     el.className = 'hp';
-    el.innerHTML = '<i></i><b></b>';
+    el.innerHTML = '<i></i>';
     el.title = t.name;
     hud.bars.appendChild(el);
     return { el, fill: el.querySelector('i')!, t };
@@ -766,7 +837,7 @@ function updateHud(dt: number) {
   hud.reload.classList.toggle('reloading', g.reloading);
   hud.reload.style.width = `${(g.reloading ? 1 - g.reloadLeft / g.spec.reloadTime : g.ammo / g.spec.magazine) * 100}%`;
   hud.nade.classList.toggle('cooling', nadeCooldown > 0);
-  hud.nade.style.width = `${(1 - nadeCooldown / GRENADE.cooldown) * 100}%`;
+  hud.nade.style.width = `${(1 - nadeCooldown / (GRENADE.cooldown || 1)) * 100}%`;
   hud.nadeText.textContent = nadeCooldown > 0 ? `${nadeCooldown.toFixed(1)} s` : nadeAiming ? 'Release!' : 'Ready';
   const sprinting = motor.sprintLeft > 0;
   hud.sprint.classList.toggle('active', sprinting);
@@ -800,7 +871,7 @@ function updateHud(dt: number) {
     b.el.style.transform = `translate(${((proj.x + 1) / 2) * innerWidth}px, ${((1 - proj.y) / 2) * innerHeight}px)`;
     const k = b.t.integrity;
     b.fill.style.width = `${k * 100}%`;
-    b.fill.style.background = k > 0.6 ? '#7fd36f' : k > 0.45 ? '#ffc040' : '#ff5a3c';
+    b.fill.style.background = k > 0.6 ? '#7fd36f' : k > 0.3 ? '#ffc040' : '#ff5a3c';
   }
   fpsAcc += dt;
   fpsFrames++;
@@ -858,6 +929,11 @@ function frame() {
   player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding });
   player.muzzle(muzzle);
+  // the flashlight stays on this side of a wall right in front
+  const chest = new THREE.Vector3(pos.x, pos.y + 1.3, pos.z), ahead = aim.clone().sub(chest).normalize();
+  player.torch = torch ? THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-ahead.y, -1, 1))) : null;
+  const flat = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+  const torchReach = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 0.8) - 0.12, 0.05, 0.45) : 0.45;
 
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
@@ -949,7 +1025,9 @@ function frame() {
   camera.updateMatrixWorld();
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const light = updateWeather(dt, level.weather, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
-  lighting.update(dt, light, [...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
+  // one's own is always there, so that nothing has to be prepared when it is turned on
+  const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
+  lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
   // crosshair X on the aim point, joined to the gun by a faint line (the bullet range)
@@ -963,17 +1041,23 @@ function frame() {
     reloadRing.position.copy(aim).addScaledVector(camRight, 0.75 * 1.1);
   }
   aimLine.visible = !showArc;
-  setAimLine(muzzle, aim);
+  const far = aim.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
+  crossMat.opacity = inRange ? 1 : 0.4; // out of range
+  setAimLine(muzzle, inRange ? aim : far.setLength(gun.spec.range).add(muzzle));
 
   netTimer += dt;
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);
   post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim });
 }
-if (new URLSearchParams(location.search).has('edit')) openEditor();
+{
+  const q = new URLSearchParams(location.search);
+  if (q.has('edit') || q.has('config')) openEditor();
+  if (q.has('config')) editor.configurator.open();
+}
 requestAnimationFrame(frame);

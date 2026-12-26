@@ -28,8 +28,6 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 2px;
 }
 #bars .hp > i { position: absolute; left: 0; top: 0; bottom: 0; background: #7fd36f; }
-/* explosion threshold: 40% voxels remaining */
-#bars .hp > b { position: absolute; left: 40%; top: -2px; bottom: -2px; width: 1px; background: #ff5a3c; }
 
 #banner {
   position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);
@@ -47,6 +45,13 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
 .hidden { display: none; }
 #hud .hidden { display: none; }
 
+#role {
+  pointer-events: auto; cursor: pointer; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; margin-bottom: 8px; padding: 4px 6px;
+  font: inherit; color: #b8bec8; text-align: left; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 4px;
+}
+#role:hover { border-color: rgba(255, 255, 255, 0.3); }
+#role b { color: #e6e9ee; }
+#role span { font-size: 12px; white-space: nowrap; }
 /* weapon slots (click, 1/2 keys or mouse wheel) */
 #slots { display: flex; gap: 6px; margin-bottom: 8px; }
 #slots .slot {

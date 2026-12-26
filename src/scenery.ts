@@ -289,10 +289,10 @@ export class Scenery {
   }
 
   /** Something broke around c. `ground` says that the ground did too. */
-  damage(c: THREE.Vector3, r: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
-    for (const p of this.near(c.x, c.z, r * 1.3)) {
-      if (!p.alive || p.box.distanceToPoint(c) > r * 1.25) continue;
-      p.carve(c, r, seed, out);
+  damage(c: THREE.Vector3, r: number, hole: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
+    for (const p of this.near(c.x, c.z, Math.max(r, hole) * 1.3)) {
+      if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, hole) * 1.25) continue;
+      p.carve(c, hole, seed, out);
       if (ground) p.shaken = true;
     }
     for (let b = Math.floor((c.z - r) / TILE); b <= Math.floor((c.z + r) / TILE); b++)

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { PlacedBox } from './light';
+import { CONFIG } from './config';
 
 export const PLAYER_RADIUS = 0.38;
 /** Muzzle position per weapon slot, in the character's local space. */
@@ -11,17 +13,22 @@ export interface Pose {
   slide: boolean;
 }
 
-/** Primitive box-man with a rifle or a pistol. Faces +Z when yaw = 0. */
+/** Primitive box-man with a rifle or a pistol, and a flashlight at the left shoulder. Faces +Z when yaw = 0. */
 export class Character {
   readonly root = new THREE.Group();
   private readonly body = new THREE.Group();
   private readonly hipL = new THREE.Group();
   private readonly hipR = new THREE.Group();
   private readonly guns: THREE.Group[] = [];
+  private readonly gear: THREE.Group[] = []; // of the roles
+  private readonly lens = new THREE.MeshBasicMaterial({ color: 0x30333a });
   private walk = 0;
   private slideK = 0;
   private airK = 0;
   weapon = 0;
+  role = 0;
+  /** Degrees the flashlight points up from straight down, or null while it is off. */
+  torch: number | null = null;
   /** Smooths walking over steps: how far the body is drawn from its real height, fades out. */
   stepOffset = 0;
   /** Recoil kick, decays every frame. */
@@ -64,6 +71,20 @@ export class Character {
     this.guns.push(rifle, pistol);
     this.body.add(rifle, pistol);
     this.setWeapon(0);
+    // flashlight
+    box(0.09, 0.09, 0.24, gunMat, -0.33, 1.3, 0.14, this.body);
+    box(0.12, 0.12, 0.05, steel, -0.33, 1.3, 0.27, this.body);
+    box(0.09, 0.09, 0.02, this.lens as unknown as THREE.Material, -0.33, 1.3, 0.3, this.body).castShadow = false;
+    // what tells the roles apart: assault wears nothing more
+    const heavy = new THREE.Group(), scout = new THREE.Group();
+    box(0.66, 0.44, 0.46, dark, 0, 1.06, 0, heavy); // armour
+    box(0.2, 0.16, 0.38, steel, 0.36, 1.34, 0, heavy);
+    box(0.2, 0.16, 0.38, steel, -0.36, 1.38, -0.06, heavy);
+    box(0.33, 0.07, 0.04, steel, 0, 1.55, 0.16, scout); // goggles
+    box(0.34, 0.4, 0.14, dark, 0, 1.1, -0.24, scout); // backpack
+    this.gear.push(new THREE.Group(), heavy, scout);
+    this.body.add(...this.gear);
+    this.setRole(0);
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.42, 0.52, 32).rotateX(-Math.PI / 2),
@@ -76,6 +97,22 @@ export class Character {
   setWeapon(i: number) {
     this.weapon = i;
     this.guns.forEach((g, j) => (g.visible = i === j));
+  }
+
+  setRole(i: number) {
+    this.role = i;
+    this.gear.forEach((g, j) => (g.visible = i === j));
+  }
+
+  /** Light of the flashlight, also while it is off (without brightness). `reach`: how far in front of the body it may be. */
+  torchLight(id: number, reach = 0.45): PlacedBox {
+    const { power, range, angle, color } = CONFIG.inventory.flashlight, on = this.torch !== null;
+    this.lens.color.set(on ? color : '#30333a').multiplyScalar(on ? 4 : 1);
+    const at = new THREE.Vector3(-0.33, 1.3, reach).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.yaw).add(this.root.position);
+    return {
+      id, x: at.x, y: at.y, z: at.z, up: 0, w: 0.12, d: 0.12, turn: THREE.MathUtils.radToDeg(this.yaw) + 180, tilt: this.torch ?? 90,
+      soft: 0.5, color, power: on ? power / 100 : 0, range, beam: angle,
+    };
   }
 
   set yaw(v: number) {

@@ -19,6 +19,13 @@ body.editing #hud { display: none; }
   border-bottom: 1px solid rgba(255, 255, 255, 0.1); z-index: 2;
 }
 #ed-top > input[type='text'] { width: 170px; font-weight: 600; user-select: text; }
+#ed-menu { position: relative; }
+#ed-menu-list { position: absolute; top: calc(100% + 6px); left: 0; width: 250px; padding: 6px; background: #1a1d23; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+#ed-menu-list[hidden] { display: none; }
+#ed-menu-list button { display: block; width: 100%; padding: 6px 10px; text-align: left; background: none; border-color: transparent; font-weight: 600; }
+#ed-menu-list button:hover, #ed-menu-list button:focus-visible { background: rgba(255, 255, 255, 0.08); }
+#ed-menu-list small { display: block; font-size: 12px; font-weight: 400; color: #8f97a3; }
+#ed-menu-list hr { margin: 6px 4px; border: 0; border-top: 1px solid rgba(255, 255, 255, 0.12); }
 #ed-top label { display: flex; align-items: center; gap: 6px; color: #b8bec8; }
 .ed-gap { width: 10px; }
 .ed-fill { flex: 1; }

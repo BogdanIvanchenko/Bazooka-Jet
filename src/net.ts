@@ -4,12 +4,14 @@ import type { DoorSpot } from './level';
 export type Vec3 = [number, number, number];
 
 export type NetMsg =
-  | { t: 'welcome'; id: number; color: number; n: number; level: unknown; log: (ImpactMsg | ActMsg)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
+  | { t: 'welcome'; id: number; color: number; n: number; level: unknown; config: unknown; log: (ImpactMsg | ActMsg)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
   | { t: 'join'; id: number; color: number }
   | { t: 'leave'; id: number }
   | { t: 'reset'; from: number; n: number }
   /** A player brought another level. */
-  | { t: 'level'; from: number; n: number; data: unknown }
+  | { t: 'level'; from: number; n: number; data: unknown; config?: unknown }
+  /** Settings of the first player, for everyone. */
+  | { t: 'config'; from: number; n: number; data: unknown }
   /** Who runs the rules from now on. */
   | { t: 'lead'; id: number }
   | { t: 'rules'; from: number; s: RuleState }
@@ -36,6 +38,8 @@ export interface PlayerState {
   w: number; // weapon slot
   /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne */
   a: number;
+  c?: number; // role
+  f?: number; // flashlight: degrees up from straight down, if it is on
 }
 
 /**
@@ -53,6 +57,7 @@ export interface ImpactMsg {
   gid?: string;
   m?: DoorSpot[];
   d?: Vec3;
+  h?: [target: number, damage: number][]; // what it hurts
 }
 
 /** Thin WebSocket client. The game keeps working offline if no server answers. */
@@ -105,7 +110,7 @@ export class Net {
         this.lead = m.lead;
       }
       if (m.t === 'lead') this.lead = m.id;
-      if (m.t === 'welcome' || m.t === 'reset' || m.t === 'level') this.round = m.n;
+      if (m.t === 'welcome' || m.t === 'reset' || m.t === 'level' || m.t === 'config') this.round = m.n;
       this.onMessage(m);
     };
     ws.onclose = () => {

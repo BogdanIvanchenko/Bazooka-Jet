@@ -3,7 +3,7 @@ import { BODY, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
 
 export const MOVE = {
-  speed: 6, // m/s walking
+  speed: 6, // m/s walking, unless the role says otherwise
   sprintMul: 1.75,
   sprintTime: 2, // s of sprint per Shift press
   sprintCooldown: 3, // s after a sprint ends
@@ -15,6 +15,7 @@ export const MOVE = {
   slideEndSpeed: 5, // … easing down to this
   ramRadius: 0.65, // m of voxels a slide punches out of a target per hit
   maxRams: 3, // hits per slide
+  ramDamage: 45, // each
 };
 
 export interface RamHit {
@@ -27,6 +28,8 @@ export interface RamHit {
  * and targets) and the jump → land → Shift slide that rams targets.
  */
 export class Motor {
+  /** Walking, metres per second. */
+  speed = MOVE.speed;
   vy = 0;
   grounded = true;
   sprintLeft = 0;
@@ -118,7 +121,7 @@ export class Motor {
       vx = this.slideDir.x * sp;
       vz = this.slideDir.y * sp;
     } else if (move.lengthSq() > 0) {
-      const sp = MOVE.speed * (this.sprinting ? MOVE.sprintMul : 1);
+      const sp = this.speed * (this.sprinting ? MOVE.sprintMul : 1);
       vx = move.x * sp;
       vz = move.y * sp;
     }

@@ -1,8 +1,5 @@
 import * as THREE from 'three';
 
-/** Explodes when it has lost more than this fraction of its voxels. */
-export const EXPLODE_LOSS = 0.6;
-
 export interface RemovedVoxel {
   x: number;
   y: number;
@@ -305,6 +302,8 @@ export class VoxelTarget extends VoxelGrid {
   readonly colors: Uint32Array; // 0 = empty, else 0xRRGGBB | 0x1000000 flag
   readonly initialCount: number;
   count: number;
+  /** Health points left. */
+  hp: number;
   dirty = true;
   readonly mesh: THREE.Mesh;
   readonly center: THREE.Vector3;
@@ -321,6 +320,7 @@ export class VoxelTarget extends VoxelGrid {
     material: THREE.Material,
     /** World size of one voxel, metres. */
     voxel: number,
+    readonly maxHp: number,
   ) {
     super(nx, ny, nz, origin, new THREE.Vector3(voxel, voxel, voxel));
     this.id = id;
@@ -330,6 +330,7 @@ export class VoxelTarget extends VoxelGrid {
     for (let i = 0; i < colors.length; i++) if (colors[i]) c++;
     this.initialCount = c;
     this.count = c;
+    this.hp = maxHp;
     this.center = this.box.getCenter(new THREE.Vector3());
     this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
     this.mesh.position.copy(origin);
@@ -339,11 +340,24 @@ export class VoxelTarget extends VoxelGrid {
   }
 
   get integrity(): number {
-    return this.count / this.initialCount;
+    return Math.max(0, this.hp / this.maxHp);
   }
 
   get shouldExplode(): boolean {
-    return this.alive && this.count < this.initialCount * (1 - EXPLODE_LOSS);
+    return this.alive && (this.hp <= 0 || this.count < this.initialCount * 0.05);
+  }
+
+  /** Takes health, and as large a part of its voxels around c. Like the craters, hits add up the same in any order. */
+  hurt(c: THREE.Vector3, damage: number, seed: number, out?: RemovedVoxel[]) {
+    if (!this.alive) return;
+    this.hp -= damage;
+    let r = Math.cbrt(0.29 * this.initialCount * Math.min(1, damage / this.maxHp)) * this.cell.x;
+    const least = this.cell.x * 0.8;
+    if (r < least) { // too little for a voxel each time: only now and then
+      if (hash3(seed, 1, 2) > (r / least) ** 3) return;
+      r = least;
+    }
+    this.carve(c, this.box.distanceToPoint(c) + r, seed, out);
   }
 
   idx(x: number, y: number, z: number): number {

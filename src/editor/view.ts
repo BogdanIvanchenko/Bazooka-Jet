@@ -32,7 +32,7 @@ const texOf = new WeakMap<THREE.Object3D, { key: string; at: number; built: stri
 
 function buildTarget(type: TargetType, res: number, tex?: TextureDef): THREE.BufferGeometry {
   const s = paintedShape(type, 0, res, tex);
-  const t = new VoxelTarget(0, s.name, s.nx, s.ny, s.nz, new THREE.Vector3(), s.colors, voxelMat, 1 / res);
+  const t = new VoxelTarget(0, s.name, s.nx, s.ny, s.nz, new THREE.Vector3(), s.colors, voxelMat, 1 / res, 1);
   t.rebuild();
   return t.mesh.geometry.translate(-s.nx / res / 2, 0, -s.nz / res / 2);
 }

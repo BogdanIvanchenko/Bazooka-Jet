@@ -26,17 +26,33 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
 | Hold right mouse / G | Show the grenade's dashed arc and blast radius; release to throw (40 s cooldown, 18 m max range) |
+| F | Flashlight on or off, with any weapon |
+| C, or click the role | Next role: Assault, Heavy, Scout |
 | Enter | Reset the level (for everyone in co-op); with rules, players go back to their spawns |
 | F2 | Level editor / playtest |
 
 ## Weapons
 
-| | Fire rate | Magazine | Reload | Spread | Crater |
-|---|---|---|---|---|---|
-| Assault rifle | 1000 rpm | 30 | 1 s | 2.2° | 0.4 m |
-| Pistol | 200 rpm | 8 | 1 s | none | 0.5 m |
-| Grenade | every 40 s | – | – | – | 2.6 m |
-| Slide ram | – | – | – | – | 0.65 m, up to 3 hits per slide |
+These are the defaults; the configurator changes them.
+
+| | Damage | Fire rate | Range | Accuracy | Magazine | Reload |
+|---|---|---|---|---|---|---|
+| Assault rifle | 10 | 1000 rpm | 60 m | 78% (2.2° spread) | 30 | 1 s |
+| Pistol | 20 | 200 rpm | 40 m | 100% | 8 | 1 s |
+| Grenade | 400, a quarter at the edge | every 40 s | thrown 18 m, blast 2.6 m | – | – | – |
+| Slide ram | 45, up to 3 hits per slide | – | – | – | – | – |
+
+## Configurator
+
+*Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
+
+- **Weapons**: damage, fire rate, range, accuracy, magazine and reload time; for grenades damage, blast radius, throwing range and cooldown.
+- **Inventory**: brightness, range, beam width and colour of the flashlight.
+- **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³.
+- **Characters**: name, health, armor and speed of the three roles. Nothing hurts players yet, so health and armor are only shown.
+
+The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
+co-op everyone gets those of the player who brought the level or came first, until they open the editor.
 
 ## Level editor
 
@@ -124,9 +140,6 @@ with walls (`src/levels/demo.json`).
 **Player camera.** The Level panel sets the *Angle* (35–85°), *Field of view* (20–70°) and *Distance* (8–40 m) of the camera in
 play. The editor shows its view for a moment while they are being set. They are saved with the level.
 
-**Castle.** The *Castle* button loads a sample level (`src/castle.ts`) that uses water, lanterns, lit windows,
-bounced light and distance blur. Undo brings the level before it back.
-
 **Glowing walls.** The panel of a wall can hide its *Orange strip*. It also has *Glow*: lit windows, or the whole wall, with a colour, a
 brightness and a window size. They light what is in front of them, less as the glowing parts are shot
 away. This light casts no shadows and goes through other walls; the 48 nearest lights without shadows are drawn.
@@ -212,7 +225,7 @@ its panel says. The 4 lanterns nearest to the view cast shadows.
 **Voxel size.** With nothing selected, the Level panel sets the voxel size of the ground
 (12.5–100 cm) and of the objects (4.2–25 cm). Smaller voxels cost more performance.
 
-The level is saved in the browser after every edit; **Export** and **Import** use
+The level is saved in the browser after every edit; **Export** and **Import** in the *Menu* use
 `.level.json` files. The Checks panel lists overlaps, blocked spawns, floor that can't be
 reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting. Without
 *Play co-op* everyone plays the built-in level, `src/levels/default.json`; replace that file with an
@@ -264,12 +277,13 @@ exported level to change it.
   drawn in fixed real-world units, so the voxel size can change without resizing them.
   `src/voxel.ts`, `src/shapes.ts`
 - **Damage**: bullets and grenades carve a jagged sphere where they hit, out of everything
-  in reach. Slide rams only damage targets. When a target has lost
-  **more than 60%** of its voxels, it explodes: the remaining voxels become debris
+  in reach. Slide rams only damage targets. A target has health: each hit takes some, and as large a part of its voxels. Who
+  shoots tells the others what was hurt (`h` in `ImpactMsg`). Without health it explodes: the remaining voxels become debris
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes, dust and explosions (fireball, soot,
   shockwave ring) are all cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Settings**: `src/config.ts` lists all fields with their limits and defaults; the page (`src/configurator.ts`), the saved file and its checks come from that list.
 - **Doors**: `src/door.ts`. A door is a wall whose voxel grid moves, so bullets, players and water need nothing extra. What is built or worked out per
   voxel uses the place where it was made (`moved` in `src/wall.ts`, `uGlowMove` in the shader).
 - **Movement**: `src/motor.ts`. Collision knows the player's height, so walls taller

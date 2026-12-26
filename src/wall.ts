@@ -38,6 +38,8 @@ export class VoxelWall extends VoxelGrid {
   readonly moved = new THREE.Vector3();
   /** Fire and explosions don't break it. */
   strong = false;
+  /** Craters in it are this many times as big as normal. */
+  soft = 1;
   /** Told how far it slid: its material works out windows and textures from that. */
   onMove: THREE.Vector3 | null = null;
 

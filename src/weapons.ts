@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import type { Level } from './level';
+import type { VoxelTarget } from './voxel';
+import { CONFIG, onConfig, type GunConfig } from './config';
 
 export interface GunSpec {
   name: string;
+  damage: number;
+  range: number; // m
   rpm: number;
   magazine: number;
   reloadTime: number; // s
@@ -12,24 +16,19 @@ export interface GunSpec {
   tracerWidth: number;
 }
 
+/** The numbers come from the configurator. */
+const fromConfig = (c: GunConfig) => ({ damage: c.damage, range: c.range, rpm: c.rpm, magazine: c.magazine, reloadTime: c.reload, spreadDeg: (100 - c.accuracy) / 10, craterRadius: 0.4 * Math.cbrt(c.damage / 10) });
+
 export const RIFLE: GunSpec = {
   name: 'Assault rifle',
-  rpm: 1000,
-  magazine: 30,
-  reloadTime: 1.0,
-  spreadDeg: 2.2,
-  craterRadius: 0.4, // ~1 magazine per target
+  ...fromConfig(CONFIG.weapons.rifle),
   tracer: 0xffe08a,
   tracerWidth: 0.035,
 };
 
 export const PISTOL: GunSpec = {
   name: 'Pistol',
-  rpm: 200,
-  magazine: 8,
-  reloadTime: 1.0,
-  spreadDeg: 0, // dead accurate
-  craterRadius: 0.5,
+  ...fromConfig(CONFIG.weapons.pistol),
   tracer: 0xbfe6ff,
   tracerWidth: 0.05,
 };
@@ -39,11 +38,13 @@ export const GUNS = [RIFLE, PISTOL];
 
 export const BULLET_SPEED = 110; // m/s
 
-export const GRENADE = {
-  cooldown: 40,
-  radius: 2.6,
-  maxRange: 18,
-};
+export const GRENADE = { damage: 0, cooldown: 0, radius: 0, maxRange: 0 };
+onConfig(() => {
+  const { rifle, pistol, grenade: g } = CONFIG.weapons;
+  Object.assign(RIFLE, fromConfig(rifle));
+  Object.assign(PISTOL, fromConfig(pistol));
+  Object.assign(GRENADE, { damage: g.damage, cooldown: g.cooldown, radius: g.radius, maxRange: g.range });
+});
 
 export const NADE_GRAVITY = 22;
 
@@ -51,6 +52,7 @@ export interface BulletHit {
   point: THREE.Vector3;
   normal: THREE.Vector3;
   dir: THREE.Vector3;
+  target: VoxelTarget | null;
 }
 
 interface Bullet {
@@ -58,7 +60,7 @@ interface Bullet {
   dir: THREE.Vector3;
   left: number; // distance left before the crosshair limit
   local: boolean;
-  crater: number;
+  spec: GunSpec;
   mesh: THREE.Mesh;
   travelled: number;
 }
@@ -208,7 +210,7 @@ export class Projectiles {
   constructor(
     private scene: THREE.Scene,
     private level: Level,
-    private onBulletHit: (h: BulletHit, crater: number) => void,
+    private onBulletHit: (h: BulletHit, spec: GunSpec) => void,
     private onBulletEnd: (p: THREE.Vector3) => void,
     private onNadeDetonate: (id: string, p: THREE.Vector3) => void,
   ) {}
@@ -247,7 +249,7 @@ export class Projectiles {
     mesh.scale.set(spec.tracerWidth, spec.tracerWidth, 0.01);
     mesh.lookAt(this.tmp.copy(from).add(dir)); // +Z forward; geometry trails along -Z
     this.scene.add(mesh);
-    this.bullets.push({ pos: from.clone(), dir, left: dist + 0.25 + extra, local, crater: spec.craterRadius, mesh, travelled: 0 });
+    this.bullets.push({ pos: from.clone(), dir, left: Math.min(spec.range, dist + 0.25 + extra), local, spec, mesh, travelled: 0 });
   }
 
   throwNade(id: string, from: THREE.Vector3, to: THREE.Vector3, T: number, local: boolean) {
@@ -280,23 +282,24 @@ export class Projectiles {
       const step = Math.min(BULLET_SPEED * dt, b.left);
       // nearest obstacle on this frame's segment
       let hitT = this.level.raycastSolids(b.pos, b.dir, step);
-      let hitNormal: THREE.Vector3 | null = null;
+      let hitNormal: THREE.Vector3 | null = null, target: VoxelTarget | null = null;
       for (const t of this.level.targets) {
         const h = t.raycast(b.pos, b.dir, Math.min(step, hitT));
         if (h && h.t < hitT) {
           hitT = h.t;
           hitNormal = h.normal;
+          target = t;
         }
       }
       const floorT = this.level.terrain.raycast(b.pos, b.dir, step);
       let ended = false;
       if (hitT <= step && hitT <= floorT) {
         b.pos.addScaledVector(b.dir, hitT);
-        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone() }, b.crater);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone(), target }, b.spec);
         ended = true;
       } else if (floorT <= step) {
         b.pos.addScaledVector(b.dir, floorT);
-        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: new THREE.Vector3(0, 1, 0), dir: b.dir.clone() }, b.crater);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: new THREE.Vector3(0, 1, 0), dir: b.dir.clone(), target: null }, b.spec);
         ended = true;
       } else {
         b.pos.addScaledVector(b.dir, step);

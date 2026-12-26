@@ -1,0 +1,128 @@
+import { TARGET_TYPES, targetShape, type TargetType } from './shapes';
+
+/**
+ * What weapons, inventory, objects and characters can do. Set on the configurator page, saved in the
+ * browser, and the same for all levels. In co-op everyone uses the settings of the one who
+ * brought the level, or came first.
+ */
+export type Field = { key: string; label: string; hint?: string } & (
+  | { kind: 'number'; start: number; min: number; max: number; step: number; unit: string }
+  | { kind: 'color' | 'text'; start: string }
+);
+export interface ItemDef { key: string; label: string; note?: string; fields: Field[] }
+export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
+
+export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number }
+export interface RoleConfig { name: string; hp: number; armor: number; speed: number }
+export type ObjectType = TargetType | 'wall' | 'door' | 'rock';
+export interface Config {
+  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
+  inventory: { flashlight: { power: number; range: number; angle: number; color: string } };
+  objects: Record<ObjectType, { hp: number }>;
+  characters: Record<RoleKey, RoleConfig>;
+}
+export const ROLES = ['assault', 'heavy', 'scout'] as const;
+export type RoleKey = (typeof ROLES)[number];
+
+const num = (key: string, label: string, start: number, min: number, max: number, step: number, unit = '', hint = ''): Field => ({ key, label, kind: 'number', start, min, max, step, unit, hint });
+const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label, fields: [
+  num('damage', 'Damage', c.damage, 1, 500, 1, 'HP', 'Health points one bullet takes. Stronger bullets also break bigger holes'),
+  num('rpm', 'Fire rate', c.rpm, 30, 1500, 10, '/min', 'Bullets per minute while the mouse button is held'),
+  num('range', 'Range', c.range, 5, 100, 1, 'm', 'Bullets end here. The line of fire shows it'),
+  num('accuracy', 'Accuracy', c.accuracy, 0, 100, 1, '%', '100: every bullet goes to the crosshair. 0: up to 10° off'),
+  num('magazine', 'Magazine', c.magazine, 1, 200, 1, 'bullets'),
+  num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
+] });
+const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = ''): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit)] });
+const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
+  { key: 'name', label: 'Name', kind: 'text', start: c.name },
+  num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
+  num('armor', 'Armor', c.armor, 0, 1000, 5, 'AP'),
+  num('speed', 'Movement speed', c.speed, 2, 12, 0.1, 'm/s', 'Walking. Sprinting is 1.75 times as fast'),
+] });
+
+export const SECTIONS: SectionDef[] = [
+  { key: 'weapons', label: 'Weapons', note: 'Damage counts against the health of objects.', items: [
+    gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 78, magazine: 30, reload: 1 }),
+    gun('pistol', 'Pistol', { damage: 20, rpm: 200, range: 40, accuracy: 100, magazine: 8, reload: 1 }),
+    { key: 'grenade', label: 'Grenade', fields: [
+      num('damage', 'Damage', 400, 10, 5000, 10, 'HP', 'In the middle of the blast; a quarter of it at the edge'),
+      num('radius', 'Blast radius', 2.6, 0.5, 6, 0.1, 'm'),
+      num('range', 'Throwing range', 18, 3, 40, 1, 'm'),
+      num('cooldown', 'Cooldown', 40, 0, 120, 1, 's', 'Until the next one can be thrown'),
+    ] },
+  ] },
+  { key: 'inventory', label: 'Inventory', note: 'What characters carry besides weapons.', items: [
+    { key: 'flashlight', label: 'Flashlight', note: 'F turns it on and off. It works with any weapon.', fields: [
+      num('power', 'Brightness', 100, 5, 400, 5, '%'),
+      num('range', 'Range', 22, 5, 50, 1, 'm'),
+      num('angle', 'Beam width', 50, 15, 110, 1, '°'),
+      { key: 'color', label: 'Colour', kind: 'color', start: '#fff1d6' },
+    ] },
+  ] },
+  { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone.', items: [
+    ...TARGET_TYPES.map((t) => hp(t, targetShape(t).name)),
+    hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
+    hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
+    hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
+  ] },
+  { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
+    role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6 }, 'All-rounder'),
+    role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5 }, 'Slow and tough'),
+    role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2 }, 'Fast and light'),
+  ] },
+];
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A value that fits the field; anything else becomes the default. */
+export function fitValue(f: Field, v: unknown): number | string {
+  if (f.kind === 'number') return typeof v === 'number' && Number.isFinite(v) ? Math.min(f.max, Math.max(f.min, Number((Math.round(v / f.step) * f.step).toFixed(3)))) : f.start;
+  if (f.kind === 'color') return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : f.start;
+  return (typeof v === 'string' && v.trim().slice(0, 16)) || f.start;
+}
+
+/** Settings from a file, the browser or another player. What is missing or wrong gets its default. */
+export function parseConfig(raw: unknown): Config {
+  const get = (o: unknown, k: string) => (isObj(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+  return Object.fromEntries(SECTIONS.map((s) => [s.key, Object.fromEntries(s.items.map((i) => [i.key, Object.fromEntries(
+    i.fields.map((f) => [f.key, fitValue(f, get(get(get(raw, s.key), i.key), f.key))]))]))])) as unknown as Config;
+}
+
+const STORE = 'voxel-shooter.config';
+/** The settings in use. */
+export const CONFIG: Config = parseConfig(null);
+const heard: (() => void)[] = [];
+/** Runs now and whenever the settings changed. */
+export function onConfig(run: () => void) {
+  heard.push(run);
+  run();
+}
+
+export function useConfig(raw: unknown) {
+  Object.assign(CONFIG, parseConfig(raw));
+  for (const f of heard) f();
+}
+
+/** Back to this player's own settings. */
+export function loadConfig() {
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(localStorage.getItem(STORE) ?? 'null');
+  } catch { /* damaged or blocked: the defaults */ }
+  useConfig(raw);
+}
+
+/** Uses these settings and keeps them. False if the browser doesn't let it. */
+export function saveConfig(raw: unknown): boolean {
+  useConfig(raw);
+  try {
+    localStorage.setItem(STORE, JSON.stringify(CONFIG));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How much bigger than normal the holes in something are that breaks bit by bit. */
+export const softness = (type: 'wall' | 'door' | 'rock') => Math.cbrt(75 / CONFIG.objects[type].hp);

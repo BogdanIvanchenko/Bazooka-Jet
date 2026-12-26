@@ -14,6 +14,7 @@ const players = new Map();
 /** Impacts ({t:'impact'}) and actions of rules ({t:'act'}) since the level started. */
 let log = [];
 let level = null; // null = the arena that comes with the game
+let config = null; // settings of weapons, objects and roles, from the one who brought the level or came first
 let rules = null; // where the rules are, as the lead told last
 let round = 1; // counts restarts: what was sent before one no longer counts
 let lead = 0;
@@ -59,6 +60,7 @@ wss.on('connection', (ws) => {
       color,
       n: round,
       level,
+      config,
       log,
       rules,
       lead,
@@ -108,8 +110,15 @@ wss.on('connection', (ws) => {
       case 'level':
         restart();
         level = msg.data;
-        broadcast({ t: 'level', from: id, n: round, data: level });
+        config = msg.config ?? config;
+        broadcast({ t: 'level', from: id, n: round, data: level, config });
         console.log(`player ${id} brought the level "${level?.name}"`);
+        break;
+      case 'config':
+        if (config) return;
+        restart();
+        config = msg.data;
+        broadcast({ t: 'config', from: id, n: round, data: config });
         break;
       case 'reset':
         restart();
@@ -125,7 +134,7 @@ wss.on('connection', (ws) => {
     chooseLead();
     if (!players.size) empty = setTimeout(() => {
       restart();
-      level = null;
+      level = config = null;
     }, FORGET);
     console.log(`player ${id} left (${players.size} online)`);
   });

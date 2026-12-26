@@ -39,7 +39,11 @@ const GROUND_SHARE = new THREE.Color(0x3a3430);
 export interface PlacedBox extends SoftBoxDef {
   id: number;
   y: number;
+  /** Width of its beam in degrees, for flashlights; else it is wide. */
+  beam?: number;
 }
+/** How the shaders get the edge of a beam: less than half, which tells it from the marks of other lights. */
+const beamEdge = (b: PlacedBox) => (b.beam ? Math.cos(THREE.MathUtils.degToRad(b.beam / 2)) * 0.49 : 0);
 
 const LANTERN_TALL = 1.35;
 
@@ -133,7 +137,7 @@ const T = Math.tan(THREE.MathUtils.degToRad(HALF_ANGLE)).toFixed(5);
 THREE.ShaderChunk.shadowmap_pars_fragment += /* glsl */ `
 #ifdef LAMBERT
 uniform vec4 uBox[${(FIRST_PLAIN + MAX_PLAIN) * STRIDE}]; // position + reach, light + size for shadows, half width + shadow strength, half length
-// the side of a glowing wall has -1 at the end, and no shadow; a lantern has instead: where its shadow map was drawn + shadow strength, radius + 0 + 0 + 1
+// a flashlight has the edge of its beam at the end, the side of a glowing wall -1 and no shadow; a lantern has instead: where its shadow map was drawn + shadow strength, radius + 0 + 0 + 1
 uniform float uBoxCount[1]; // of those without shadows
 uniform vec4 uSun[4]; // position + half width of the map, right + softness, up + how bright the level is, direction
 
@@ -195,7 +199,8 @@ vec3 boxLight(int k, vec3 P, vec3 N) {
   vec3 X = uBox[k * 4 + 2].xyz, Y = uBox[k * 4 + 3].xyz;
   float front = -dot(L, normalize(cross(Y, X)));
   if (front <= 0.0) return vec3(0.0);
-  float cone = uBox[k * 4 + 3].w < -0.5 ? 1.0 : smoothstep(${Math.cos(THREE.MathUtils.degToRad(HALF_ANGLE)).toFixed(4)}, 0.68, front / sqrt(d2));
+  float mark = uBox[k * 4 + 3].w, edge = mark / 0.49;
+  float cone = mark < -0.5 ? 1.0 : mark > 0.0 ? smoothstep(edge, mix(edge, 1.0, 0.6), front / sqrt(d2)) : smoothstep(${Math.cos(THREE.MathUtils.degToRad(HALF_ANGLE)).toFixed(4)}, 0.68, front / sqrt(d2));
   vec3 p0 = normalize(L - X - Y), p1 = normalize(L + X - Y), p2 = normalize(L + X + Y), p3 = normalize(L - X + Y);
   vec3 F = boxEdge(p0, p1) + boxEdge(p1, p2) + boxEdge(p2, p3) + boxEdge(p3, p0);
   if (dot(F, L) < 0.0) F = -F;
@@ -357,6 +362,7 @@ export const LAMPS = /* glsl */ `
     vec4 d = uLamp[i * 3 + 2];
     vec3 v = p - uLamp[i * 3].xyz;
     float r = uLamp[i * 3].w, e = max(1.0 - dot(v, v) / (r * r), 0.0);
+    if (d.w > 0.0 && d.w < 0.5) return e * e * smoothstep(d.w / 0.49, mix(d.w / 0.49, 1.0, 0.6), dot(v, d.xyz) / (length(v) + 1e-3)); // the beam of a flashlight
     return e * e * (d.w > 0.5 ? 1.0 : smoothstep(0.42, 0.85, dot(v, d.xyz) / (length(v) + 1e-3))); // soft boxes shine to the front
   }`;
 /** Where the sun shines to. */
@@ -370,7 +376,7 @@ function fillHaze(boxes: PlacedBox[]) {
   list.forEach((b, i) => {
     c.set(b.color).multiplyScalar((b.lantern ? LANTERN_LIGHT : 130 / Math.PI) * b.power);
     d.set(0, -1, 0).applyEuler(boxRotation(b));
-    hazeLamps.data.set([b.x, b.y, b.z, b.range, c.r, c.g, c.b, Math.sqrt(b.w * b.d) / 2, d.x, d.y, d.z, b.lantern ? 1 : 0], i * 12);
+    hazeLamps.data.set([b.x, b.y, b.z, b.range, c.r, c.g, c.b, Math.sqrt(b.w * b.d) / 2, d.x, d.y, d.z, b.lantern ? 1 : beamEdge(b)], i * 12);
   });
 }
 
@@ -459,7 +465,7 @@ export class Lighting {
       const n = lanternNow(b);
       return { ...b, x: b.x + n.x, y: b.y + n.y, z: b.z + n.z, power: b.power * n.bright };
     });
-    fillHaze(now);
+    fillHaze(now.filter((b) => b.power > 0));
     box.fill(0);
     this.turn++;
     const rest = [
@@ -515,8 +521,8 @@ export class Lighting {
     while (slots.length < pool) slots.push(this.makeSlot(slots === this.lanternSlots));
 
     // the nearest ones get the shadow maps; others fade their shadow out before giving theirs up
-    const away = (b: PlacedBox) => Math.hypot(b.x - focus.x, b.z - focus.z) - b.range * 0.5;
-    const near = boxes.length <= pool ? boxes : [...boxes].sort((a, b) => away(a) - away(b)).slice(0, pool);
+    const away = (b: PlacedBox) => b.power <= 0 ? Infinity : Math.hypot(b.x - focus.x, b.z - focus.z) - b.range * 0.5;
+    const near = boxes.length <= pool ? boxes : [...boxes].sort((a, b) => (away(a) - away(b) || 0)).slice(0, pool);
     const wanted = new Set(near.map((b) => b.id)), byId = new Map(boxes.map((b) => [b.id, b]));
     for (const s of slots) {
       s.box = (s.box && byId.get(s.box.id)) ?? null;
@@ -536,9 +542,9 @@ export class Lighting {
     slots.forEach((s, i) => {
       if (!s.box) return;
       // a map is drawn when its light changed, and often enough to follow what moves
-      const due = s.box.id === first || this.turn % slots.length === i;
+      const due = s.box.power > 0 && (s.box.id === first || this.turn % slots.length === i);
       const key = this.write(base + i, s.box, s.fade, s.light, due || !s.drawn);
-      if (key !== s.drawn || due) s.light.shadow.needsUpdate = true;
+      if (s.box.power > 0 && (key !== s.drawn || due)) s.light.shadow.needsUpdate = true;
       s.drawn = key;
     });
     return boxes.filter((b) => !held.has(b.id));
@@ -574,7 +580,7 @@ export class Lighting {
     // the same amount of light whatever the size
     const c = new THREE.Color(b.color).multiplyScalar((130 * b.power) / (b.w * b.d));
     const v = [p.x, p.y, p.z, b.range, c.r, c.g, c.b, (Math.sqrt(b.w * b.d) / 2) * b.soft,
-      (X.x * b.w) / 2, (X.y * b.w) / 2, (X.z * b.w) / 2, fade, (Y.x * b.d) / 2, (Y.y * b.d) / 2, (Y.z * b.d) / 2, 0];
+      (X.x * b.w) / 2, (X.y * b.w) / 2, (X.z * b.w) / 2, fade, (Y.x * b.d) / 2, (Y.y * b.d) / 2, (Y.z * b.d) / 2, beamEdge(b)];
     box.set(v, i * STRIDE * 4);
     if (light instanceof THREE.SpotLight) {
       light.position.copy(p);
