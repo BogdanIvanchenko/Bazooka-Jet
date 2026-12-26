@@ -428,7 +428,7 @@ export class Level {
     for (const w of walls) w.carve(c, r * w.soft, seed, out);
     const dug = this.terrain.dig(c, r, seed, out);
     if (dug) this.terrainHit = true;
-    this.scenery.damage(c, r, r * softness('rock'), seed, dug, out);
+    this.scenery.damage(c, r, r * softness('rock'), r * softness('tree'), seed, dug, out);
     return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
   }
 

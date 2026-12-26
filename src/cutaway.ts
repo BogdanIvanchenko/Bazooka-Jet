@@ -7,11 +7,11 @@ import * as THREE from 'three';
 export const cut = { at: { value: new THREE.Vector3() }, y: { value: 0 }, r: { value: 0 } };
 
 /** Makes a material take part. `key` must differ between materials with different shaders. */
-export function cutaway<T extends THREE.Material>(mat: T, key: string): T {
+export function cutaway<T extends THREE.Material>(mat: T, key: string, by = cut): T {
   const own = mat.onBeforeCompile;
   mat.onBeforeCompile = (s, r) => {
     own.call(mat, s, r);
-    Object.assign(s.uniforms, { uCutAt: cut.at, uCutY: cut.y, uCutR: cut.r });
+    Object.assign(s.uniforms, { uCutAt: by.at, uCutY: by.y, uCutR: by.r });
     s.vertexShader = `varying vec3 vCut;\n${s.vertexShader}`
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec4 cutAt = vec4(transformed, 1.0);

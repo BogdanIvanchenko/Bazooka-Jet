@@ -11,6 +11,7 @@ import { PATH, type PathDef } from './paths';
 import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
+import { TREE, TREE_TYPES, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
 export const LEVEL_VERSION = 1;
@@ -293,6 +294,7 @@ export interface LevelData {
   terrain: TerrainDef;
   walls: WallDef[];
   targets: TargetDef[];
+  trees: TreeDef[];
   patches: PatchDef[]; // painted rocks and grass
   lines: LineDef[]; // drawn walls
   designs: DesignDef[]; // how those look
@@ -423,6 +425,7 @@ export function parseLevel(raw: unknown): LevelData {
   const sky = l.weather ? obj(l.weather, 'weather') : null;
   if (sky && !['rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
   for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
+  few(l.trees ?? [], 'trees', TREE.most);
   const water = l.water ? obj(l.water, 'water') : null;
   const door = (v: unknown, at: string): { door?: DoorDef } => {
     if (v === undefined) return {};
@@ -526,6 +529,15 @@ export function parseLevel(raw: unknown): LevelData {
       if (!Number.isInteger(rot)) throw new Error(`${at}.rot must be 0, 1, 2 or 3`);
       return { type: t.type as TargetType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), rot, ...texture(t.tex, `${at}.tex`), ...height(t.y, at) };
     }),
+    trees: list(l.trees ?? [], 'trees', (t, at): TreeDef => {
+      if (!TREE_TYPES.includes(t.type as TreeType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
+      const share = (k: string) => num(t[k], `${at}.${k}`, 0, 1);
+      return {
+        type: t.type as TreeType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), h: num(t.h, `${at}.h`, ...TREE.h), w: num(t.w, `${at}.w`, ...TREE.w), trunk: num(t.trunk, `${at}.trunk`, ...TREE.trunk), bare: num(t.bare, `${at}.bare`, ...TREE.bare),
+        leaves: share('leaves'), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
+        leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
+      };
+    }),
     patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {
       if (p.kind !== 'rock' && p.kind !== 'grass') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
       const k = p.kind;
@@ -619,5 +631,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
 }

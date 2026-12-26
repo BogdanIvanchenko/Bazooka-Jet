@@ -1,6 +1,8 @@
 import type { GroundDef } from '../ground';
 import * as THREE from 'three';
 import { targetShape } from '../shapes';
+import { TREE_NAMES, type TreeDef } from '../tree';
+import { treeModel } from '../scenery';
 import { boxDepth, boxRotation } from '../light';
 import { turnDoor } from '../door';
 import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
@@ -10,6 +12,7 @@ import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type Lightin
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
 export type WallItem = { id: number; kind: 'wall' } & WallDef;
 export type TargetItem = { id: number; kind: 'target' } & TargetDef;
+export type TreeItem = { id: number; kind: 'tree' } & TreeDef;
 export type SpawnItem = { id: number; kind: 'spawn' } & SpawnDef;
 export type LightItem = { id: number; kind: 'light' } & SoftBoxDef;
 export type FireItem = { id: number; kind: 'fire' } & FireDef;
@@ -20,7 +23,7 @@ export type ZoneItem = { id: number; kind: 'zone' } & ZoneDef;
 /** A selected part of the ground. With h = 0 and no texture it is only a selection and is never saved. */
 export type AreaItem = { id: number; kind: 'area' } & AreaDef;
 /** Things that stand on the ground. */
-export type Prop = WallItem | TargetItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
+export type Prop = WallItem | TargetItem | TreeItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
 export type Item = Prop | AreaItem;
 
 /** Level settings that are not objects. */
@@ -48,6 +51,7 @@ export function itemsOf(d: LevelData): Item[] {
   return [
     ...d.walls.map((w): Item => ({ id: newId(), kind: 'wall', ...w })),
     ...d.targets.map((t): Item => ({ id: newId(), kind: 'target', ...t })),
+    ...d.trees.map((t): Item => ({ id: newId(), kind: 'tree', ...t })),
     ...d.terrain.areas.map((a): Item => ({ id: newId(), kind: 'area', ...a, points: a.points.map(([x, z]) => [x, z]) })),
     ...d.spawns.map((s): Item => ({ id: newId(), kind: 'spawn', ...s })),
     ...d.softBoxes.map((b): Item => ({ id: newId(), kind: 'light', ...b })),
@@ -95,13 +99,16 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, .
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], trees: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
     if (i.kind === 'wall') d.walls.push({ x: i.x, z: i.z, sx: i.sx, sz: i.sz, h: i.h, color: i.color, ...(i.glow && { glow: i.glow }), ...(i.trim === false && { trim: i.trim }), ...(i.strong && { strong: i.strong }), ...(i.door && { door: i.door }), ...(i.tex && { tex: i.tex }), ...at(i) });
     else if (i.kind === 'target') d.targets.push({ type: i.type, x: i.x, z: i.z, rot: i.rot, ...(i.tex && { tex: i.tex }), ...at(i) });
-    else if (i.kind === 'spawn') d.spawns.push({ x: i.x, z: i.z, ...at(i) });
+    else if (i.kind === 'tree') {
+      const { id: _id, kind: _kind, ...def } = i;
+      d.trees.push(def);
+    } else if (i.kind === 'spawn') d.spawns.push({ x: i.x, z: i.z, ...at(i) });
     else if (i.kind === 'light') {
       const { id: _id, kind: _kind, ...def } = i;
       d.softBoxes.push(def);
@@ -125,6 +132,10 @@ export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind
 /** Width, height and depth of an item, metres (an area has no height of its own). */
 export function itemSize(i: Item): { x: number; y: number; z: number } {
   if (i.kind === 'wall') return { x: i.sx, y: i.h, z: i.sz };
+  if (i.kind === 'tree') {
+    const { shape: s } = treeModel(i);
+    return { x: s.nx * s.voxel, y: s.ny * s.voxel - s.y, z: s.nz * s.voxel };
+  }
   if (i.kind === 'spawn') return { x: 0.8, y: 1.8, z: 0.8 };
   if (i.kind === 'fire') return { x: i.w, y: i.h, z: i.w };
   if (i.kind === 'spring') return { x: i.sx, y: i.h, z: i.sz };
@@ -145,6 +156,15 @@ export function itemSize(i: Item): { x: number; y: number; z: number } {
   return { x: s.nx / 12, y: s.ny / 12, z: s.nz / 12 };
 }
 
+/** The part of an item that is in the way of others: of a tree only its trunk. */
+export function itemFoot(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
+  if (i.kind !== 'tree') return itemBox(i, out, y);
+  const r = i.trunk / 2;
+  out.min.set(i.x - r, y, i.z - r);
+  out.max.set(i.x + r, y + i.h * 0.8, i.z + r);
+  return out;
+}
+
 /** `y` is the height of the ground the item stands on. */
 export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
   const s = itemSize(i);
@@ -152,6 +172,10 @@ export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
   if (i.kind === 'spring') y += i.up;
   out.min.set(i.x - s.x / 2, y, i.z - s.z / 2);
   out.max.set(i.x + s.x / 2, y + s.y, i.z + s.z / 2);
+  if (i.kind === 'tree') { // it isn't the same on all sides
+    const { shape: m } = treeModel(i);
+    out.translate(new THREE.Vector3(s.x / 2 - m.x, 0, s.z / 2 - m.z));
+  }
   return out;
 }
 
@@ -163,6 +187,7 @@ export function itemName(i: Item): string {
   if (i.kind === 'fire') return 'Fire';
   if (i.kind === 'spring') return 'Water block';
   if (i.kind === 'zone') return i.name;
+  if (i.kind === 'tree') return TREE_NAMES[i.type];
   return targetShape(i.type).name;
 }
 
@@ -175,5 +200,6 @@ export function turnItem(i: Item, cx: number, cz: number) {
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
   if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
+  if (i.kind === 'tree') i.turn = (i.turn + 90) % 360;
   if (i.kind === 'target') i.rot = (i.rot + 1) % 4;
 }

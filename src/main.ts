@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cut } from './cutaway';
+import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level } from './level';
 import { Lighting, type PlacedBox } from './light';
@@ -406,14 +407,14 @@ const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
 function respawn(at: THREE.Vector3) {
   player.root.position.copy(at);
   camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
-  cut.r.value = 0;
+  cut.r.value = treeCut.r.value = 0;
   motor.reset();
   for (const g of guns) g.refill();
   nadeCooldown = 0;
 }
 
 function setMode(m: Mode) {
-  cut.r.value = 0;
+  cut.r.value = treeCut.r.value = 0;
   mode = m;
   const edit = m === 'edit';
   document.body.classList.toggle('editing', edit);
@@ -717,12 +718,21 @@ let belowBridge = false; // it would hide the player
 
 const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player
 const BRIDGE_CUT = 2.4; // the same below a bridge
+const TREE_CUT = 1.7; // and behind trees
 /** Opens the view into the tunnel the player is in or below the bridge in front of them, and closes it again outside. */
 function updateCut(dt: number, pos: THREE.Vector3) {
   const roof = level.terrain.ceiling(pos.x, pos.z, 0.1, pos.y + 1);
   inTunnel = roof < Infinity && !level.terrain.bridgeOver(pos.x, pos.z);
   const head = pos.clone().setY(pos.y + 1);
   belowBridge = !inTunnel && level.terrain.bridgeBetween(head, head.clone().addScaledVector(camera.position.clone().sub(head).normalize(), 20));
+  // trees in front of the player become see-through there
+  const covered = level.scenery.trees.length > 0 && [0.6, 1.6].some((h) => {
+    const from = new THREE.Vector3(pos.x, pos.y + h, pos.z), way = camera.position.clone().sub(from).normalize();
+    return level.scenery.trees.some((t) => t.raycast(from, way, 40));
+  });
+  treeCut.y.value = pos.y + 0.15;
+  treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, covered ? TREE_CUT : 0, 8, dt);
+  if (!covered && treeCut.r.value < 0.1) treeCut.r.value = 0;
   const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || belowBridge;
   if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
   cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : belowBridge ? BRIDGE_CUT : 0, 8, dt);
@@ -954,7 +964,12 @@ function frame() {
   updateCut(dt, pos);
 
   // aim (while sliding the body faces the slide)
+  if (treeCut.r.value > 0.2) {
+    const axis = new THREE.Line3(cut.at.value, camera.position), q = new THREE.Vector3();
+    level.scenery.hidden = (p) => p.y > treeCut.y.value && axis.closestPointToPoint(p, false, q).distanceTo(p) < treeCut.r.value * 0.9;
+  }
   aim = aimPoint();
+  level.scenery.hidden = null;
   player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, crouch: motor.crouching });
   player.muzzle(muzzle);

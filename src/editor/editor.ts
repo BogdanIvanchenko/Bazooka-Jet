@@ -23,14 +23,16 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatSt
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
-  areaDefs, itemBox, itemLabels, itemName, itemSize, itemsOf, newId, refFits, round3, rulesOf, toLevel, turnItem,
-  type AreaItem, type Extras, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type WallItem, type ZoneItem,
+  areaDefs, itemBox, itemFoot, itemLabels, itemName, itemSize, itemsOf, newId, refFits, round3, rulesOf, toLevel, turnItem,
+  type AreaItem, type Extras, type Item, type FireItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type TreeItem, type WallItem, type ZoneItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
 import { ruleCards, ruleRefs, type EditRule } from './rulecards';
 import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefField } from '../rules';
 import { DOOR_SECS, DOOR_WAYS, defaultDoor, doorMove } from '../door';
 import { ZoneBody, zoneSpan } from '../zones';
+import { TREE, TREE_NAMES, TREE_TYPES, defaultTree } from '../tree';
+import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { Outlines, designPictures, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
@@ -54,7 +56,7 @@ const BOX_UP = 3.5;
 const LANTERN_MAX = 3; // metres wide
 
 /** Which objects the bar at the bottom shows. */
-const FILTERS = ['All', 'Objects', 'Effects'] as const;
+const FILTERS = ['All', 'Objects', 'Trees', 'Effects'] as const;
 type Filter = (typeof FILTERS)[number];
 
 /** Where the browser remembers which groups of the panels are folded, and the filter. */
@@ -79,6 +81,7 @@ const PRESETS: Preset[] = [
     key: String(i + 4),
     make: () => ({ id: 0, kind: 'target', type, x: 0, z: 0, rot: 0 }),
   })),
+  ...TREE_TYPES.map((type): Preset => ({ label: TREE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'tree', x: 0, z: 0, ...defaultTree(type) }) })),
   { label: 'Player spawn', key: '0', make: () => ({ id: 0, kind: 'spawn', x: 0, z: 0 }) },
   {
     label: 'Soft box', key: 'K',
@@ -93,8 +96,8 @@ const PRESETS: Preset[] = [
 ];
 
 /** Things with handles. */
-type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem | ZoneItem;
-const MOST = { light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
+type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem | ZoneItem | TreeItem;
+const MOST = { tree: [TREE.most, 'trees'], light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
 
 /** Handles of a wall: one per side, plus its height (h). An area has its height and a handle to move it (m). */
 type Handle = '+x' | '-x' | '+z' | '-z' | 'h' | 'm';
@@ -660,12 +663,13 @@ export class Editor {
     if (!this.ghost || !this.hasRoom(1) || !this.hasMore([this.ghost.item])) return;
     this.updateGhost();
     const item = { ...this.ghost.item, id: newId() };
-    if (outside(itemBox(item), this.set.arena / 2)) {
+    if (outside(itemFoot(item), this.set.arena / 2)) {
       this.toast('That is outside the arena', true);
       return;
     }
     this.items.push(item);
     this.selected = new Set([item.id]);
+    if (this.ghost.item.kind === 'tree') this.ghost.item.seed = (this.ghost.item.seed % 12) + 1; // the next one is a little different
     this.dropEmpty();
     this.commit();
   }
@@ -726,6 +730,12 @@ export class Editor {
     let bestD = ground ? (ground.distanceTo(this.ray.ray.origin) + 0.05) ** 2 : Infinity; // hills hide what is behind them
     for (const item of this.items) {
       if (item.kind === 'area' || item.kind === 'zone' || this.cutAway(item) || !this.ray.ray.intersectBox(itemBox(item, b, this.groundAt(item)), p)) continue;
+      if (item.kind === 'tree') { // not beside its trunk or between its leaves
+        const { shape } = treeModel(item), y = treeFoot(this.groundAt(item), this.lowUnder(item));
+        const hit = new TreePiece(shape, 0, new THREE.Vector3(item.x - shape.x, y - shape.y, item.z - shape.z), 0).raycast(this.ray.ray.origin, this.ray.ray.direction, 600);
+        if (!hit) continue;
+        p.copy(hit.point);
+      }
       const d = p.distanceToSquared(this.ray.ray.origin);
       if (d < bestD) {
         bestD = d;
@@ -761,7 +771,7 @@ export class Editor {
       const x = w.x + sx * (reach + gap), z = w.z + sz * (reach + gap); // in front of it
       return new THREE.Vector3(x, this.host.level.terrain.at(x, z), z);
     }
-    if (w.kind === 'fire') return new THREE.Vector3(w.x, top + gap * 3, w.z);
+    if (w.kind === 'fire' || w.kind === 'tree') return new THREE.Vector3(w.x, top + gap * 3, w.z);
     if (w.kind === 'light') return new THREE.Vector3(w.x, base + w.up + size.y / 2 + gap * 3, w.z);
     // above the far edge, clear of the handle on that side however deep the wall is
     if (h === 'h') return new THREE.Vector3(w.x - sx * reach, top + gap * 4.5, w.z - sz * reach);
@@ -818,7 +828,7 @@ export class Editor {
     if (c === null) return null;
     if (w.kind === 'light') return { mode: 'handle', handle: h, item: w, y, grab: c - w.up, fixed: 0 };
     if (h === 'h') return { mode: 'handle', handle: h, item: w, y, grab: c - w.h, fixed: 0 };
-    if (w.kind === 'fire') return null;
+    if (w.kind === 'fire' || w.kind === 'tree') return null;
     const axis = h[1] as 'x' | 'z', half = ((h[0] === '+' ? 1 : -1) * itemSize(w)[axis]) / 2;
     return { mode: 'handle', handle: h, item: w, y, grab: c - (w[axis] + half), fixed: w[axis] - half };
   }
@@ -833,11 +843,11 @@ export class Editor {
       return;
     }
     if (h === 'h') {
-      const [lo, hi] = w.kind === 'fire' ? [LIMITS.fireMin, LIMITS.fireMax] : [w.kind === 'spring' ? LIMITS.sizeMin : w.kind === 'zone' ? 0.5 : LIMITS.heightMin, w.kind === 'zone' ? LIMITS.zoneMax : LIMITS.heightMax];
+      const [lo, hi] = w.kind === 'fire' ? [LIMITS.fireMin, LIMITS.fireMax] : w.kind === 'tree' ? TREE.h : [w.kind === 'spring' ? LIMITS.sizeMin : w.kind === 'zone' ? 0.5 : LIMITS.heightMin, w.kind === 'zone' ? LIMITS.zoneMax : LIMITS.heightMax];
       w.h = round3(clamp(this.freeSnap ? v : Math.round(v * 10) / 10, lo, hi));
       return;
     }
-    if (w.kind === 'fire') return;
+    if (w.kind === 'fire' || w.kind === 'tree') return;
     const axis = h[1] as 'x' | 'z', sign = h[0] === '+' ? 1 : -1;
     const s = clamp(this.snap((v - d.fixed) * sign), this.freeSnap ? LIMITS.sizeMin : this.snapStep, LIMITS.sizeMax);
     if (w.kind === 'zone') this.sizeZone(w, axis, s);
@@ -1697,7 +1707,8 @@ export class Editor {
     // while something is dragged it follows as often as the computer can take
     if (this.drag && performance.now() - this.sceneryAt < 4 * this.sceneryTook) return;
     const walls = this.items.filter((i): i is WallItem => i.kind === 'wall').map(({ x, z, sx, sz }) => ({ x, z, sx, sz })), at = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).map(({ x, z }) => ({ x, z }));
-    const def = { patches: this.patches, lines: this.lines, designs: this.designs, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
+    const trees = this.items.filter((i): i is TreeItem => i.kind === 'tree').map(({ x, z, trunk }) => ({ x, z, trunk }));
+    const def = { trees, drawTrees: false as const, patches: this.patches, lines: this.lines, designs: this.designs, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
     const key = JSON.stringify([def, this.groundKey]);
     if (key === this.sceneryKey) return;
     this.sceneryKey = key;
@@ -1958,13 +1969,13 @@ export class Editor {
 
   /** Lets the water blocks flow around everything, and the rain land on it. */
   private syncAir() {
-    const solid = this.items.filter((i): i is WallItem | TargetItem => (i.kind === 'wall' || i.kind === 'target') && !this.cutAway(i));
+    const solid = this.items.filter((i): i is WallItem | TargetItem | TreeItem => (i.kind === 'wall' || i.kind === 'target' || i.kind === 'tree') && !this.cutAway(i));
     const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !i.off && !this.cutAway(i)), { flow, sky, view, banks, scenery } = this.host.level, { water } = this.set;
     if (springs.length || this.set.weather || flow.active || water || this.lakeKey) {
-      const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, itemSize(i), i.tex?.relief]), this.set.water?.level, !!this.set.weather, this.openTunnels, scenery.version]);
+      const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, i.kind === 'tree' ? [i.trunk, i.h] : [itemSize(i), i.tex?.relief]]), this.set.water?.level, !!this.set.weather, this.openTunnels, scenery.version]);
       if (key !== this.airKey) {
         this.airKey = key;
-        const boxes = solid.map((i) => itemBox(i, undefined, this.groundAt(i)));
+        const boxes = solid.map((i) => itemFoot(i, undefined, this.groundAt(i)));
         const solids = (x: number, z: number) => {
           const out: number[] = [];
           view.runs(x, z, out);
@@ -1974,7 +1985,8 @@ export class Editor {
         };
         flow.start({ half: this.set.arena / 2, solids, sea: this.set.water?.level ?? -Infinity }, springs.map((s) => ({ ...s, base: this.groundAt(s) })));
         this.tops = boxes.map((box, k) => {
-          box.max.y -= Math.min(0.3, (solid[k].tex?.relief ?? 0) / 2); // about the middle of an uneven top
+          const s = solid[k];
+          box.max.y -= Math.min(0.3, ((s.kind !== 'tree' && s.tex?.relief) || 0) / 2); // about the middle of an uneven top
           return { box };
         });
         if (!this.openTunnels) this.tops.push(...scenery.pieces);
@@ -2217,7 +2229,7 @@ export class Editor {
       obj.visible = this.overCanvas;
       placeObject(obj, item, this.groundAt(item), this.lowUnder(item), 0, this.set.objectRes);
       if (obj.visible) {
-        const bad = outside(itemBox(item), this.set.arena / 2) || this.items.some((i) => i.kind !== 'area' && conflict(item, i, itemBox(item, undefined, this.groundAt(item)), itemBox(i, undefined, this.groundAt(i))));
+        const bad = outside(itemFoot(item), this.set.arena / 2) || this.items.some((i) => i.kind !== 'area' && conflict(item, i, itemFoot(item, undefined, this.groundAt(item)), itemFoot(i, undefined, this.groundAt(i))));
         o.add(item, bad ? 0xff3a2a : 0x6fd36f, this.groundAt(item));
       }
       cursor = 'crosshair';
@@ -2244,7 +2256,7 @@ export class Editor {
 
     const w = this.handleItem;
     for (const [h, m] of this.handles) {
-      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'light' || w.kind === 'fire' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
+      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'light' || w.kind === 'fire' || w.kind === 'tree' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
       if (!w || !m.visible) continue;
       m.position.copy(this.handlePos(w, h));
       m.scale.setScalar(this.host.camera.position.distanceTo(m.position) * (h === handle ? 0.015 : 0.011));
@@ -2255,8 +2267,8 @@ export class Editor {
   }
 
   private lowUnder(i: Item): number {
-    const s = itemSize(i);
-    if (this.groundAt(i) < this.host.level.terrain.at(i.x, i.z)) return this.groundAt(i) - 1; // in a tunnel, whose floor can slope
+    const s = i.kind === 'tree' ? { x: i.trunk, z: i.trunk } : itemSize(i);
+    if (this.groundAt(i) < this.host.level.terrain.at(i.x, i.z)) return this.groundAt(i) - (i.kind === 'tree' ? 0 : 1); // in a tunnel, whose floor can slope
     return this.host.level.terrain.range(i.x - s.x / 2, i.x + s.x / 2, i.z - s.z / 2, i.z + s.z / 2)[0];
   }
 
@@ -2349,7 +2361,7 @@ export class Editor {
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
     const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
     const doors = this.items.filter((i) => i.kind === 'wall' && i.door).length;
-    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
+    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('tree') ? `${n('tree')} trees · ` : ''}${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
   }
 
   private buildProps() {
@@ -2520,6 +2532,8 @@ export class Editor {
       if (off) i.off = true;
       else delete i.off;
     }));
+    const trees = sel.filter((i): i is TreeItem => i.kind === 'tree');
+    if (trees.length) this.treeFields(p, trees);
     if (one?.kind === 'fire') this.fireFields(p, one);
     if (one?.kind === 'spring') this.springFields(p, one);
     if (one?.kind === 'light') {
@@ -2856,6 +2870,29 @@ export class Editor {
   /** Slider from 0 to `max` percent. */
   private percentField(p: HTMLElement, label: string, title: string, value: number, set: (v: number) => void, max = 100, min = 0) {
     this.rangeField(p, label, title, Math.round(value * 100), max, 5, '%', (v) => set(v / 100), true, min);
+  }
+
+  /** All selected trees get what is set. */
+  private treeFields(p: HTMLElement, trees: TreeItem[]) {
+    const t = trees[0], all = (v: Partial<TreeItem>) => trees.forEach((q) => Object.assign(q, v)), palm = trees.every((q) => q.type === 'palm');
+    this.choiceField(p, 'Kind', 'Another kind starts with its own settings', TREE_TYPES.map((k) => TREE_NAMES[k]), TREE_TYPES.indexOf(t.type), (i) => trees.forEach((q) => Object.assign(q, defaultTree(TREE_TYPES[i], q.seed), { turn: q.turn })));
+    this.rangeField(p, 'Height', '', t.h, TREE.h[1], 0.1, 'm', (h) => all({ h }), true, TREE.h[0]);
+    this.rangeField(p, 'Crown width', '', t.w, TREE.w[1], 0.1, 'm', (w) => all({ w }), true, TREE.w[0]);
+    this.rangeField(p, 'Trunk', 'Its thickness near the ground. Only the trunk stops players', t.trunk, TREE.trunk[1], 0.05, 'm', (trunk) => all({ trunk }), true, TREE.trunk[0]);
+    if (!palm) this.percentField(p, 'Bare trunk', 'How much of the height has no leaves', t.bare, (bare) => all({ bare }), TREE.bare[1] * 100);
+    this.percentField(p, palm ? 'Fronds' : 'Leaves', '0 is a dead tree', t.leaves, (leaves) => all({ leaves }));
+    this.percentField(p, 'Bend', 'How crooked the trunk is', t.bend, (bend) => all({ bend }));
+    this.percentField(p, 'Sway', 'How much it moves in the wind', t.sway, (sway) => all({ sway }));
+    this.rangeField(p, 'Direction', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
+    this.choiceField(p, 'Voxels', 'Large trees get bigger ones by themselves', TREE.voxels.map((v) => `${+(v * 100).toFixed(1)} cm`), Math.max(0, TREE.voxels.findIndex((v) => v === t.voxel)), (i) => all({ voxel: TREE.voxels[i] }));
+    this.colorField(p, 'Leaves, dark', '', t.leaf, (leaf) => all({ leaf }));
+    this.colorField(p, 'Leaves, light', '', t.leaf2, (leaf2) => all({ leaf2 }));
+    this.colorField(p, 'Bark', '', t.bark, (bark) => all({ bark }));
+    this.colorField(p, t.type === 'birch' ? 'Bark, marks' : 'Bark, second', '', t.bark2, (bark2) => all({ bark2 }));
+    p.append(el('div', { className: 'ed-row' }, this.button('New shape', () => {
+      for (const q of trees) q.seed = Math.floor(Math.random() * TREE.seeds) + 1;
+      this.commit();
+    }, 'Another tree with the same settings')));
   }
 
   private fireFields(p: HTMLElement, f: FireItem) {
@@ -3339,8 +3376,9 @@ export class Editor {
     const pics = thumbnails(PRESETS.map((p) => p.make()));
     PRESETS.forEach((p, i) => this.pictures.set(p.label === 'Wall' ? 'Walls' : p.label === 'Door' ? 'Doors' : p.label, pics[i]));
     PRESETS.forEach((p, i) => {
-      const b = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${p.label} (${p.key})`);
-      b.append(el('img', { src: pics[i], alt: '', draggable: false }), el('span', {}, p.label), el('kbd', {}, p.key));
+      const b = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${p.label}${p.key && ` (${p.key})`}`);
+      b.append(el('img', { src: pics[i], alt: '', draggable: false }), el('span', {}, p.label));
+      if (p.key) b.append(el('kbd', {}, p.key));
       this.palette.append(b);
     });
     this.setFilter(this.filter);
@@ -3402,7 +3440,7 @@ function segmentDistance(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): 
   return a.clone().addScaledVector(d, t).distanceTo(p);
 }
 
-const filterOf = (p: Preset): Filter => (['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : 'Objects');
+const filterOf = (p: Preset): Filter => (['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : p.make().kind === 'tree' ? 'Trees' : 'Objects');
 const strokeLength = (p: Pt[]) => p.reduce((s, q, i) => s + (i ? Math.hypot(q[0] - p[i - 1][0], q[1] - p[i - 1][1]) : 0), 0);
 const roundPts = (p: Pt[]) => p.map(([x, z]): Pt => [round3(x), round3(z)]);
 

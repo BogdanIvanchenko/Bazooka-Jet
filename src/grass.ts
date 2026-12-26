@@ -33,6 +33,8 @@ interface Swing {
 
 /** Without weather there is still a light breeze, metres per second. */
 const CALM = new THREE.Vector2(1.27, 0.8);
+/** The wind for the shaders of all plants: direction, steady lean and gusts, and how far the gusts have come. */
+export const AIR = { wind: { value: new THREE.Vector4(1, 0, 0, 0) }, phase: { value: 0 } };
 const MOST = 1.45; // radians a tuft leans at most
 const BODY = 1.6;
 const STEP = 1 / 60; // seconds
@@ -98,15 +100,13 @@ export class GrassMotion {
   private readonly depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   private readonly tuft = tuft();
   private beam: Beam | null = null;
-  private readonly wind = { value: new THREE.Vector4(1, 0, 0, 0) }; // direction, steady lean, gusts
-  private readonly phase = { value: 0 };
   private readonly air = CALM.clone();
   private readonly swings = new Map<Tuft, Swing>();
   private readonly before = new Map<number, { x: number; z: number }>();
 
   constructor() {
     this.mat.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uBreeze: this.wind, uGust: this.phase });
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase });
       s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway; attribute vec2 aPush;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
         vec2 root = instanceMatrix[3].xz, dir = uBreeze.xy;
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
@@ -212,10 +212,10 @@ export class GrassMotion {
     const k = 1 - Math.exp(-1.5 * dt);
     this.air.x += ((wind?.x ?? CALM.x) - this.air.x) * k;
     this.air.y += ((wind?.z ?? CALM.y) - this.air.y) * k;
-    const s = this.air.length(), u = this.wind.value;
+    const s = this.air.length(), u = AIR.wind.value;
     if (s > 0.01) Object.assign(u, { x: this.air.x / s, y: this.air.y / s });
     u.z = (1.6 * s) / (s + 6);
     u.w = 0.1 + (0.5 * s) / (s + 4);
-    this.phase.value = (this.phase.value + dt * (1.2 + 0.35 * s)) % (Math.PI * 10);
+    AIR.phase.value = (AIR.phase.value + dt * (1.2 + 0.35 * s)) % (Math.PI * 10);
   }
 }

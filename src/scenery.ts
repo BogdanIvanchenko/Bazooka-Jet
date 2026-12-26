@@ -4,10 +4,13 @@ import type { LevelData } from './leveldata';
 import type { Beam } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
+import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
 import { VoxelGrid, hash3, type RemovedVoxel } from './voxel';
 
 /** What the scenery is made from, and what it keeps clear of. */
 export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'objectRes' | 'water'> & {
+  trees: { x: number; z: number; trunk: number }[]; // with all their settings, unless
+  drawTrees?: false; // … the editor draws them itself
   walls: { x: number; z: number; sx: number; sz: number }[];
   targets: { x: number; z: number }[];
   spawns: { x: number; z: number }[];
@@ -23,7 +26,7 @@ export class VoxelPiece extends VoxelGrid {
   shaken = false; // the ground near it broke
   private own = false;
 
-  constructor(private cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: { patch?: number; line?: number }, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
+  constructor(protected cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: { patch?: number; line?: number; tree?: number }, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
     super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
   }
 
@@ -91,6 +94,59 @@ export class VoxelPiece extends VoxelGrid {
   }
 }
 
+const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
+
+/** A tree. Only its trunk stops players. */
+export class TreePiece extends VoxelPiece {
+  private hard = false; // only the trunk counts now
+  wait = 0;
+
+  constructor(private readonly shape: TreeShape, private readonly sway: number, at: THREE.Vector3, tree: number) {
+    super(shape.cells, shape, at, shape.voxel, { tree }, null);
+  }
+  filled(x: number, y: number, z: number): boolean {
+    const c = this.cells[x + this.nx * (z + this.nz * y)];
+    return c !== 0 && !(this.hard && c & SOFT);
+  }
+  private trunk<T>(run: () => T): T {
+    this.hard = true;
+    const v = run();
+    this.hard = false;
+    return v;
+  }
+  blocksCircle(...a: [number, number, number, number, number]): boolean {
+    return this.trunk(() => super.blocksCircle(...a));
+  }
+  supportUnder(...a: [number, number, number, number]): number {
+    return this.trunk(() => super.supportUnder(...a));
+  }
+  geometry(): THREE.BufferGeometry {
+    return addSway(super.geometry(), this.shape, this.sway);
+  }
+}
+
+const trees = new Map<string, { shape: TreeShape; geo: THREE.BufferGeometry }>();
+/** The model of a tree, made once. */
+export function treeModel(t: TreeLook) {
+  const { type, h, w, trunk, bare, leaves, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn } = t, key = [type, h, w, trunk, bare, leaves, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
+  let m = trees.get(key);
+  if (m) trees.delete(key); // to the end: it was used last
+  else {
+    const shape = treeShape(t);
+    m = { shape, geo: new TreePiece(shape, sway, new THREE.Vector3(), 0).geometry() };
+    // what is still drawn comes back by itself
+    if (trees.size > 170) for (const [k, old] of trees) {
+      old.geo.dispose();
+      trees.delete(k);
+      break;
+    }
+  }
+  trees.set(key, m);
+  return { key, ...m };
+}
+/** Height the foot of a tree is at: on the ground, but not in the air next to a cliff. */
+export const treeFoot = (floor: number, low: number) => Math.min(floor, low + 0.3);
+
 const models = new Map<string, { shape: Shape; geo: THREE.BufferGeometry }>();
 /** The model of a rock, made once. */
 function rockModel(p: PatchDef, s: Spot, res: number) {
@@ -112,6 +168,10 @@ export class Scenery {
   readonly pieces: VoxelPiece[] = [];
   /** How much there would be without the limits. */
   wanted = { rocks: 0, grass: 0, wall: 0 };
+  /** The trees among the pieces. */
+  readonly trees: TreePiece[] = [];
+  /** Parts of trees that rays go through, as they aren't drawn. */
+  hidden: ((p: THREE.Vector3) => boolean) | null = null;
   readonly count = { rocks: 0, grass: 0, wall: 0 };
   version = 0;
   private readonly group = new THREE.Group();
@@ -164,10 +224,20 @@ export class Scenery {
         put(p);
       }
     });
+    if (d.drawTrees !== false) (d.trees as TreeDef[]).forEach((t, i) => {
+      const { shape, geo } = treeModel(t), floor = terrain.floorOf(t), r = t.trunk / 2;
+      const y = floor < terrain.at(t.x, t.z) ? floor : treeFoot(floor, terrain.range(t.x - r, t.x + r, t.z - r, t.z + r)[0]);
+      const p = new TreePiece(shape, t.sway, new THREE.Vector3(t.x - shape.x, y - shape.y, t.z - shape.z), i);
+      this.show(p, geo, treeMat);
+      p.mesh!.customDepthMaterial = treeShadow;
+      this.trees.push(p);
+      put(p);
+    });
     /** Is there room for something r metres around? */
     const free = (x: number, z: number, r: number) =>
       !d.walls.some((w) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r)
       && !d.targets.some((t) => Math.hypot(x - t.x, z - t.z) < 0.7 + r)
+      && !d.trees.some((t) => Math.hypot(x - t.x, z - t.z) < t.trunk * 0.7 + r)
       && !along.some(({ t, pts }) => pts.some((q) => Math.abs(q[0] - x) < t + r + 0.2 && Math.hypot(q[0] - x, q[1] - z) < t + r));
     const rocks = new Map<string, { geo: THREE.BufferGeometry; shape: Shape; at: { p: THREE.Vector3; patch: number }[] }>();
     d.patches.forEach((p, patch) => {
@@ -236,18 +306,19 @@ export class Scenery {
     return [Math.floor((x - o.x) / s.x), Math.floor((y - o.y) / s.y), Math.floor((z - o.z) / s.z)];
   }
 
-  private show(p: VoxelPiece, geo: THREE.BufferGeometry) {
-    p.mesh = new THREE.Mesh(geo, this.mat);
+  private show(p: VoxelPiece, geo: THREE.BufferGeometry, mat = this.mat) {
+    p.mesh = new THREE.Mesh(geo, mat);
     p.mesh.position.copy(p.origin);
     p.mesh.castShadow = p.mesh.receiveShadow = true;
     this.group.add(p.mesh);
   }
 
-  /** Something broke around c. `ground` says that the ground did too. */
-  damage(c: THREE.Vector3, r: number, hole: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
-    for (const p of this.near(c.x, c.z, Math.max(r, hole) * 1.3)) {
-      if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, hole) * 1.25) continue;
-      p.carve(c, hole, seed, out);
+  /** Something broke around c: holes of radius `hole` in rocks and walls, and `inTree` in trees. `ground` says that the ground did too. */
+  damage(c: THREE.Vector3, r: number, hole: number, inTree: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
+    for (const p of this.near(c.x, c.z, Math.max(r, hole, inTree) * 1.3)) {
+      const h = p instanceof TreePiece ? inTree : hole;
+      if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
+      p.carve(c, h, seed, out);
       if (ground) p.shaken = true;
     }
     for (const t of this.tuftsNear(c.x, c.z, r)) {
@@ -259,8 +330,13 @@ export class Scenery {
 
   /** Once per frame: lets loose pieces fall and brings the meshes in line. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
+    const now = performance.now() / 1000;
     for (const p of this.pieces) {
       if (!p.alive || !(p.dirty || p.shaken)) continue;
+      if (p instanceof TreePiece) {
+        if (now < p.wait) continue;
+        p.wait = now + REMESH;
+      }
       p.settle(terrain, out);
       if (!p.dirty) continue;
       p.dirty = false;
@@ -281,7 +357,12 @@ export class Scenery {
   raycast(o: THREE.Vector3, d: THREE.Vector3, max: number): { t: number; piece: VoxelPiece } | null {
     let t = max, piece: VoxelPiece | null = null;
     for (const p of this.pieces) {
-      const hit = p.raycast(o, d, t);
+      let hit = p.raycast(o, d, t);
+      if (this.hidden && p instanceof TreePiece) for (let k = 0; hit && this.hidden(hit.point) && k < 200; k++) {
+        const from: number = hit.t + p.cell.x / 2;
+        hit = from < t ? p.raycast(o.clone().addScaledVector(d, from), d, t - from) : null;
+        if (hit) hit.t += from;
+      }
       if (!hit || hit.t >= t) continue;
       t = hit.t;
       piece = p;
@@ -291,7 +372,7 @@ export class Scenery {
 
   /** Moves the grass; call every frame. `wind` is null without weather. */
   moveGrass(dt: number, wind: THREE.Vector3 | null, walkers: Walker[]) {
-    if (this.count.grass) this.motion.update(dt, wind, walkers, (x, z) => this.tuftsNear(x, z, this.reach));
+    this.motion.update(dt, wind, walkers, (x, z) => this.tuftsNear(x, z, this.reach));
   }
 
   /** Call before drawing: `share` (0–1) of the grass in the beam of a flashlight casts shadows. */
@@ -330,6 +411,7 @@ export class Scenery {
     }
     this.group.clear();
     this.pieces.length = 0;
+    this.trees.length = 0;
     this.tiles.clear();
     this.fields.length = 0;
     this.tufts.clear();

@@ -126,6 +126,11 @@ the way it follows the ground without its bumps. It runs on the ground below a b
 **Baking.** *Bake into the ground* makes selected paths, bridges or rocks part of the sculpted ground. The opening under a bridge stays. *Raise*,
 *Lower*, *Smooth* and *Flat* then shape its top and *Hole* cuts through it, but the brushes don't reach what is under it. Only Undo turns it back.
 
+**Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch and a palm. Each has its own height, crown width, trunk, bare trunk, leaves (0 is a dead tree), bend, sway in the wind,
+direction, voxel size and colours, and *New shape* grows another one with the same settings. Several selected trees can be set at once. A level holds up to 150.
+Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are is set in the configurator (*Objects*, *Trees*).
+Leaves between the camera and the player open up.
+
 **Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
@@ -257,6 +262,7 @@ exported level to change it.
   bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
 - **Scattered things**: a level stores brush strokes, curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
+- **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a

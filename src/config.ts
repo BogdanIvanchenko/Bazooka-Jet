@@ -14,7 +14,7 @@ export interface SectionDef { key: keyof Config; label: string; note: string; it
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number }
 export interface RoleConfig { name: string; hp: number; armor: number; speed: number }
-export type ObjectType = TargetType | 'wall' | 'door' | 'rock';
+export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
@@ -66,6 +66,7 @@ export const SECTIONS: SectionDef[] = [
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
     hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
+    hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and wood break bit by bit. What is no longer held by the trunk falls'),
   ] },
   { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
     role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6 }, 'All-rounder'),
@@ -132,4 +133,4 @@ export function saveConfig(raw: unknown): boolean {
 }
 
 /** How much bigger than normal the holes in something are that breaks bit by bit. */
-export const softness = (type: 'wall' | 'door' | 'rock') => Math.cbrt(75 / CONFIG.objects[type].hp);
+export const softness = (type: 'wall' | 'door' | 'rock' | 'tree') => Math.cbrt(75 / CONFIG.objects[type].hp);

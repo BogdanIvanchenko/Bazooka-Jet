@@ -4,7 +4,7 @@ import { BODY, DEEP, STEP } from '../level';
 import type { WaterDef } from '../leveldata';
 import { MOVE } from '../motor';
 import type { Terrain } from '../terrain';
-import { itemBox, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
+import { itemBox, itemFoot, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
 import { insideLoop } from './outline';
 import { ruleRefs, type EditRule } from './rulecards';
@@ -64,7 +64,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   const items = all.filter((i): i is Exclude<Prop, Airy> => i.kind !== 'area' && !airy(i));
   const issues: Issue[] = [];
   const half = arena / 2;
-  const boxes = items.map((i) => itemBox(i, undefined, terrain.floorOf(i)));
+  const boxes = items.map((i) => itemFoot(i, undefined, terrain.floorOf(i)));
   const inTunnel = items.map((i) => terrain.floorOf(i) < terrain.at(i.x, i.z));
   const spawns = items.filter((i) => i.kind === 'spawn');
   const targets = items.filter((i) => i.kind === 'target');

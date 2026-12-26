@@ -6,7 +6,8 @@ import { disposeFireBody, makeFireBody, shapeFireBody } from '../fire';
 import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
 import { wallPieces, type DesignDef } from '../scatter';
-import { VoxelPiece } from '../scenery';
+import { VoxelPiece, treeFoot, treeModel } from '../scenery';
+import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
 import { itemBox, type Item, type Prop, type ZoneItem } from './items';
@@ -85,7 +86,10 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
     add(boxGeo, glowMaterial(uniforms));
     add(boxGeo, trimMat, false);
   } else if (i.kind === 'target') add(targetGeo(i.type, objectRes), voxelMat);
-  else if (i.kind === 'fire') g.add(makeFireBody());
+  else if (i.kind === 'tree') {
+    add(treeModel(i).geo, treeMat);
+    g.children[0].customDepthMaterial = treeShadow;
+  } else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
   else {
@@ -142,6 +146,10 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     if (own.built) m.geometry.dispose();
     own.built = key;
     m.geometry = i.tex ? buildTarget(i.type, objectRes, i.tex) : targetGeo(i.type, objectRes);
+  } else if (i.kind === 'tree') {
+    const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
+    m.geometry = geo;
+    m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
@@ -204,7 +212,7 @@ export function disposeObject(g: THREE.Group) {
   }
   g.traverse((o) => {
     if (o instanceof THREE.Sprite) o.material.dispose();
-    else if (o instanceof THREE.Mesh && ![trimMat, voxelMat, spawnMat, waterMat].includes(o.material)) o.material.dispose();
+    else if (o instanceof THREE.Mesh && ![trimMat, voxelMat, spawnMat, waterMat, treeMat].includes(o.material)) o.material.dispose();
   });
 }
 
