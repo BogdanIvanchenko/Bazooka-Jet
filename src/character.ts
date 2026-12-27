@@ -83,11 +83,8 @@ const HOLD = [
   { at: new THREE.Vector3(-0.115, 0.3, 0.2), left: new THREE.Vector3(0.01, 0, 0.27), tip: 0.64, turn: 0.42 },
   { at: new THREE.Vector3(-0.035, 0.33, 0.41), left: new THREE.Vector3(0.035, -0.05, 0.0), tip: 0.2, turn: 0.1 },
 ];
-/** Sprinting, the right hand carries the weapon upright at the shoulder: where it is, seen from the chest joint, and how the weapon is turned. */
-const CARRY = [
-  { at: new THREE.Vector3(-0.31, 0.33, 0.25), turn: new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.32, 0.12, 0.2)) },
-  { at: new THREE.Vector3(-0.29, 0.35, 0.27), turn: new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.15, 0.1, 0.12)) },
-];
+/** Sprinting, the right arm is raised: the upper arm points out to the side, the forearm up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the magazine points. */
+const CARRY = { arm: new THREE.Vector3(-0.8, -0.32, 0.42), mag: new THREE.Vector3(-0.6, 0, 0.8) };
 /** The left arm swings freely meanwhile: its hand at the back and at the front, likewise. */
 const PUMP = [new THREE.Vector3(0.31, -0.02, -0.2), new THREE.Vector3(0.12, 0.27, 0.34)];
 const GRIP = new THREE.Vector3(0, -0.05, 0);
@@ -354,12 +351,17 @@ export class Character {
     this.aimed.at.copy(this.gun.position);
     this.aimed.turn.copy(this.gun.quaternion);
     // hands and legs go opposite ways; the weapon is heavy, so its hand swings less
-    const beat = Math.cos(TURN * (u - 0.02)) * m;
+    const beat = Math.cos(TURN * (u - 0.02)) * m, elbow = new THREE.Vector3(); // where the right one points
     if (carry > 0.001) {
-      const c = CARRY[this.weapon], at = from(b.chest, c.at.x, c.at.y + 0.035 * beat, c.at.z + 0.085 * beat);
-      at.y += bob - 0.22 * up;
+      const [x, y, z] = REST.armR, arm = CARRY.arm.clone().setZ(CARRY.arm.z + 0.28 * beat).normalize().applyQuaternion(b.chest.quaternion);
+      const fore = new THREE.Vector3(-0.04, 1, 0.14 + 0.12 * beat).normalize(), above = CARRY.mag.clone().negate();
+      above.addScaledVector(fore, -above.dot(fore)).normalize();
+      const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(above, fore), above, fore));
+      const at = from(b.chest, x, y - REST.chest[1], z).addScaledVector(arm, LENGTH.arm).addScaledVector(fore, LENGTH.fore).sub(GRIP.clone().applyQuaternion(turn));
+      at.y -= 0.22 * up;
+      elbow.copy(arm);
       this.gun.position.lerp(at, carry);
-      this.gun.quaternion.slerp(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), lean * 0.4 + 0.1 * beat).multiply(c.turn), carry);
+      this.gun.quaternion.slerp(turn, carry);
     }
     this.gun.updateMatrix();
 
@@ -385,7 +387,7 @@ export class Character {
       arm.position.copy(from(b.chest, x, y - REST.chest[1], z));
       const hand = (i ? GRIP : left).clone().applyMatrix4(this.gun.matrix), pole = new THREE.Vector3(i ? -0.7 : 0.45 + 0.35 * lie, -1 + 0.6 * lie, 0);
       if (carry > 0.001) {
-        pole.lerp(new THREE.Vector3(i ? -0.45 : 0.4, i ? -1 : -0.5, i ? -0.45 : -1), carry);
+        pole.lerp(i ? elbow : new THREE.Vector3(0.4, -0.5, -1), carry);
         if (!i) {
           const s = 0.5 - 0.5 * beat, h = PUMP[0].clone().lerp(PUMP[1], s);
           hand.lerp(from(b.chest, h.x, h.y - 0.1 * Math.sin(Math.PI * s), h.z), carry); // past the hip in an arc
