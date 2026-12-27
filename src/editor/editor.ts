@@ -20,6 +20,7 @@ import { SKY, defaultSky, type SkyDef } from '../sky';
 import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
+import { Coat } from '../coat';
 import { brushWeight, GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
@@ -39,7 +40,7 @@ import { Outlines, designPictures, disposeObject, makeGhost, makeObject, panelsO
 
 const STORE = 'voxel-shooter.editor.level';
 const SNAPS = [1, 0.5, 0.25];
-const HISTORY = 200;
+const HISTORY = 200, HISTORY_SIZE = 60e6; // steps, and characters if they are large
 
 export interface EditorHost {
   renderer: THREE.WebGLRenderer;
@@ -147,6 +148,7 @@ const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: R
 };
 
 const PATH_TOOL = { tool: 'path' as const, label: 'Path', key: '', icon: '<path d="M6 40C10 26 40 30 38 18 37 10 24 12 26 4h12c0 6 14 4 15 14 1 14-26 12-27 22z"/>' };
+const COAT_TOOL = { tool: 'coat' as const, label: 'Paint', key: '', icon: '<path d="M22 24 44 4l10 9-21 21z"/><path d="M20 26l11 10c-4 6-16 5-25 4 7-3 5-12 14-14z"/>' };
 /** Brushes that put things on the ground. */
 type ScatterTool = 'rock' | 'grass' | 'line' | 'erase';
 const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'drawWall' | 'eraser'; label: string; key: string; icon: string }[] = [
@@ -159,8 +161,8 @@ const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'drawWall' | 'eras
 const ERASE = ['Everything', 'Grass', 'Rocks', 'Walls'];
 const SCATTER: Partial<Record<string, ScatterTool>> = { scatterRock: 'rock', scatterGrass: 'grass', drawWall: 'line', eraser: 'erase' };
 
-type GroundTool = AreaTool | BrushMode | 'hole' | SpanTool | ZoneTool | 'path' | (typeof SCATTER_TOOLS)[number]['tool'];
-const GROUND_TOOLS = [...ZONE_TOOLS, ...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS, PATH_TOOL, ...SCATTER_TOOLS];
+type GroundTool = AreaTool | BrushMode | 'hole' | 'coat' | SpanTool | ZoneTool | 'path' | (typeof SCATTER_TOOLS)[number]['tool'];
+const GROUND_TOOLS = [...ZONE_TOOLS, ...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS, PATH_TOOL, COAT_TOOL, ...SCATTER_TOOLS];
 /** Things along a curve, and painted things: they are selected on their own, all of one kind. */
 type Drawn = { kind: 'path'; def: PathDef } | { kind: 'line'; def: LineDef } | { kind: 'patch'; def: PatchDef };
 
@@ -179,6 +181,8 @@ type Drag =
    * doesn't creep towards the camera as the ground rises. `area` is the ground without sculpting.
    */
   | { mode: 'sculpt'; view: Terrain; area: Float32Array; x: number; y: number; z: number; wait: number; flat?: FlatStroke; told?: boolean }
+  /** Painting voxels with a sphere, last at `at`, where the mouse was at `mouse`. */
+  | { mode: 'coat'; at: THREE.Vector3; mouse: THREE.Vector2; full: boolean }
   /**
    * Boring a hole: it follows the mouse, at a height that only depends on the slope setting.
    * `grab` is from the mouse to the middle of the hole, `before` the ground without it.
@@ -223,6 +227,8 @@ export class Editor {
 
   private groundTool: GroundTool | null = null;
   private sculpt = new Sculpt();
+  private coat = new Coat(); // paint on the ground
+  private readonly nextCoat: { color: string; tex?: TextureDef; size: number; soft: number; power: number } = { color: '#c8452e', size: 3, soft: 0.5, power: 1 };
   private holes: HoleDef[] = [];
   private rounds: RoundDef[] = []; // where hole edges were smoothed
   private bridges: BridgeDef[] = [];
@@ -399,11 +405,12 @@ export class Editor {
 
   private get extras(): Extras {
     const { paths, bridges, holes, rounds, patches, lines, designs, calm, air } = this;
-    return { sculpt: this.sculpt.encode(), ...(calm && { calm }), ...(air && { air }), paths, bridges, holes, rounds, patches, lines, designs };
+    return { sculpt: this.sculpt.encode(), ...(calm && { calm }), ...(air && { air }), ...(!this.coat.empty && { coat: this.coat.encode() }), paths, bridges, holes, rounds, patches, lines, designs };
   }
 
   private setExtras(e: Extras) {
     this.sculpt = Sculpt.decode(e.sculpt);
+    this.coat = Coat.decode(e.coat);
     this.setHoles(e.holes);
     this.setBridges(e.bridges);
     this.rounds = e.rounds.slice();
@@ -461,7 +468,8 @@ export class Editor {
     const s = this.snapshot();
     if (s !== this.last) {
       this.undoStack.push(this.last);
-      if (this.undoStack.length > HISTORY) this.undoStack.shift();
+      let size = this.undoStack.reduce((sum, q) => sum + q.length, 0);
+      while (this.undoStack.length > HISTORY || (size > HISTORY_SIZE && this.undoStack.length > 20)) size -= this.undoStack.shift()!.length;
       this.redoStack.length = 0;
       this.last = s;
       this.save();
@@ -691,7 +699,7 @@ export class Editor {
   private setGroundTool(t: GroundTool | null) {
     this.setPreset(null);
     this.erasing = false;
-    if (t && t !== 'hole' && !isZone(t)) this.openTunnels = false; // these shape the top of the ground
+    if (t && t !== 'hole' && t !== 'coat' && !isZone(t)) this.openTunnels = false; // these shape the top of the ground
     this.groundTool = t;
     if (t) this.select([]);
     for (const [tool, tile] of this.groundTiles) tile.classList.toggle('active', tool === t);
@@ -1045,6 +1053,7 @@ export class Editor {
       }
       if (tool === 'rect' || tool === 'lasso' || isZone(tool)) this.drag = { mode: 'draw', tool: tool === 'lasso' || tool === 'zoneLasso' ? 'lasso' : 'rect', zone: isZone(tool), y: p.y, pts: [[p.x, p.z]] };
       else if (isSpan(tool)) this.startSpan(p, tool, e.shiftKey);
+      else if (tool === 'coat') this.startCoat(p, e.shiftKey);
       else if (tool !== 'hole') this.startSculpt(p);
       else if (e.shiftKey) this.selectHole(this.holeAt(), true);
       else this.startHole(p);
@@ -1129,8 +1138,8 @@ export class Editor {
       this.paintTo(d);
     } else if (d.mode === 'erase') {
       this.eraseTo(d);
-    } else if (d.mode === 'sculpt') {
-      return; // done every frame, see sculptMore
+    } else if (d.mode === 'sculpt' || d.mode === 'coat') {
+      return; // done every frame, see sculptMore and coatMore
     } else if (d.mode === 'move') {
       if (!d.moved && this.mouse.distanceTo(this.downAt) < 4) return;
       const p = this.floorPoint(d.plane);
@@ -1178,6 +1187,11 @@ export class Editor {
       if (d.did) this.commit();
     } else if (d.mode === 'point' || d.mode === 'paint') {
       if (d.mode === 'paint') this.settlePatches();
+      this.commit();
+    }
+    else if (d.mode === 'coat') {
+      this.coatMore(d); // the last bit of the way
+      this.coat.settle();
       this.commit();
     }
     else if (d.mode === 'sculpt') {
@@ -1304,6 +1318,79 @@ export class Editor {
     this.patch.visible = true;
     this.patchKey = 'brush';
     return true;
+  }
+
+  // ---------- painting the ground ----------
+
+  private get rubbing(): boolean {
+    return this.erasing || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+  }
+
+  private startCoat(p: THREE.Vector3, rub: boolean) {
+    const n = this.nextCoat, tex = n.tex && { ...n.tex, relief: 0 };
+    if (!this.coat.start(rub || this.erasing ? null : tex ?? n.color)) {
+      this.toast('This level has 63 different paints, which is the most. Use one of them again, or erase one.', true);
+      return;
+    }
+    this.drag = { mode: 'coat', at: p.clone(), mouse: this.mouse.clone(), full: false };
+    this.coatDab(this.drag, p);
+  }
+
+  private coatDab(d: Extract<Drag, { mode: 'coat' }>, p: THREE.Vector3) {
+    const { size, soft, power } = this.nextCoat, { terrain } = this.host.level;
+    const room = this.coat.dab({ mode: 'flat', radius: size / 2, softness: soft }, p.x, p.y, p.z, power, this.set.arena / 2, terrain.cell, (x, z, out) => terrain.runs(x, z, out));
+    if (!room && !d.full) this.toast('There is no room for more paint in this level.', true);
+    d.full ||= !room;
+  }
+
+  /** Goes on painting while the mouse is held: along its way on the screen, so it stays on the ground. */
+  private coatMore(d: Extract<Drag, { mode: 'coat' }>) {
+    if (d.mouse.equals(this.mouse)) return;
+    const from = d.mouse.clone(), to = this.mouse.clone(), step = this.nextCoat.size / 10, end = this.surfacePoint();
+    const n = Math.min(24, Math.max(1, Math.ceil(end ? end.distanceTo(d.at) / step : from.distanceTo(to) / 10)));
+    for (let i = 1; i <= n; i++) {
+      this.mouse.lerpVectors(from, to, i / n);
+      const p = this.surfacePoint();
+      if (!p) continue;
+      const way = p.distanceTo(d.at), parts = way < Math.max(1.5, 3 * step) ? Math.ceil(way / step) : 1; // farther is another hill
+      const a = d.at.clone();
+      for (let k = 1; k <= parts; k++) this.coatDab(d, a.clone().lerp(p, k / parts));
+      d.at.copy(p);
+    }
+    this.mouse.copy(to);
+    d.mouse.copy(to);
+  }
+
+  /** Shows the sphere where it would paint. */
+  private syncCoat() {
+    if (this.groundTool !== 'coat') return;
+    const p = this.overCanvas && (!this.drag || this.drag.mode === 'coat') ? this.surfacePoint() : null, n = this.nextCoat;
+    this.ball.visible = !!p;
+    if (!p) return;
+    this.ball.position.copy(p);
+    this.ball.scale.setScalar(n.size / 2);
+    this.ball.material.color.set(this.rubbing ? 0xff6a4a : n.tex ? n.tex.colors[n.tex.colors.length - 1] : n.color);
+    this.ball.material.depthTest = true;
+  }
+
+  private coatFields(p: HTMLElement) {
+    const n = this.nextCoat;
+    p.append(el('h3', {}, 'Paint the ground'));
+    this.choiceField(p, 'Brush', 'Shift erases too', ['Paint', 'Erase'], Number(this.erasing), (i) => (this.erasing = !!i));
+    this.rangeField(p, 'Size', 'Width of the sphere', n.size, 20, 0.5, 'm', (v) => (n.size = v), false, 0.5);
+    this.rangeField(p, 'Softness', '0 has a hard edge; at 100 the paint fades all the way from the middle', Math.round(n.soft * 100), 100, 5, '%', (v) => (n.soft = v / 100), false);
+    this.rangeField(p, 'Strength', 'How much one stroke covers what was there. More strokes cover more', Math.round(n.power * 100), 100, 5, '%', (v) => (n.power = v / 100), false, 5);
+    p.append(el('div', { className: 'dim ed-loose' }, 'Hold the mouse and move. The sphere colours every voxel of the ground it reaches: hills, cliffs, tunnels and bridges. The shape stays. Paint keeps its place, so shape the ground first.'));
+    if (!this.erasing) {
+      this.textureFields(p, [n], { label: 'Paint with', none: 'Plain colour', from: TEXTURES, custom: defaultTexture, flat: true, clear: () => delete n.tex });
+      if (!n.tex) this.colorField(p, 'Colour', '', n.color, (c) => (n.color = c));
+    }
+    const clear = this.button('Remove all paint', () => {
+      this.coat = new Coat();
+      this.commit();
+    }, 'Brings back the ground’s own look');
+    clear.disabled = this.coat.empty;
+    p.append(el('div', { className: 'ed-row' }, clear));
   }
 
   // ---------- holes ----------
@@ -1960,7 +2047,7 @@ export class Editor {
       this.toast('There are no tunnels yet. Bore one with the Hole tool (H).', true);
       return;
     }
-    if (on && this.groundTool && this.groundTool !== 'hole') this.setGroundTool(null);
+    if (on && this.groundTool && this.groundTool !== 'hole' && this.groundTool !== 'coat') this.setGroundTool(null);
     this.openTunnels = on;
   }
 
@@ -2177,6 +2264,7 @@ export class Editor {
 
   /** Rebuilds the ground when an area, the arena or the voxel size changed. */
   private syncGround() {
+    this.host.level.setCoat(this.coat);
     const areas = areaDefs(this.items), version = `/${this.sculpt.version}`;
     const rest = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.set.ground, this.paths, this.bridges.map((b) => b.tex), this.air, this.calm && Object.keys(this.calm).length, this.holesVersion, this.openTunnels, areas]), key = rest + version;
     if (key === this.groundKey) return;
@@ -2195,6 +2283,7 @@ export class Editor {
       this.sceneryKey = '';
     }
     level.setTerrain({ res: this.set.terrainRes, ground: this.set.ground, areas, sculpt: {}, calm: this.calm, air: this.air, paths: this.paths, bridges: this.bridges, holes: this.holes, rounds: this.rounds }, this.sculpt, this.openTunnels, same ? touched! : undefined);
+    level.setCoat(this.coat);
     this.groundKey = key;
     this.groundSculpt = this.sculpt;
     this.patchKey = this.airKey = '';
@@ -2462,11 +2551,13 @@ export class Editor {
     this.applyCamera();
 
     if (this.drag?.mode === 'sculpt') this.sculptMore(this.drag, dt);
+    if (this.drag?.mode === 'coat') this.coatMore(this.drag);
     this.syncGround();
     this.syncScenery();
     this.syncPatch();
     this.syncHoles();
     this.syncBridges();
+    this.syncCoat();
     this.syncGrips();
     this.syncObjects();
     this.syncAir();
@@ -2729,6 +2820,7 @@ export class Editor {
       p.append(el('div', { className: 'dim' }, `Drag on the ground to ${this.groundTool === 'zoneLasso' ? 'draw around the zone' : 'draw the zone'}. Players don’t see it. Rules say what happens in it.`));
       return;
     }
+    if (this.groundTool === 'coat') return this.coatFields(p);
     if (this.groundTool === 'hole') {
       p.append(el('h3', {}, 'Bore a hole'));
       this.rangeField(p, 'Size', 'Width of the hole', this.holeSize, 12, 0.5, 'm', (v) => (this.holeSize = v), false, 3);
@@ -3728,7 +3820,7 @@ export class Editor {
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
-      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${a.tool === 'eraser' ? 'Rub out grass, rocks and walls: ' : SCATTER[a.tool] === 'line' ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${a.tool === 'eraser' ? 'Rub out grass, rocks and walls: ' : SCATTER[a.tool] === 'line' ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : a.tool === 'coat' ? 'Colour the ground with a sphere: ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
       b.append(el('span', {}, a.label), el('kbd', {}, a.key));
       (SCATTER[a.tool] ? this.scatterTiles : isZone(a.tool) ? this.zoneTiles : area ? this.areaTiles : this.brushTiles).append(b);

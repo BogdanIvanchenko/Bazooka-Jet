@@ -10,6 +10,7 @@ import { hash3, type RemovedVoxel } from './voxel';
 import { layPaths } from './paths';
 import { softness } from './config';
 import { bounced } from './light';
+import { COAT, noCoat, type Coat } from './coat';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
 
 /**
@@ -81,6 +82,8 @@ export class Terrain {
   } | null = null;
   /** Voxels of cut-off ground on their way down, for whoever draws them. */
   readonly fallen: RemovedVoxel[] = [];
+  /** Paint on it, if there is any: gives debris its colour. */
+  coat: Coat | null = null;
   private readonly suspects = new Set<number>(); // columns damaged since the last collapse()
   private keep: Uint8Array | null = null; // how many standing objects hold each cell
 
@@ -524,6 +527,7 @@ export class Terrain {
     t.h.set(this.h);
     t.paint = this.paint;
     t.skin = this.skin;
+    t.coat = this.coat;
     t.flat = false;
     // highest the ground may stay: a rim of 1 m, then rising 1 m every 2 m away from the tunnel
     const n = this.n, cap = new Float32Array(n * n).fill(Infinity);
@@ -687,7 +691,8 @@ export class Terrain {
       if (!gone(y)) continue;
       const shade = 0.8 + 0.4 * Math.random();
       const skin = this.skin && y > this.skin[4 * i + 2] ? this.skin[4 * i + 1] : -1;
-      const deep = skin >= 0 ? skin : y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : this.turfAt(i, y);
+      const coated = this.coat?.colorAt(x, y, z) ?? -1;
+      const deep = coated >= 0 ? coated : skin >= 0 ? skin : y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : this.turfAt(i, y);
       const p = this.paint, own = deep >= 0 ? [deep >> 16, (deep >> 8) & 255, deep & 255] : p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
       const [R, G, B] = own ?? (y > base - c ? [74, 77, 83] : [96, 84, 70]);
       for (let e = 0; e < 2; e++)
@@ -1326,7 +1331,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uStones: { value: new THREE.Vector4() }, uStoneColor: { value: new THREE.Color() }, uOwn: { value: null as THREE.Texture | null }, uSkin: { value: 0 }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uStones: { value: new THREE.Vector4() }, uStoneColor: { value: new THREE.Color() }, uOwn: { value: null as THREE.Texture | null }, uSkin: { value: 0 }, uCoat: { value: noCoat() }, uCoated: { value: 0 }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1342,6 +1347,7 @@ export function groundMaterial(map: THREE.Texture) {
         #define WAVE_SEAMS uCell
         uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
+        ${COAT}
         ${STONES}
         uniform sampler2D uTurf, uTops; uniform vec3 uTurfK; // grass: how deep, up to where, over how much it fades
         uniform sampler2D uOwn; uniform int uSkin; uniform vec3 uRock[${ROCK.colors.length}];
@@ -1414,6 +1420,10 @@ export function groundMaterial(map: THREE.Texture) {
             rgb = mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, rgb));
             diffuseColor.rgb = rgb * (vN.y < 0.5 ? 0.88 : 1.0);
           }
+        }
+        if (uCoated > 0 && max(abs(vP.x), abs(vP.z)) < uHalf + 0.001) {
+          vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001);
+          diffuseColor.rgb = coated(diffuseColor.rgb, (c + 0.5) * uCell - vec3(uHalf, 0.0, uHalf), vec3(uCell), vN.y < 0.5 ? 0.88 : 1.0);
         }`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         if (vN.y > 0.5) {

@@ -93,12 +93,13 @@ export const PAINT = /* glsl */ `
     h = (h ^ (h >> 13u)) * 1274126177u;
     return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
   }
-  float paintPatch(vec3 p) {
-    ivec3 i = ivec3(floor(p)); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f); ivec2 o = ivec2(0, 1); int s = uPaintSeed;
+  float paintPatch(vec3 p, int s) {
+    ivec3 i = ivec3(floor(p)); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f); ivec2 o = ivec2(0, 1);
     return mix(
       mix(mix(paintHash(i, s), paintHash(i + o.yxx, s), f.x), mix(paintHash(i + o.xyx, s), paintHash(i + o.yyx, s), f.x), f.y),
       mix(mix(paintHash(i + o.xxy, s), paintHash(i + o.yxy, s), f.x), mix(paintHash(i + o.xyy, s), paintHash(i + o.yyy, s), f.x), f.y), f.z);
   }
+  float paintPatch(vec3 p) { return paintPatch(p, uPaintSeed); }
   vec3 paintAt(vec3 p, vec3 cell) {
     vec3 q = p / uPaintK.x;
     float n = paintPatch(q) * 0.65 + paintPatch(q * 2.7 + vec3(5.3, 1.7, 9.1)) * 0.35;

@@ -4,6 +4,7 @@ import type { HoleDef, RoundDef } from './caves';
 import defaultJson from './levels/default.json';
 import demoJson from './levels/demo.json';
 import { GROUND_MAX, GROUND_MIN, Sculpt, type SculptDef } from './sculpt';
+import { Coat, type CoatDef } from './coat';
 import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
@@ -281,6 +282,7 @@ export interface TerrainDef {
   sculpt: SculptDef; // hand-sculpted heights, on top of the areas
   calm?: SculptDef; // 0–1: where the bumps of the material are left out, and
   air?: string; // … the gaps under baked bridges, see bake.ts
+  coat?: CoatDef; // colours and textures painted on it with a sphere, see coat.ts
   paths: PathDef[];
   bridges: BridgeDef[]; // bridges and rocks in the air
   holes: HoleDef[]; // tunnels and caves, taken out of all that
@@ -381,6 +383,14 @@ export function parseLevel(raw: unknown): LevelData {
       },
     };
   };
+  const coat = (v: unknown): { coat?: CoatDef } => {
+    if (v === undefined) return {};
+    const s = obj(v, 'terrain.coat');
+    if (!Array.isArray(s.paints)) throw new Error('terrain.coat.paints is not a list');
+    const paints = s.paints.map((p: unknown, i) => (p === null ? null : typeof p === 'string' ? hex(p, `terrain.coat.paints[${i}]`) : texture(p, `terrain.coat.paints[${i}]`).tex!));
+    const out = Coat.decode({ paints, at: obj(s.at, 'terrain.coat.at') as CoatDef['at'] }).encode(); // checks it too
+    return out ? { coat: out } : {};
+  };
   const points = (v: unknown, at: string, least: number, most: number): [number, number][] => {
     if (!Array.isArray(v) || v.length < least || v.length > most) throw new Error(`${at} needs ${least} to ${most} points`);
     return v.map((q: unknown, i): [number, number] => {
@@ -475,7 +485,7 @@ export function parseLevel(raw: unknown): LevelData {
       }),
       sculpt: Sculpt.decode(sculpt as SculptDef).encode(), // checks it too
       ...(ground.calm !== undefined && { calm: Sculpt.decode(obj(ground.calm, 'terrain.calm') as SculptDef).encode() }),
-      ...(ground.air ? { air: ground.air as string } : {}),
+      ...(ground.air ? { air: ground.air as string } : {}), ...coat(ground.coat),
       paths: list(ground.paths ?? [], 'terrain.paths', (p, at): PathDef => ({
         points: points(p.points, `${at}.points`, 2, PATH.points), w: num(p.w, `${at}.w`, ...PATH.w), h: num(p.h, `${at}.h`, ...PATH.h), soft: num(p.soft, `${at}.soft`, 0, 1), ...texture(p.tex, `${at}.tex`),
       })),

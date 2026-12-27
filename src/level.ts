@@ -12,6 +12,7 @@ import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
+import { Coat, noCoat } from './coat';
 import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
 import { cutaway } from './cutaway';
@@ -95,6 +96,8 @@ export class Level {
   arena = 22;
   data!: LevelData;
   terrain!: Terrain;
+  private coat: Coat | null = null; // paint on it
+  private readonly noCoat = noCoat();
   /** The ground that is drawn: `terrain`, or the same with its tunnels cut open (editor). */
   view!: Terrain;
   private terrainHit = false;
@@ -142,6 +145,7 @@ export class Level {
     this.glowMats.length = 0;
     this.arena = data.arena / 2;
     this.setTerrain(data.terrain);
+    this.setCoat(data.terrain.coat ? Coat.decode(data.terrain.coat) : null);
     this.scenery.build(data, this.terrain);
     this.buildWalls();
     this.spawnTargets();
@@ -197,6 +201,15 @@ export class Level {
     } })), this.flow, area);
   }
 
+  /** Paint on the ground. Call it again after changing that. */
+  setCoat(s: Coat | null) {
+    const { uCoat, uCoated } = this.floor.uniforms;
+    if (s !== this.coat) this.coat?.dispose();
+    this.coat = this.terrain.coat = s;
+    uCoated.value = Number(!!s && !s.empty);
+    uCoat.value = s && !s.empty ? s.texture() : this.noCoat;
+  }
+
   /** Hands the grass on the ground, and the stones in it, to its shader. */
   private layTurf(t: Terrain) {
     const u = this.floor.uniforms, g = t.def.ground;
@@ -242,6 +255,7 @@ export class Level {
     this.outer.clear();
     const A = this.arena;
     const t = (this.terrain = new Terrain(A * 2, def, sculpt, false, touched && { from: this.terrain, rect: touched }));
+    t.coat = this.coat;
     this.floor.uniforms.uHalf.value = A;
     this.floor.uniforms.uCell.value = t.cell;
     this.floor.uniforms.uPainted.value = t.paint ? t.n : 0;

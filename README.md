@@ -237,6 +237,11 @@ when they or the ground are shot away. It slows players down and carries them al
 *Flow reach* goes from -15 to 45 m. The higher, the farther it spreads and the wider its streams. In the editor a light outline shows every water block. Below 0 it only runs downhill and never
 spreads, and the lower, the thinner the stream. A low block gives shallow water, but it still gets over bumps of up to about half a metre. 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
 
+**Paint.** *Sculpt ground → Paint* colours the voxels of the ground with a sphere: hills, cliffs, tunnel walls and bridges, but not objects, grass blades or
+water. Paint with a plain colour or a texture. *Size* is 0.5–20 m, *Softness* sets how far the paint fades into what was there, and *Strength* how much one stroke
+covers. *Erase* or Shift brings the ground's own look back. Only the look changes, not the shape. Paint keeps its place when the ground is shaped afterwards, so shape first. It
+is stored in voxels of 25 cm, about 2–4 m deep. A level can have 63 different paints.
+
 **Textures.** Walls, targets and selected ground (rectangle or lasso) have a *Texture*: noise per voxel in 2 to 4 colours. Start from
 a ready one, or set the colours, *Patch size*, *Grain* (how much single voxels differ), *Colour blur*, *Blend* (how much of what is
 below shows through) and *Displacement*, which shapes the surface by whole voxels: up and down on the ground, into
@@ -334,6 +339,8 @@ exported level to change it.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
   `course()` finds the way down from every block, and only the cells along it take water until it spreads at the end.
   It is drawn as boxes that the shader moves.
+- **Painted ground**: `src/coat.ts`. Blocks of 8³ voxels, each voxel a mixture of up to three paints, in one array that is also the texture the shader reads.
+  Its noise is the one of `src/paint.ts`; keep them alike.
 - **Textures**: `src/paint.ts`, the same noise in the shader (whole walls) and in code (everything else). Keep both alike.
 - **Walls**: `src/wall.ts`. A wall is a plain box until it is hit; then only the damaged
   16×16×16 chunks become voxels (same size as the targets'). Parts cut off from the wall's
