@@ -318,6 +318,8 @@ exported level to change it.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
+  The beam follows the ground under the mouse and leaves it only a little (`LIFT`, `aimTorch` in `src/main.ts`) for leaves or walls in front, so it doesn't jump at their edges;
+  `BEAM` in `src/character.ts` sets how quickly it follows.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground between the camera and the player: a round window that grows from 2.4 m at the mouth
   to 6 m inside (`TUNNEL_CUT`). The inside of what is cut open is dark, so nothing behind it shows. A wall over a tunnel keeps the

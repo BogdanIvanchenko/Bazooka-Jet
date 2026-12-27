@@ -646,6 +646,7 @@ function showRole() {
   hud.roleStats.textContent = `Health ${c.hp} · Armor ${c.armor}`;
 }
 let torch = false;
+let torchReach = 1; // how far in front of the body the lamp may be, metres
 function toggleTorch() {
   torch = !torch;
   hud.torch.classList.toggle('active', torch);
@@ -880,8 +881,11 @@ function updateCut(dt: number, pos: THREE.Vector3) {
   cut.at.value.copy(pos).y += 1;
 }
 
-/** Point under the mouse: first voxel, wall or the floor. Also sets aimTarget. */
+/** The ground under the mouse, from above, whatever stands in between. It doesn't jump when the mouse crosses the leaves of a tree. */
+let aimGround: THREE.Vector3 | null = null;
+/** Point under the mouse: first voxel, wall or the floor. Also sets aimTarget and aimGround. */
 function aimPoint(): THREE.Vector3 {
+  aimGround = null;
   raycaster.setFromCamera(follow.on ? CENTRE : mouse, camera);
   const { origin, direction } = raycaster.ray;
   // what is between the camera and the character is no target
@@ -919,7 +923,8 @@ function aimPoint(): THREE.Vector3 {
       aimTarget = t;
     }
   }
-  const p = origin.clone().addScaledVector(direction, best);
+  const p = origin.clone().addScaledVector(direction, best), ground = follow.on || inTunnel ? Infinity : level.terrain.raycast(origin, direction, 200);
+  if (ground < Infinity) aimGround = origin.clone().addScaledVector(direction, ground);
   // the crosshair sits on the floor inside a damaged target's footprint: still aiming at it
   if (!aimTarget) aimTarget = level.targets.find((t) => t.alive && t.box.distanceToPoint(p) < 0.3) ?? null;
   return p;
@@ -941,6 +946,21 @@ function levelAim(pos: THREE.Vector3): THREE.Vector3 | null {
   const p = aim.clone().addScaledVector(way, (gunY - aim.y) / way.y), d = new THREE.Vector3(p.x - pos.x, 0, p.z - pos.z), far = d.length();
   // right in front of the feet it would be anywhere around the gun
   return far < 0.3 ? null : far < 1.5 ? p.addScaledVector(d, 1.5 / far - 1) : p;
+}
+
+/** How far the beam of the flashlight leaves the ground under the mouse for what stands in front of it, radians. */
+const LIFT = 0.3;
+/** Points the flashlight at the mouse. The rifle goes up to a leaf and down to the ground behind it; the beam stays wide and calm. */
+function aimTorch(mark: THREE.Vector3) {
+  player.torch = player.torchYaw = null;
+  if (!torch) return;
+  const { x, y, z } = player.root.position, to = aimGround ?? mark, far = Math.hypot(to.x - x, to.z - z);
+  // right at the feet it has no direction
+  const turn = far > 0.4 ? Math.atan2(to.x - x, to.z - z) : player.yaw, ahead = Math.min(0.7, far / 2);
+  const from = new THREE.Vector3(x + Math.sin(turn) * ahead, y + GUN_HEIGHT[motor.low], z + Math.cos(turn) * ahead);
+  const up = (p: THREE.Vector3) => Math.atan2(p.y - from.y, Math.hypot(p.x - from.x, p.z - from.z)), low = up(to);
+  player.torch = 90 + THREE.MathUtils.radToDeg(low + LIFT * Math.tanh((up(mark) - low) / LIFT));
+  player.torchYaw = turn;
 }
 
 /** How steep the ground is along a lying character, radians; uphill is positive. */
@@ -1216,14 +1236,15 @@ function frame(now: number) {
   player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.target = mark;
   player.flat = !!inside;
+  aimTorch(inTunnel ? mark : aim);
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
-  const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z), ahead = mark.clone().sub(chest).normalize();
-  player.torch = torch ? THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-ahead.y, -1, 1))) : null;
+  const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z);
   const flat = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
-  const torchReach = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 1.2) - 0.12, 0.05, 1) : 1;
+  const free = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 1.2) - 0.12, 0.05, 1) : 1;
+  torchReach = Math.min(free, THREE.MathUtils.damp(torchReach, free, 10, dt)); // back at once, out again smoothly
 
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
@@ -1316,7 +1337,7 @@ function frame(now: number) {
     camFocus.copy(pos).addScaledVector(follow.ahead(), FOLLOW.ahead);
     if (shake > 0) camera.position.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 0.4));
   } else {
-    const lead = new THREE.Vector3(aim.x - pos.x, 0, aim.z - pos.z).multiplyScalar(0.22);
+    const lead = new THREE.Vector3((aimGround ?? aim).x - pos.x, 0, (aimGround ?? aim).z - pos.z).multiplyScalar(0.22);
     if (lead.length() > 4) lead.setLength(4);
     camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
     camera.position.copy(camFocus).add(camOffset);

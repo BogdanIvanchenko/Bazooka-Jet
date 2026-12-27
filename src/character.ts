@@ -89,14 +89,17 @@ const CARRY = { arm: new THREE.Vector3(-0.36, -0.7, 0.66), top: new THREE.Vector
 const REEL = { back: 120, calm: 12, hit: 8 };
 /** The left arm swings freely meanwhile: its hand at the back and at the front, likewise. */
 const PUMP = [new THREE.Vector3(0.31, -0.02, -0.2), new THREE.Vector3(0.12, 0.27, 0.34)];
+/** How quickly the beam of the flashlight follows, per second: aside, up and down, and the lamp itself. */
+const BEAM = { aside: 38, up: 20, lamp: 14 };
 const GRIP = new THREE.Vector3(0, -0.05, 0);
 /**
  * Aiming: the weapon turns at the right shoulder, so that the line of its barrel goes through the
  * crosshair. How far it goes down, up and aside, radians, how quickly it follows, the shares of the
  * upper body and head in it, how far the arms stretch to aim at the
  * feet and pull the weapon back from what is right in front of it, metres.
+ * `snap`: radians per second at most, so that it swings from the leaves of a tree to the ground behind them.
  */
-const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
+const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, snap: 8, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
 /** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
 const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
@@ -171,6 +174,10 @@ export class Character {
   private readonly view = { up: 0, aside: 0, back: 0 }; // where the weapon points now, seen from the character
   /** Degrees the flashlight points up from straight down, or null while it is off. */
   torch: number | null = null;
+  /** Where it points over the ground, as `yaw`. Without it, straight ahead. */
+  torchYaw: number | null = null;
+  /** Its beam follows softly, in two steps, so that it neither starts nor stops with a jerk. `at` is the lamp, seen from the character. */
+  private readonly beam = { on: false, up: [0, 0], aside: [0, 0], at: new THREE.Vector3() };
   /** Smooths walking over steps: how far the body is drawn from its real height, fades out. */
   stepOffset = 0;
   /** Recoil kick, decays every frame. */
@@ -233,14 +240,34 @@ export class Character {
   torchLight(id: number, reach = 1): PlacedBox {
     const { power, range, angle, color } = CONFIG.inventory.flashlight, on = this.torch !== null;
     this.lens.color.set(on ? color : '#30333a').multiplyScalar(on ? 4 : 1);
-    const at = this.tip();
+    const at = on ? this.beam.at.clone() : this.tip();
     at.y -= 0.02;
     at.z = Math.min(reach, at.z + 0.04);
     this.place(at);
     return {
-      id, x: at.x, y: at.y, z: at.z, up: 0, w: 0.12, d: 0.12, turn: THREE.MathUtils.radToDeg(this.yaw) + 180, tilt: this.torch ?? 90,
+      id, x: at.x, y: at.y, z: at.z, up: 0, w: 0.12, d: 0.12, turn: THREE.MathUtils.radToDeg(on ? this.beam.aside[1] : this.yaw) + 180, tilt: on ? this.beam.up[1] : 90,
       soft: 0.5, color, power: on ? power / 100 : 0, range, beam: angle,
     };
+  }
+
+  private follow(dt: number) {
+    const { beam, torch } = this, turn = this.torchYaw ?? this.yaw, at = this.tip();
+    if (torch === null) {
+      beam.on = false;
+      return;
+    }
+    if (!beam.on) {
+      beam.on = true;
+      beam.up.fill(torch);
+      beam.aside.fill(turn);
+      beam.at.copy(at);
+    }
+    const near = (rate: number) => 1 - Math.exp(-rate * dt), round = (v: number) => Math.atan2(Math.sin(v), Math.cos(v)), { up, aside } = beam;
+    up[0] += (torch - up[0]) * near(BEAM.up);
+    up[1] += (up[0] - up[1]) * near(BEAM.up);
+    aside[0] += round(turn - aside[0]) * near(BEAM.aside);
+    aside[1] += round(aside[0] - aside[1]) * near(BEAM.aside);
+    beam.at.lerp(at, near(BEAM.lamp));
   }
 
   set yaw(v: number) {
@@ -377,6 +404,7 @@ export class Character {
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
     this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
+    this.follow(dt);
     const r = this.reload;
     if (r !== null && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
     this.was = r;
@@ -419,8 +447,8 @@ export class Character {
       this.raise = up;
       back = clamp(HOLD[this.weapon].tip + 0.12 - (this.flat ? Math.hypot(d.x, d.z) : d.length()), 0, AIM.pull);
     }
-    const k = 1 - Math.exp(-AIM.quick * dt);
-    view.up += (this.raise - view.up) * k;
+    const k = 1 - Math.exp(-AIM.quick * dt), most = AIM.snap * dt;
+    view.up += clamp((this.raise - view.up) * k, -most, most);
     view.aside += (aside - view.aside) * k;
     view.back += (back - view.back) * k;
     put(view.up, view.aside).addScaledVector(new THREE.Vector3(0, 0, 1).applyQuaternion(turn), -view.back);
