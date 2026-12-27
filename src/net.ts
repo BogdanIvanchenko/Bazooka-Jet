@@ -39,6 +39,7 @@ export interface PlayerState {
   /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne */
   a: number;
   k?: 1 | 2; // crouching, crawling
+  l?: number; // how far a reload is, 0–1
   c?: number; // role
   f?: number; // flashlight: degrees up from straight down, if it is on
 }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARM_WAY, BONES, GEAR, LENGTH, REST, WEAPONS, bodyGeometry, lampGeometry, type BoneName } from './body';
+import { ARM_WAY, BONES, GEAR, LENGTH, MAGAZINES, REST, WEAPONS, bodyGeometry, lampGeometry, type BoneName } from './body';
 import { CONFIG } from './config';
 import type { PlacedBox } from './light';
 
@@ -83,6 +83,14 @@ const HOLD = [
   { at: new THREE.Vector3(-0.035, 0.33, 0.41), left: new THREE.Vector3(0.035, -0.05, 0.0), tip: 0.2, turn: 0.1 },
 ];
 const GRIP = new THREE.Vector3(0, -0.05, 0);
+/** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
+const RELOAD = [
+  { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
+  { mag: new THREE.Vector3(0.01, -0.12, -0.01), bolt: [new THREE.Vector3(0.03, 0.09, 0.12), new THREE.Vector3(0.03, 0.09, -0.02)] },
+];
+/** When, as a share of the reload: hand at the magazine, it is out, a new one is in hand, at the weapon, it clicks in, hand at the bolt, bolt pulled, let go. */
+const BEAT = { grab: 0.13, out: 0.24, belt: 0.42, back: 0.6, click: 0.68, bolt: 0.79, pull: 0.88 };
+const BELT = new THREE.Vector3(0.2, 0.03, 0.12); // from the hips
 
 /** A man made of small voxels with a rifle or a pistol, and a flashlight under its barrel. Faces +Z when yaw = 0. */
 export class Character {
@@ -91,6 +99,7 @@ export class Character {
   private readonly bones = Object.fromEntries(BONES.map((n) => [n, new THREE.Bone()])) as Record<BoneName, THREE.Bone>;
   private readonly gun = new THREE.Group();
   private readonly guns: THREE.Mesh[];
+  private readonly mags: THREE.Mesh[];
   private readonly lamp = new THREE.Group();
   private readonly gear: THREE.Mesh[][]; // of the roles
   private readonly lens = new THREE.MeshBasicMaterial({ color: 0x30333a });
@@ -109,6 +118,14 @@ export class Character {
   private airK = 0;
   private landed = 0; // knees give way after a jump
   private flying = 0; // seconds in the air
+  private readonly drift = new THREE.Vector2(); // speed over the ground in the world, and how it changes
+  private readonly haul = new THREE.Vector2();
+  private draw = 0; // 1 → 0: a weapon comes up
+  private was: number | null = null; // reload, the frame before
+  /** How far a reload is, 0–1, or null. */
+  reload: number | null = null;
+  /** Called when a magazine falls out of the weapon. */
+  onDrop: ((at: THREE.Vector3) => void) | null = null;
   weapon = 0;
   role = 0;
   /** Degrees the flashlight points up from straight down, or null while it is off. */
@@ -138,6 +155,7 @@ export class Character {
     skin.frustumCulled = false; // it moves out of the bounds of its geometry
     this.body.add(skin, this.gun);
     this.guns = WEAPONS.map((g, i) => mesh(g(), i ? steel : black, this.gun));
+    this.mags = MAGAZINES.map((g) => mesh(g(), black, this.gun));
     mesh(lampGeometry(), dark, this.lamp);
     const glass = new THREE.Mesh(new THREE.CircleGeometry(0.03, 12), this.lens);
     glass.position.z = 0.002;
@@ -151,7 +169,9 @@ export class Character {
   }
 
   setWeapon(i: number) {
+    if (i !== this.weapon) this.draw = 1;
     this.weapon = i;
+    this.reload = null;
     this.guns.forEach((g, j) => (g.visible = i === j));
     this.lamp.position.set(0, i ? 0 : -0.01, HOLD[i].tip - (i ? 0.01 : 0.14));
   }
@@ -192,6 +212,25 @@ export class Character {
     return new THREE.Vector3(0, 0.05, HOLD[this.weapon].tip).applyQuaternion(this.gun.quaternion).add(this.gun.position).applyQuaternion(this.body.quaternion).add(this.body.position);
   }
 
+  /** From the weapon to the world. */
+  private onGun(v: THREE.Vector3): THREE.Vector3 {
+    return this.place(v.applyQuaternion(this.gun.quaternion).add(this.gun.position).applyQuaternion(this.body.quaternion).add(this.body.position));
+  }
+  /** Where the weapon throws out its cartridge cases, on its right side. */
+  port(): THREE.Vector3 {
+    return this.onGun(new THREE.Vector3(-0.04, 0.06, this.weapon ? 0.06 : 0.04));
+  }
+  /** The knees bend for a jump. */
+  gather(dt: number) {
+    this.landed = Math.min(0.7, this.landed + dt * 12);
+  }
+  /** Turns to face a direction, quickly but not at once. Returns how far it still has to go, radians. */
+  turnTo(yaw: number, dt: number): number {
+    const off = Math.atan2(Math.sin(yaw - this.yaw), Math.cos(yaw - this.yaw)), by = clamp(off * (1 - Math.exp(-18 * dt)), -13 * dt, 13 * dt);
+    this.yaw += by;
+    return Math.abs(off - by);
+  }
+
   /** World position of the current gun's muzzle. */
   muzzle(out: THREE.Vector3): THREE.Vector3 {
     return this.place(out.copy(this.tip()));
@@ -209,11 +248,16 @@ export class Character {
       const s = Math.sin(this.yaw), c = Math.cos(this.yaw), on = p.moving ? 1 / dt : 0;
       this.speed.x = ease(this.speed.x, (dx * c - dz * s) * on, 16);
       this.speed.y = ease(this.speed.y, (dx * s + dz * c) * on, 16);
+      // the body leans into a start and against a stop
+      const ox = this.drift.x, oz = this.drift.y;
+      this.drift.set(ease(ox, dx / dt, 16), ease(oz, dz / dt, 16));
+      const ax = (this.drift.x - ox) / dt, az = (this.drift.y - oz) / dt, k = ground && !p.low ? 1 : 0;
+      this.haul.set(ease(this.haul.x, clamp((ax * c - az * s) * 0.016, -0.2, 0.2) * k, 9), ease(this.haul.y, clamp((ax * s + az * c) * 0.02, -0.26, 0.26) * k, 9));
     }
     const v = this.speed.length(), g = gaitAt(v);
     this.moveK = ease(this.moveK, p.moving && v > 0.3 ? 1 : 0, 12);
-    this.crouchK = ease(this.crouchK, p.low === 1 && !p.slide ? 1 : 0, 12);
-    this.crawlK = ease(this.crawlK, p.low === 2 && !p.slide ? 1 : 0, 7);
+    this.crouchK = ease(this.crouchK, p.low === 1 && !p.slide ? 1 : 0, 8);
+    this.crawlK = ease(this.crawlK, p.low === 2 && !p.slide ? 1 : 0, 5);
     this.tilt = ease(this.tilt, p.slope, 8);
     this.slideK = ease(this.slideK, p.slide ? 1 : 0, 16);
     if (p.air) this.flying += dt;
@@ -247,10 +291,14 @@ export class Character {
     q = blend(q, crawl(u, this.moveK), this.crawlK);
     this.stepOffset *= Math.exp(-14 * dt);
     this.kick = Math.max(0, this.kick - dt * 12);
+    this.draw = Math.max(0, this.draw - dt / 0.3);
     const dip = this.landed * (1 - this.slideK) * (1 - k) * (1 - this.crawlK);
     this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 }, u, breath);
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
+    const r = this.reload;
+    if (r !== null && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
+    this.was = r;
   }
 
   /** Puts all bones and the weapon where this posture has them. */
@@ -262,10 +310,11 @@ export class Character {
     b.hips.quaternion.setFromEuler(new THREE.Euler(q.lean * mix(0.3, 1.2, lie), this.hipTurn - swing * wz + 0.16 * crawls, m * 0.04 * Math.sin(TURN * u), 'YXZ'));
     const from = (o: THREE.Object3D, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(o.quaternion).add(o.position);
     b.chest.position.copy(from(b.hips, 0, REST.chest[1] - REST.hips[1], 0));
-    const lean = mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
-    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) + this.hipTurn * 0.25 + swing * 0.8 - 0.14 * crawls, -Math.max(0, q.lean) * side * 0.6 * (1 - lie), 'YXZ'));
+    const r = this.reload ?? 1, busy = smooth(r / 0.12) * smooth((1 - r) / 0.12); // how far the weapon is turned for a reload
+    const lean = this.haul.y + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
+    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) + this.hipTurn * 0.25 + swing * 0.8 - 0.14 * crawls, -Math.max(0, q.lean) * side * 0.6 * (1 - lie) - this.haul.x, 'YXZ'));
     b.head.position.copy(from(b.chest, 0, REST.head[1] - REST.chest[1], 0));
-    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + lean * 0.15, -hold.turn * 0.15, 0, 'YXZ'));
+    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + lean * 0.15 + 0.3 * busy, -hold.turn * 0.15, 0, 'YXZ'));
 
     // the weapon points straight ahead, whatever the body does
     const bob = m * mix(0.006, 0.014, run) * Math.cos(2 * TURN * u) + breath * 0.003;
@@ -274,13 +323,33 @@ export class Character {
     if (lie > 0.001) this.gun.position.lerp(new THREE.Vector3(-0.07 + 0.03 * crawls, 0.3, b.chest.position.z + (this.weapon ? 0.72 : 0.5) + 0.03 * Math.abs(crawls)), lie);
     this.gun.position.y += bob;
     this.gun.position.z -= this.kick * (this.weapon ? 0.05 : 0.035);
-    this.gun.rotation.set(-this.kick * (this.weapon ? 0.12 : 0.03), 0, 0);
+    // for a reload it comes closer, with its muzzle up and the magazine to the left; a push at the end
+    const { grab, out, belt, back, click, bolt, pull } = BEAT, hit = (t: number) => Math.max(0, 1 - Math.abs(r - t) / 0.05), up = smooth(this.draw);
+    this.gun.position.add(new THREE.Vector3(0.05 * busy, (this.weapon ? 0.06 : 0.02) * busy + 0.025 * hit(click) - 0.22 * up, -(this.weapon ? 0.12 : 0.05) * busy - 0.03 * hit(pull) - 0.1 * up));
+    this.gun.rotation.set(-this.kick * (this.weapon ? 0.12 : 0.03) - (0.45 * busy + 0.1 * hit(click)) * (1 - 0.6 * lie) + 0.9 * up, 0.25 * busy, 0.55 * busy);
     this.gun.updateMatrix();
 
+    // the left hand: old magazine out, a new one from the belt, in with it, bolt back
+    const left = hold.left.clone(), { mag, bolt: [b0, b1] } = RELOAD[this.weapon], inside = r < out - 0.06 || r >= click;
+    let grip = 0; // height of the magazine that is moved, seen from its place
+    if (this.reload !== null) {
+      const drawn = mag.clone().add(new THREE.Vector3(0.02, -0.12, 0)), pouch = BELT.clone().applyQuaternion(b.hips.quaternion).add(b.hips.position).applyMatrix4(this.gun.matrix.clone().invert());
+      const way: [number, THREE.Vector3][] = [[0, left.clone()], [grab, mag], [out - 0.06, mag], [out, drawn], [belt, pouch], [back, drawn], [click, mag], [bolt, b0], [pull, b1], [1, left.clone()]];
+      const n = Math.max(1, way.findIndex(([t]) => t >= r)), [t0, from] = way[n - 1], [t1, to] = way[n];
+      left.lerpVectors(from, to, smooth((r - t0) / (t1 - t0)));
+      grip = 1;
+    }
+    this.mags.forEach((m, i) => {
+      const held = grip > 0 && !inside;
+      // none in the hand after the old one fell
+      m.visible = i === this.weapon && (held ? r < out || r > belt : !i);
+      m.position.set(0, 0, 0);
+      if (held) m.position.copy(left).sub(mag);
+    });
     [b.armL, b.armR].forEach((arm, i) => {
       const fore = i ? b.foreR : b.foreL, [x, y, z] = REST[i ? 'armR' : 'armL'];
       arm.position.copy(from(b.chest, x, y - REST.chest[1], z));
-      const hand = (i ? GRIP : hold.left).clone().applyMatrix4(this.gun.matrix);
+      const hand = (i ? GRIP : left).clone().applyMatrix4(this.gun.matrix);
       const [one, two] = bend(arm.position, hand, LENGTH.arm, LENGTH.fore, new THREE.Vector3(i ? -0.7 : 0.45 + 0.35 * lie, -1 + 0.6 * lie, 0));
       arm.quaternion.setFromUnitVectors(ARM_WAY[i].arm, one);
       fore.position.copy(arm.position).addScaledVector(one, LENGTH.arm);

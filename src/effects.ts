@@ -18,6 +18,10 @@ interface PartOpts {
   floor: 'bounce' | 'kill' | 'clamp';
   /** Colour over life (0→1), overrides the spawn colour. */
   ramp?: number[];
+  /** Boxes instead of cubes: width, height, length. They come to rest lying flat. */
+  shape?: [number, number, number];
+  /** Seconds they stay after they first touched something. */
+  rest?: number;
   /** Seconds to grow from 40% to full size (smoke billows). */
   grow?: number;
 }
@@ -34,7 +38,7 @@ class CubeParticles {
   private p: Float32Array; // x y z
   private v: Float32Array; // vx vy vz
   private r: Float32Array; // rotation x y, spin x y
-  private life: Float32Array; // life, maxLife, size
+  private life: Float32Array; // life, maxLife (below 0: touched down), size
   private col: Float32Array;
   private ramp: THREE.Color[] = [];
   private readonly m = new THREE.Matrix4();
@@ -122,6 +126,14 @@ class CubeParticles {
       }
       if (p[i * 3 + 1] < floor) {
         p[i * 3 + 1] = floor;
+        if (o.rest && life[i * 3 + 1] > 0) {
+          life[i * 3] = o.rest;
+          life[i * 3 + 1] = -o.rest;
+        }
+        if (o.shape && v[i * 3 + 1] > -1) { // lies down
+          r[i * 4] += (Math.round(r[i * 4] / Math.PI) * Math.PI - r[i * 4]) * Math.min(1, dt * 25);
+          r[i * 4 + 2] = 0;
+        }
         if (o.floor === 'bounce') {
           v[i * 3 + 1] = Math.abs(v[i * 3 + 1]) * 0.3;
           v[i * 3] *= 0.55;
@@ -140,13 +152,14 @@ class CubeParticles {
     }
     const ramp = this.ramp;
     for (let i = 0; i < this.n; i++) {
-      const l = life[i * 3], ml = life[i * 3 + 1], size = life[i * 3 + 2];
+      const l = life[i * 3], ml = Math.abs(life[i * 3 + 1]), size = life[i * 3 + 2];
       const age = ml - l;
-      let k = Math.min(1, l / Math.min(0.6, ml * 0.5)); // shrink away at the end
+      let k = Math.min(1, l / (o.rest ? 0.2 : Math.min(0.6, ml * 0.5))); // shrink away at the end
       if (o.grow) k *= 0.4 + 0.6 * Math.min(1, age / o.grow);
       this.pos.set(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
       this.q.setFromEuler(this.e.set(r[i * 4], r[i * 4 + 1], 0));
       this.scl.setScalar(size * k);
+      if (o.shape) this.scl.set(this.scl.x * o.shape[0], this.scl.y * o.shape[1], this.scl.z * o.shape[2]);
       this.m.compose(this.pos, this.q, this.scl);
       this.mesh.setMatrixAt(i, this.m);
       if (ramp.length) {
@@ -231,6 +244,10 @@ export class Effects {
   readonly smoke: CubeParticles;
   readonly dust: CubeParticles;
   readonly drops: CubeParticles;
+  readonly cases: CubeParticles;
+  readonly mags: CubeParticles;
+  /** What cases and magazines fall on: also walls, rocks and objects. */
+  surface: ((x: number, z: number, y: number) => number) | null = null;
   private scene: THREE.Scene;
   private scorchTex = scorchTexture();
   private scorches: { mesh: THREE.Mesh; x: number; y: number; z: number; size: number; lift: number; dirty: boolean }[] = [];
@@ -260,6 +277,8 @@ export class Effects {
     this.smoke = new CubeParticles(scene, 900, new THREE.MeshLambertMaterial(), { gravity: 1.4, drag: 1.6, floor: 'clamp', grow: 0.6 });
     this.dust = new CubeParticles(scene, 2000, new THREE.MeshLambertMaterial(), { gravity: -3, drag: 3.2, floor: 'clamp', grow: 0.15 });
     this.drops = new CubeParticles(scene, 1500, new THREE.MeshLambertMaterial(), { gravity: -14, drag: 0.4, floor: 'kill' });
+    this.cases = new CubeParticles(scene, 500, new THREE.MeshLambertMaterial({ emissive: 0x3a2408 }), { gravity: -16, drag: 0.2, floor: 'bounce', shape: [1, 1, 2.6], rest: 3 }, true);
+    this.mags = new CubeParticles(scene, 60, new THREE.MeshLambertMaterial(), { gravity: -16, drag: 0, floor: 'bounce', shape: [1.5, 1, 3.5], rest: 3 }, true);
     this.flashes = [new FlashLight(scene, 0xffa040), new FlashLight(scene, 0xffa040)];
   }
 
@@ -338,6 +357,17 @@ export class Effects {
     }
   }
 
+  /** The empty case of a shot: thrown out to the right of someone who looks along `yaw` and moves at vx, vz. */
+  cartridge(at: THREE.Vector3, yaw: number, vx = 0, vz = 0, big = false) {
+    const s = Math.sin(yaw), c = Math.cos(yaw), right = rnd(1.4, 2.4), back = rnd(0, 0.8);
+    this.cases.spawn(at.x, at.y, at.z, vx - c * right - s * back, rnd(1.6, 2.6), vz + s * right - c * back, big ? 0xe0b04e : 0xd29a3c, big ? 0.042 : 0.036, 6, 40);
+  }
+
+  /** An empty magazine that falls out of a weapon. */
+  magazine(at: THREE.Vector3, vx = 0, vz = 0) {
+    this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x6b7480, 0.046, 6, 8);
+  }
+
   /** Voxel explosion: hot core, fireball, soot cubes, a dust shockwave, sparks and a scorch. */
   explosion(pos: THREE.Vector3, radius: number) {
     const sz = radius / 2.4;
@@ -400,7 +430,7 @@ export class Effects {
 
   /** Removes every particle, flash and scorch mark at once. */
   clear() {
-    for (const p of [this.debris, this.sparks, this.fire, this.smoke, this.dust]) p.clear();
+    for (const p of [this.debris, this.sparks, this.fire, this.smoke, this.dust, this.cases, this.mags]) p.clear();
     for (const f of this.flashes) f.light.intensity = f.t = 0;
     this.trauma = 0;
     this.clearScorches();
@@ -444,6 +474,9 @@ export class Effects {
     this.smoke.update(dt, this.ground);
     this.dust.update(dt, this.ground);
     this.drops.update(dt, this.ground);
+    const g = this.ground, { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;
+    this.cases.update(dt, on);
+    this.mags.update(dt, on);
     for (const f of this.flashes) f.update(dt);
     this.trauma = Math.max(0, this.trauma - dt * 1.4);
   }

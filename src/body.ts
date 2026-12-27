@@ -192,8 +192,10 @@ export const GEAR = {
 /** Weapons, from boxes: half width, bottom and top, back and front. The right hand holds them at 0, 0, 0; they point along +z. */
 const weapon = (boxes: [w: number, y0: number, y1: number, z0: number, z1: number][]) => once(() => cut([-0.05, -0.2, -0.3], [0.05, 0.2, 0.7], 0.02, (x, y, z) => boxes.some(([w, a, b, c, d]) => Math.abs(x) < w && y > a && y < b && z > c && z < d)));
 export const WEAPONS = [
-  weapon([[0.03, 0, 0.08, -0.08, 0.26], [0.03, 0.02, 0.08, 0.26, 0.48], [0.012, 0.04, 0.06, 0.48, 0.64], [0.02, 0.02, 0.06, -0.18, -0.08], [0.02, -0.04, 0.08, -0.26, -0.18], [0.02, -0.12, 0, -0.02, 0.02], [0.02, -0.14, 0, 0.1, 0.16], [0.02, 0.1, 0.14, 0.04, 0.16], [0.012, 0.08, 0.1, 0.06, 0.14]]),
+  weapon([[0.03, 0, 0.08, -0.08, 0.26], [0.03, 0.02, 0.08, 0.26, 0.48], [0.012, 0.04, 0.06, 0.48, 0.64], [0.02, 0.02, 0.06, -0.18, -0.08], [0.02, -0.04, 0.08, -0.26, -0.18], [0.02, -0.12, 0, -0.02, 0.02], [0.02, 0.1, 0.14, 0.04, 0.16], [0.012, 0.08, 0.1, 0.06, 0.14]]),
   weapon([[0.02, 0.02, 0.08, -0.04, 0.2], [0.02, -0.1, 0.02, -0.04, 0.02], [0.012, -0.02, 0.02, 0.02, 0.06]]),
 ];
+/** Their magazines, where they sit in the weapon. That of the pistol is hidden in its grip. */
+export const MAGAZINES = [weapon([[0.02, -0.14, 0, 0.1, 0.16]]), weapon([[0.02, -0.1, 0.02, -0.04, 0.02]])];
 /** The flashlight under the barrel, its front at z = 0. */
 export const lampGeometry = once(() => cut([-0.04, -0.04, -0.14], [0.04, 0.04, 0], 0.02, (x, y, z) => Math.hypot(x, y) < (z > -0.04 ? 0.036 : 0.026)));

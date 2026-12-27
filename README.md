@@ -17,7 +17,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 
 | Input | Action |
 |---|---|
-| WASD / arrows | Move |
+| WASD / arrows | Move. Characters have weight: 0.6 s to walking speed, 1.5 s from standing to a full sprint, 0.3 s to stop from walking |
 | Mouse | Aim (the small dot; the thin line to it fades with the distance) |
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
@@ -34,6 +34,8 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | F2 | Level editor / playtest |
 
 ## Weapons
+
+Every shot throws out a cartridge case, and a reload drops the used magazine. Both lie where they fell for 3 s.
 
 These are the defaults; the configurator changes them.
 
@@ -253,7 +255,8 @@ exported level to change it.
   `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
 - **Characters**: `src/body.ts` describes a man with round shapes, cuts him into 2.2 cm voxels once and hangs them on bones. `src/character.ts` moves the
   bones: how it steps follows from how the character really moves, so feet don't slip, and knees and elbows are worked out from where feet and hands have
-  to be. Every player's computer does this by itself. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
+  to be. Every player's computer does this by itself. `RELOAD` and `BEAT` there set the way and the timing of the hand in a reload; how fast characters
+  speed up and stop is in `MOVE` in `src/motor.ts`. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
   elsewhere the browser asks first.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,

@@ -4,6 +4,12 @@ import { PLAYER_RADIUS } from './character';
 
 export const MOVE = {
   speed: 6, // m/s walking, unless the role says otherwise
+  startTime: 0.6, // s from standing to walking speed …
+  sprintUp: 0.9, // … and from there to a full sprint: 1.5 s in all
+  stopTime: 0.3, // s from walking speed to standing
+  airTime: 0.9, // s to gain walking speed in the air: a jump keeps its way
+  lean: 1.5, // m/s someone keeps pushing against a wall, to get over it at once when there is room
+  gather: 0.08, // s the knees bend before a jump
   sprintMul: 1.75,
   sprintTime: 2, // s of sprint per Shift press
   sprintCooldown: 3, // s after a sprint ends
@@ -27,7 +33,7 @@ export interface RamHit {
 }
 
 /**
- * Local player movement: walking, a 2 s sprint, jumping (with landing on cover
+ * Local player movement: walking, a 2 s sprint, both with inertia, jumping (with landing on cover
  * and targets) and the jump → land → Shift slide that rams targets.
  */
 export class Motor {
@@ -39,6 +45,11 @@ export class Motor {
   sprintCd = 0;
   slideLeft = 0;
   readonly slideDir = new THREE.Vector2();
+  /** Own movement over the ground, metres per second: it takes time to change. */
+  readonly vel = new THREE.Vector2();
+  private readonly want = new THREE.Vector2();
+  private gather = 0; // s until the jump
+  private slideFrom = 0; // speed at the start of a slide
   private slideMul = 1;
   private rams = 0;
   private ramCd = 0;
@@ -91,6 +102,8 @@ export class Motor {
   reset() {
     this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
     this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
+    this.gather = 0;
+    this.vel.set(0, 0);
     this.grounded = true;
     this.crouch = this.crawl = false;
     this.low = 0;
@@ -103,11 +116,21 @@ export class Motor {
     return this.sprintLeft > 0 && !this.sliding;
   }
 
-  /** From a hole that was shot into the ground, as high as its rim if need be. */
+  /** The knees bend for a jump. */
+  get gathering() {
+    return this.gather > 0;
+  }
+
   jump(pos: THREE.Vector3) {
-    if (!this.grounded || this.sliding) return;
+    if (!this.grounded || this.sliding || this.gathering) return;
     const lay = this.low === 2; // then this only gets it up
     if (!this.standUp(pos) || lay) return;
+    this.gather = MOVE.gather;
+  }
+
+  /** From a hole that was shot into the ground, as high as its rim if need be. */
+  private leap(pos: THREE.Vector3) {
+    if (!this.grounded || this.sliding) return;
     const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
     this.vy = Math.max(MOVE.jumpSpeed, deep ? Math.sqrt(2 * MOVE.gravity * (deep + 0.45)) : 0);
     this.grounded = false;
@@ -121,7 +144,24 @@ export class Motor {
     else if (!this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = MOVE.sprintTime;
   }
 
+  /** Brings the speed closer to what is wanted, as fast as legs can. */
+  private push(want: THREE.Vector2, dt: number) {
+    const { vel, speed } = this, dx = want.x - vel.x, dz = want.y - vel.y, off = Math.hypot(dx, dz), v = vel.length();
+    if (off < 1e-4) return;
+    let rate = speed / MOVE.airTime;
+    if (this.grounded) {
+      // speeding up takes longer than turning and stopping, and most for the last bit of a sprint
+      const up = v < speed - 0.01 ? speed / MOVE.startTime : (speed * (MOVE.sprintMul - 1)) / MOVE.sprintUp, ahead = v < 0.1 ? 1 : (dx * vel.x + dz * vel.y) / (off * v);
+      rate = THREE.MathUtils.lerp(speed / MOVE.stopTime, up, Math.max(0, ahead));
+    } else if (!want.lengthSq()) rate *= 0.2;
+    const k = Math.min(1, (rate * dt) / off);
+    vel.x += dx * k;
+    vel.y += dz * k;
+  }
+
   private startSlide(dir: THREE.Vector2) {
+    this.slideFrom = this.vel.length();
+    this.gather = 0;
     this.low = 0;
     this.crawl = false;
     this.slideDir.copy(dir).normalize();
@@ -152,19 +192,19 @@ export class Motor {
       if (this.sprintLeft === 0) this.sprintCd = MOVE.sprintCooldown;
     } else this.sprintCd = Math.max(0, this.sprintCd - dt);
 
+    if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos);
+
     // horizontal velocity
-    let vx = 0, vz = 0;
     if (this.sliding) {
       this.slideLeft = Math.max(0, this.slideLeft - dt);
       const k = 1 - this.slideLeft / MOVE.slideTime;
-      const sp = THREE.MathUtils.lerp(MOVE.slideSpeed, MOVE.slideEndSpeed, Math.pow(k, 0.7)) * this.slideMul;
-      vx = this.slideDir.x * sp;
-      vz = this.slideDir.y * sp;
-    } else if (move.lengthSq() > 0) {
+      const full = THREE.MathUtils.lerp(MOVE.slideSpeed, MOVE.slideEndSpeed, Math.pow(k, 0.7)) * this.slideMul;
+      this.vel.copy(this.slideDir).multiplyScalar(THREE.MathUtils.lerp(Math.min(this.slideFrom, full), full, Math.min(1, k * 5)));
+    } else {
       const sp = this.speed * (this.low === 2 ? MOVE.crawlMul : this.low ? MOVE.crouchMul : this.sprinting ? MOVE.sprintMul : 1);
-      vx = move.x * sp;
-      vz = move.y * sp;
+      this.push(this.want.copy(move).multiplyScalar(sp), dt);
     }
+    const { x: vx, y: vz } = this.vel;
 
     // ram: the slide hits a target in front of us
     if (this.sliding && this.ramCd <= 0 && this.rams < MOVE.maxRams) {
@@ -187,11 +227,17 @@ export class Motor {
     let stopped = false;
     if (dx) {
       if (this.free(pos.x + dx, pos.z, pos)) pos.x += dx;
-      else stopped = true;
+      else {
+        stopped = true;
+        this.vel.x = THREE.MathUtils.clamp(vx, -MOVE.lean, MOVE.lean);
+      }
     }
     if (dz) {
       if (this.free(pos.x, pos.z + dz, pos)) pos.z += dz;
-      else stopped = true;
+      else {
+        stopped = true;
+        this.vel.y = THREE.MathUtils.clamp(vz, -MOVE.lean, MOVE.lean);
+      }
     }
     // a wall (or a target we can't ram any more) ends the slide
     if (stopped && this.sliding && (this.rams >= MOVE.maxRams || this.ramCd <= 0)) this.slideLeft = 0;
@@ -225,6 +271,7 @@ export class Motor {
       const g = this.level.groundAt(pos.x, pos.z, r * 0.6, Math.max(pos.y, pos.y - this.vy * dt));
       if (this.vy <= 0 && pos.y <= g) {
         pos.y = g;
+        if (this.vy < -6) this.vel.multiplyScalar(0.8); // the knees take it up
         this.vy = 0;
         this.grounded = true;
         this.landWindow = MOVE.landWindow;

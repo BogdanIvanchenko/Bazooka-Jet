@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { cut } from './cutaway';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
-import { Level } from './level';
+import { Level, STEP } from './level';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Weather, airLight, windOf } from './weather';
@@ -82,6 +82,7 @@ const motor = new Motor(level);
 const net = new Net();
 
 let player = new Character(net.color);
+loads(player, motor.vel);
 scene.add(player.root);
 player.root.position.copy(level.spawnPoint(0));
 let nadeCooldown = 0;
@@ -215,6 +216,7 @@ function onRam(h: RamHit) {
 function syncEffects() {
   effects.ground = level.terrain;
   effects.voxel = 1 / level.data.objectRes;
+  effects.surface = (x, z, y) => level.groundAt(x, z, 0.02, y - STEP + 0.03);
 }
 syncEffects();
 
@@ -267,6 +269,11 @@ interface Remote {
   moving: boolean;
   a: number;
   low: number; // 1 crouches, 2 crawls
+  v: THREE.Vector2; // speed over the ground
+}
+/** Its empty magazines fall to the ground. */
+function loads(ch: Character, v: THREE.Vector2) {
+  ch.onDrop = (at) => effects.magazine(at, v.x, v.y);
 }
 const remotes = new Map<number, Remote>();
 const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -277,7 +284,9 @@ function addRemote(id: number, color: number) {
   const at = level.spawnPoint(id);
   ch.root.position.copy(at);
   scene.add(ch.root);
-  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0 });
+  const v = new THREE.Vector2();
+  loads(ch, v);
+  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0 });
 }
 
 function clearRemotes() {
@@ -293,6 +302,7 @@ net.onMessage = (m: NetMsg) => {
       player = new Character(m.color);
       player.setWeapon(slot);
       player.setRole(role);
+      loads(player, motor.vel);
       scene.add(player.root);
       clearRemotes();
       if (bringing || (brought && !m.level)) { // the level of this player, also after the server was started anew
@@ -351,6 +361,9 @@ net.onMessage = (m: NetMsg) => {
       Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0 });
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
       if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
+      // it goes on by itself between the messages
+      if (typeof m.l !== 'number') r.ch.reload = null;
+      else if (r.ch.reload === null || m.l < r.ch.reload - 0.5) r.ch.reload = m.l;
       r.ch.torch = typeof m.f === 'number' ? m.f : null;
       break;
     }
@@ -360,7 +373,10 @@ net.onMessage = (m: NetMsg) => {
       projectiles.fire(spec, o, e, false, 0, m.x ?? 0);
       effects.muzzle(o, e.clone().sub(o).normalize());
       const r = remotes.get(m.from);
-      if (r) r.ch.kick = 1;
+      if (r) {
+        r.ch.kick = 1;
+        effects.cartridge(r.ch.port(), r.ch.yaw, r.v.x, r.v.y, m.w === 1);
+      }
       break;
     }
     case 'nade':
@@ -537,7 +553,7 @@ function selectWeapon(i: number) {
   guns[slot].holster();
   slot = i;
   player.setWeapon(i);
-  drawDelay = 0.2;
+  drawDelay = 0.3;
   updateSlots();
 }
 
@@ -956,6 +972,7 @@ function frame() {
   motor.crouch = keys.has('ControlLeft');
   if (crawlRequest) motor.crawl = !motor.crawl;
   if (jumpRequest) motor.jump(pos);
+  if (motor.gathering) player.gather(dt);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
   jumpRequest = shiftRequest = crawlRequest = false;
   const falling = motor.vy;
@@ -963,7 +980,7 @@ function frame() {
   const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
   if (pool && pool.top > pos.y + 0.05) effects.splash(new THREE.Vector3(pos.x, pool.top, pos.z), hexOf(pool.color), 40, 5, 0.4);
   player.stepOffset -= motor.stepped;
-  const moving = mv.lengthSq() > 0;
+  const moving = mv.lengthSq() > 0 || motor.vel.length() > 0.3; // also while it comes to a stop
   wade(pos, moving, dt);
 
   updateCut(dt, pos);
@@ -975,7 +992,8 @@ function frame() {
   }
   aim = aimPoint();
   level.scenery.hidden = null;
-  player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
+  const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z), dt);
+  player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   // the flashlight stays on this side of a wall right in front
@@ -987,11 +1005,12 @@ function frame() {
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
-  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0);
+  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0 && turning < 0.7);
   const extra = rangeExtra();
   for (let i = 0; i < shots; i++) {
     projectiles.fire(gun.spec, muzzle, aim, true, gun.spec.spreadDeg, extra);
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [aim.x, aim.y, aim.z], x: extra, w: slot });
+    effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, slot === 1);
   }
   if (shots) {
     effects.muzzle(muzzle, aim.clone().sub(muzzle).normalize());
@@ -1050,6 +1069,8 @@ function frame() {
   const k = 1 - Math.exp(-15 * dt);
   for (const r of remotes.values()) {
     const p = r.ch.root.position;
+    if (dt) r.v.set(((r.x - p.x) * k) / dt, ((r.z - p.z) * k) / dt).clampLength(0, 15);
+    if (r.ch.reload !== null) r.ch.reload = Math.min(0.999, r.ch.reload + dt / GUNS[r.ch.weapon].reloadTime);
     p.x += (r.x - p.x) * k;
     p.y += (r.y - p.y) * k;
     p.z += (r.z - p.z) * k;
@@ -1096,7 +1117,7 @@ function frame() {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);
