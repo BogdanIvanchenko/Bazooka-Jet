@@ -231,7 +231,7 @@ starts anew wherever it runs down a step, so it can go on downhill. Down a slope
 block, and spreads only where the ground gets level. It flows around walls and targets, and finds a new way
 when they or the ground are shot away. It slows players down and carries them along; blocks deeper than 1.1 m lift them up.
 *Flow reach* goes from -15 to 45 m. The higher, the farther it spreads and the wider its streams. Below 0 it only runs downhill and never
-spreads, and the lower, the thinner the stream. 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
+spreads, and the lower, the thinner the stream. A low block gives shallow water, but it still gets over bumps of up to about half a metre. 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
 
 **Textures.** Walls, targets and selected ground (rectangle or lasso) have a *Texture*: noise per voxel in 2 to 4 colours. Start from
 a ready one, or set the colours, *Patch size*, *Grain* (how much single voxels differ), *Colour blur*, *Blend* (how much of what is

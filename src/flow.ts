@@ -27,6 +27,7 @@ export interface FlowWorld {
 const C = 0.25; // width of a cell, metres
 const EPS = 0.02;
 const MOST = 48000; // cells with water
+const LIFT = 0.5; // however low its block is, water rises this much to get over bumps, metres
 const DROP = 0.45; // ground that is this much lower draws a stream, metres
 const SEEK = 12; // how far a stream looks for it, at most
 const TRICKLE = 2; // how far a stream with a reach below 0 gets on level ground
@@ -36,6 +37,7 @@ interface Spot {
   floor: number;
   roof: number;
   head: number; // height of the surface
+  rise: number; // how high it could rise here: it flows over everything below that
   fall: number; // height it falls from, or -Infinity
   src: boolean; // inside a water block
   s: number; // which one feeds it
@@ -58,6 +60,7 @@ export class Flow {
   private world: FlowWorld | null = null;
   private spots = new Map<number, Spot[]>();
   private readonly air = new Map<number, number[]>();
+  private readonly beds = new Map<number, number>();
   private readonly sources = new Map<number, number[]>(); // springs over a column
   private courses: (Course | null)[] = []; // for every block; null: it spreads right away
   private astray = false; // they have to be found again
@@ -143,6 +146,7 @@ export class Flow {
         for (let x = at(p.x - r - 2 * C); x <= at(p.x + r + 2 * C); x++) {
           const c = x + this.n * z;
           this.air.delete(c);
+          this.beds.clear();
           this.queue.add(c);
           if (this.spots.has(c)) this.changed = true;
         }
@@ -150,6 +154,7 @@ export class Flow {
     }
     this.changed = true;
     this.air.clear();
+    this.beds.clear();
     for (const c of this.spots.keys()) {
       this.queue.add(c);
       for (const [d] of this.neighbours(c)) this.queue.add(d);
@@ -183,16 +188,45 @@ export class Flow {
   private depthOf(s: number) {
     return Math.min(1, this.springs[s].h) * 0.55; // lower than the block, so that it can be told apart
   }
-  private stepOf(s: number) {
+  private liftOf(s: number) {
+    return Math.max(LIFT, this.depthOf(s));
+  }
+  /** The ground with its small dips filled up, so that shallow water lies level on bumps. */
+  private bed(c: number, floor: number): number {
+    const key = c + Math.round(floor * 1000 + 1e5) * 1e6, had = this.beds.get(key);
+    if (had !== undefined) return had;
+    const { n } = this, x = c % n, z = Math.floor(c / n), R = 2, W = 4 * R + 1, f: number[] = [];
+    for (let b = -2 * R; b <= 2 * R; b++) for (let a = -2 * R; a <= 2 * R; a++) {
+      const u = x + a, v = z + b;
+      let y = NaN; // no ground of about this height
+      if (u >= 0 && v >= 0 && u < n && v < n) {
+        const s = this.spaces(u + n * v);
+        for (let i = 0; i < s.length; i += 2) if (Math.abs(s[i] - floor) < LIFT) y = s[i];
+      }
+      f.push(y);
+    }
+    let low = Infinity;
+    for (let b = R; b <= 3 * R; b++) for (let a = R; a <= 3 * R; a++) {
+      let top = -Infinity;
+      for (let q = -R; q <= R; q++) for (let p = -R; p <= R; p++) {
+        const y = f[a + p + W * (b + q)];
+        if (y > top) top = y;
+      }
+      low = Math.min(low, top);
+    }
+    this.beds.set(key, low);
+    return low;
+  }
+  private stepOf(s: number, high = this.liftOf(s)) {
     const { reach } = this.springs[s];
-    return reach ? this.depthOf(s) / ((reach > 0 ? reach : TRICKLE) / C) : Infinity;
+    return reach ? high / ((reach > 0 ? reach : TRICKLE) / C) : Infinity;
   }
 
   /** Finds the way down from a water block, and marks the columns beside it. */
   private course(s: number): Course | null {
     const q = this.springs[s], { n } = this, { half: H, sea } = this.world!;
     if (q.off || !q.reach) return null;
-    const cx = (q.x + H) / C - 0.5, cz = (q.z + H) / C - 0.5, deep = this.depthOf(s);
+    const cx = (q.x + H) / C - 0.5, cz = (q.z + H) / C - 0.5, deep = this.liftOf(s);
     // where to look from: at first all of the block
     let from: [c: number, floor: number][] = [], x0 = cx, z0 = cz, y0 = -Infinity, near = Infinity;
     for (const [c, list] of this.sources) if (list.includes(s)) {
@@ -314,33 +348,43 @@ export class Flow {
     const out: Spot[] = [], a = this.spaces(c), sea = this.world!.sea;
     for (let i = 0; i < a.length; i += 2) {
       const floor = a[i], roof = a[i + 1];
-      const spot: Spot = { c, floor, roof, head: -Infinity, fall: -Infinity, src: false, s: 0, dx: 0, dz: 0, free: false };
-      const feed = (head: number, fall: number, s: number, dx: number, dz: number, free = false) => {
+      const spot: Spot = { c, floor, roof, head: -Infinity, rise: -Infinity, fall: -Infinity, src: false, s: 0, dx: 0, dz: 0, free: false };
+      const feed = (rise: number, fall: number, s: number, dx: number, dz: number, free = false) => {
         spot.fall = Math.max(spot.fall, fall);
-        if (head <= spot.head) return;
+        if (rise <= spot.rise) return;
         const course = this.courses[s];
-        Object.assign(spot, { head, s, dx, dz, free: free || !course || floor <= (course.way.get(c) ?? -Infinity) });
+        Object.assign(spot, { rise, s, dx, dz, free: free || !course || floor <= (course.way.get(c) ?? -Infinity) });
       };
       for (const s of this.sources.get(c) ?? []) {
         const q = this.springs[s], bottom = q.base + q.up, top = bottom + q.h;
         if (top <= floor + EPS || bottom >= roof - EPS) continue;
         if (bottom <= floor + EPS || (q.up < 0.05 && bottom - floor < 1.5)) {
-          feed(Math.min(top, roof), -Infinity, s, 0, 0);
+          feed(Math.min(q.reach ? Math.max(top, floor + this.liftOf(s)) : top, roof), -Infinity, s, 0, 0);
+          spot.head = Math.max(spot.head, Math.min(top, roof));
           spot.src = true;
-        } else feed(Math.min(floor + this.depthOf(s), bottom), bottom, s, 0, 0);
+        } else feed(Math.min(floor + this.liftOf(s), bottom), bottom, s, 0, 0);
       }
       if (!spot.src)
         for (const [d, dx, dz] of this.neighbours(c))
           for (const m of this.spots.get(d) ?? []) {
-            if (m.floor < sea - EPS || m.head <= floor + EPS || m.roof <= floor + EPS || m.floor >= roof - EPS) continue;
+            if (m.floor < sea - EPS || m.rise <= floor + EPS || m.roof <= floor + EPS || m.floor >= roof - EPS) continue;
             const course = this.courses[m.s];
             if (course && !course.way.has(c) && (!m.free || (course.hole && !course.hole.has(c)))) continue;
-            const deep = this.depthOf(m.s), h = Math.min(m.head, m.floor + deep) - this.stepOf(m.s);
+            const deep = this.liftOf(m.s), h = Math.min(m.rise, m.floor + deep) - this.stepOf(m.s);
             if (h <= floor + EPS) continue;
             if (h - floor <= deep + EPS) feed(Math.min(h, roof), -Infinity, m.s, -dx, -dz, m.free);
-            else feed(Math.min(floor + deep, roof), Math.min(h, roof), m.s, -dx, -dz, m.free);
+            else feed(Math.min(floor + deep, roof), Math.min(h, m.head, roof), m.s, -dx, -dz, m.free);
           }
-      if (spot.head === -Infinity) continue;
+      if (spot.rise === -Infinity) continue;
+      if (!spot.src) {
+        // a low block gives shallow water, which gets shallower all the way
+        const deep = this.depthOf(spot.s), lift = this.liftOf(spot.s);
+        if (deep === lift) spot.head = spot.rise;
+        else {
+          const bed = Math.min(this.bed(c, floor), spot.rise);
+          spot.head = Math.min(roof, Math.max(floor + 0.03, bed + (deep * (spot.rise - bed)) / lift));
+        }
+      }
       if (floor < sea - EPS && !spot.src) {
         if (spot.fall <= sea && spot.head <= sea) continue;
         spot.fall = Math.max(spot.fall, spot.head);
@@ -358,7 +402,7 @@ export class Flow {
       const old = this.spots.get(c) ?? [], now = this.want(c);
       if (old.length === now.length && old.every((o, i) => {
         const w = now[i];
-        return Math.abs(o.head - w.head) < 1e-4 && Math.abs(o.floor - w.floor) < 1e-4 && (o.fall === w.fall || Math.abs(o.fall - w.fall) < 1e-4) && o.roof === w.roof && o.src === w.src && o.s === w.s && o.free === w.free && o.dx === w.dx && o.dz === w.dz;
+        return Math.abs(o.head - w.head) < 1e-4 && Math.abs(o.rise - w.rise) < 1e-4 && Math.abs(o.floor - w.floor) < 1e-4 && (o.fall === w.fall || Math.abs(o.fall - w.fall) < 1e-4) && o.roof === w.roof && o.src === w.src && o.s === w.s && o.free === w.free && o.dx === w.dx && o.dz === w.dz;
       })) continue;
       next.push([c, now]);
     }
@@ -483,8 +527,8 @@ export class Flow {
     for (const list of this.spots.values())
       for (const s of list) {
         const spring = springs[s.s], x = s.c % n, z = Math.floor(s.c / n), x0 = x * C - half, z0 = z * C - half;
-        const k = parts(s.s), v = C / k, step = s.src ? 0 : this.stepOf(s.s) / C, deep = this.depthOf(s.s);
-        const run = s.src ? 0 : Math.max(0, (s.floor + deep - s.head) / step);
+        const k = parts(s.s), v = C / k, step = s.src ? 0 : this.stepOf(s.s, this.depthOf(s.s)) / C;
+        const run = s.src ? 0 : Math.max(0, ((s.floor + this.liftOf(s.s) - s.rise) * C) / this.stepOf(s.s));
         const sink = s.floor < sea - EPS, falls = s.fall > s.head + 0.05;
         /** Is the side of this water open to the air at height y? */
         const bare = near.map(([dx, dz]) => {
