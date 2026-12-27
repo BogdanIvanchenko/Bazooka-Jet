@@ -41,7 +41,7 @@ Every shot throws out a cartridge case, and a reload drops the used magazine. Bo
 Bullets drill holes into hills, and the ground above stays up. In the view from above, with the mouse on a steep hillside or on such a hole, the gun shoots level, so the
 hole goes straight in; crouch to drill lower. A grenade makes the ground cave in.
 
-Explosions send a wave of light over the ground, trees and walls around them, which lights the seams between the voxels like streets and fades behind its front.
+Explosions send a wave of light over the ground, trees and walls around them that fades behind its front.
 
 Each shot throws the weapon and the camera back, only for the eye: the aim stays where it is.
 

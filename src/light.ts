@@ -372,9 +372,6 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
     vec2 wave = waveAt(worldP, worldN);
     if (wave.y > 0.001) {
       reflectedLight.directDiffuse += waveLight(wave, material.diffuseColor);
-      #ifdef WAVE_SEAMS
-        reflectedLight.directDiffuse += waveSeams(wave, worldP, worldN, WAVE_SEAMS);
-      #endif
     }
   }
   for (int k = ${FIRST_PLAIN}; k < ${FIRST_PLAIN} + int(uBoxCount[0]); k++) reflectedLight.directDiffuse += boxLight(k, worldP, worldN) * material.diffuseColor;

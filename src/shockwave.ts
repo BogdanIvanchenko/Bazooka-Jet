@@ -2,9 +2,8 @@ import * as THREE from 'three';
 
 /**
  * The light of an explosion that runs out over everything around it: a bright, soft front that
- * lights the ground, trees and walls it reaches, and the seams between the ground's voxels like the
- * streets of a city at night. What it has passed fades away. It is part of the light in the
- * shaders (light.ts), so it costs hardly anything, and nothing at all while there is none.
+ * lights the ground, trees and walls it reaches. What it has passed fades away. It is part of the
+ * light in the shaders (light.ts), so it costs hardly anything, and nothing at all while there is none.
  */
 const MOST = 4; // at once
 /** `reach` in radii of the blast; `quick`: how fast the front runs, per second, and slows down; `life` in seconds. */
@@ -14,7 +13,7 @@ const WAVE = { reach: 6.5, quick: 2.6, life: 2.2, colour: [1, 0.56, 0.22], power
 const data = new Float32Array(MOST * 8), count = new Float32Array(1);
 Object.assign(THREE.ShaderLib.lambert.uniforms, { uWave: { value: data }, uWaveN: { value: count } });
 
-/** `waveLight` is the light at P that falls on a surface, `waveSeams` what shines by itself in the seams of a grid of `cell` metres. */
+/** `waveLight` is the light at P that falls on a surface. */
 export const WAVES = /* glsl */ `
 uniform vec4 uWave[${MOST * 2}]; // middle + how far the front is; how far it gets, strength, height of a roof over it: what lies on top of that stays dark
 uniform float uWaveN[1];
@@ -36,19 +35,6 @@ vec3 waveLight(vec2 w, vec3 own) {
   vec3 c = vec3(${WAVE.colour.map((v) => v.toFixed(2)).join(', ')});
   // dark ground shows it too
   return c * (own + 0.07) * (w.x * 3.6 + w.y * 1.1);
-}
-float waveHash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
-vec3 waveSeams(vec2 w, vec3 P, vec3 N, float cell) {
-  vec3 n = abs(N);
-  vec2 p = (n.y > 0.5 ? P.xz : n.x > 0.5 ? P.zy : P.xy) / cell;
-  vec2 line = floor(p + 0.5), away = abs(p - line), px = max(fwidth(p), vec2(1e-4)), wide = max(vec2(0.07), px * 0.75);
-  vec2 lit = (1.0 - smoothstep(wide * 0.4, wide + px * 0.5, away)) * min(vec2(1.0), 0.07 / px);
-  // not all of them: some stretches are bright, some dark
-  vec2 part = floor(p.yx / 6.0);
-  float side = n.y > 0.5 ? 0.0 : 5.0;
-  vec2 much = vec2(waveHash(vec3(line.x, part.x, side + 1.0)), waveHash(vec3(line.y, part.y, side + 2.0)));
-  much = smoothstep(0.55, 1.0, much);
-  return mix(vec3(1.0, 0.55, 0.2), vec3(1.0, 0.86, 0.6), min(1.0, w.x)) * max(lit.x * much.x, lit.y * much.y) * (w.x * 3.0 + w.y * 1.5);
 }`;
 
 interface Wave { at: THREE.Vector3; reach: number; top: number; age: number }

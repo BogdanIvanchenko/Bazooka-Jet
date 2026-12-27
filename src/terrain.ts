@@ -1344,7 +1344,6 @@ export function groundMaterial(map: THREE.Texture) {
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid;
-        #define WAVE_SEAMS uCell
         uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
         ${COAT}
