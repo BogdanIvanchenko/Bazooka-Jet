@@ -19,7 +19,7 @@ import { PATH, pathOutline, type PathDef } from '../paths';
 import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
-import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
+import { brushWeight, GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
@@ -116,6 +116,7 @@ const BRUSHES: { tool: BrushMode; label: string; key: string; icon: string; colo
   { tool: 'smooth', label: 'Smooth', key: 'M', icon: '<path d="M4 34C16 34 18 16 31 16s15 18 27 18v6H4z"/>', color: 0x5ab8ff, hint: 'Hold the mouse and move to even out bumps, cliffs and the edges of tunnels.' },
 ];
 const HOLE_TOOL = { tool: 'hole' as const, label: 'Hole', key: 'H', icon: '<path fill-rule="evenodd" d="M4 40C8 14 18 6 31 6s23 8 27 34H43c0-14-4-20-12-20s-12 6-12 20z"/>' };
+const FLAT_CIRCLE_HINT = 'Hold the mouse to press the ground down like a plate, or up in a pit, as far as the base level. Let go on the way for a level terrace. Softness leaves a slope at the edge.';
 const FLAT_TOOL: (typeof BRUSHES)[number] = { tool: 'flat', label: 'Flat', key: 'V', icon: '<path d="M4 28h54v12H4z"/><path class="solid" d="M31 4v16m-6-6 6 6 6-6"/>', color: 0xffd24a, hint: 'Hold the mouse and move to bring hills down, and pits up, to the base level of the ground. Softness leaves a slope at the edge.' };
 BRUSHES.push(FLAT_TOOL);
 const HOLE_COLOR = 0xb98cff;
@@ -263,6 +264,7 @@ export class Editor {
   private readonly tubes = new Map<HoleDef, { mesh: THREE.Mesh; points: number }>();
   private brushSize = 6; // diameter, metres
   private brushSoftness = 1;
+  private flatPlate = false; // the flat brush is a flat circle, not a sphere
   private smoothing = 1; // lasso tolerance, metres
   private softness = 1; // of new lasso areas: 0 = cliff, 1 = falls off all the way from the middle
   /** Loops as drawn, to redo the smoothing of a lasso area until it is moved or turned. */
@@ -314,6 +316,7 @@ export class Editor {
   private readonly trapArea = sheet(0xffc040, 0.25);
   /** Selected ground, and the outline while it is being drawn. */
   private readonly patch = sheet(0xff9a3c, 0.45, true);
+  private readonly disc = flatDisc();
   private readonly ball = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.16, depthWrite: false }));
   private readonly tubeGroup = new THREE.Group();
   private readonly edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff9a3c, depthTest: false, transparent: true }));
@@ -350,7 +353,7 @@ export class Editor {
 
   constructor(private readonly host: EditorHost) {
     this.root.visible = false;
-    this.root.add(this.arrows.group, this.dots.group, this.outlines.group, this.blockedArea, this.trapArea, this.patch, this.ball, this.loopLine, this.edges, this.tubeGroup);
+    this.root.add(this.arrows.group, this.dots.group, this.outlines.group, this.blockedArea, this.trapArea, this.patch, this.ball, this.disc, this.loopLine, this.edges, this.tubeGroup);
     this.edges.renderOrder = 905;
     this.edges.frustumCulled = false;
     this.loopLine.renderOrder = 910;
@@ -1149,12 +1152,14 @@ export class Editor {
 
   private get brush(): Brush | null {
     const b = BRUSHES.find((q) => q.tool === this.groundTool);
-    return b ? { mode: b.tool, radius: this.brushSize / 2, softness: this.brushSoftness } : null;
+    // the middle of the flat circle is flat, however soft its edge
+    return b ? { mode: b.tool, radius: this.brushSize / 2, softness: this.brushSoftness * (b.tool === 'flat' && this.flatPlate ? 0.6 : 1) } : null;
   }
 
   private startSculpt(p: THREE.Vector3) {
     const area = Terrain.areaHeights(areaDefs(this.items));
     this.drag = { mode: 'sculpt', view: this.host.level.terrain.frozen(), area, x: p.x, y: p.y, z: p.z, wait: 0.2, flat: this.groundTool === 'flat' ? this.sculpt.startFlat(area) : undefined };
+    if (this.drag.flat && this.flatPlate) Object.assign(this.drag.flat, { plate: p.y, up: p.y < 0 });
     // a click changes exactly one layer of voxels; holding goes on after a moment
     this.dab(this.drag, p.x, p.y, p.z, this.groundTool === 'smooth' ? 0.35 : 1 / this.set.terrainRes);
   }
@@ -1172,6 +1177,7 @@ export class Editor {
     }
     // on a baked bridge it leaves the ground far below alone, and the other way round
     const here = d.area[m] + this.sculpt.get(m), takes = air.size ? (i: number, h: number) => air.has(i) === on || Math.abs(h - here) < 0.75 + b.radius * 0.25 : undefined;
+    if (d.flat?.plate) d.flat.plate -= THREE.MathUtils.clamp(d.flat.plate, -amount, amount);
     this.sculpt.apply(b, x, z, amount, d.area, this.set.arena / 2, d.flat, takes);
   }
 
@@ -1205,18 +1211,20 @@ export class Editor {
     // spread over the way since the last frame, so fast strokes have no gaps
     const n = Math.min(40, Math.max(1, Math.ceil(dist / (b.radius / 4))));
     const t = Math.min(dt, 0.1) / n;
-    const amount = b.mode === 'smooth' ? 1 - Math.exp(-6 * t) : (1.5 + b.radius * 0.5) * t * (b.mode === 'flat' ? 2 : 1); // bigger brushes work faster
+    const amount = b.mode === 'smooth' ? 1 - Math.exp(-6 * t) : (1.5 + b.radius * 0.5) * t * (b.mode !== 'flat' ? 1 : this.flatPlate ? 0.6 : 2); // bigger brushes work faster; a plate can be stopped at the right height
     for (let i = 1; i <= n; i++) this.dab(d, d.x + ((p.x - d.x) * i) / n, d.y + ((p.y - d.y) * i) / n, d.z + ((p.z - d.z) * i) / n, amount);
     d.x = p.x;
     d.y = p.y;
     d.z = p.z;
   }
 
-  /** Shows the brush as a sphere, and on the ground how strongly it works where. */
+  /** Shows the brush as a sphere or a flat circle, and on the ground how strongly it works where. */
   private syncBrush(): boolean {
     const b = this.brush, d = this.drag;
     const p = !b || !this.overCanvas || (d && d.mode !== 'sculpt') ? null : d?.mode === 'sculpt' ? d : this.surfacePoint();
-    this.ball.visible = !!p;
+    const plate = b?.mode === 'flat' && this.flatPlate;
+    this.ball.visible = !!p && !plate;
+    this.disc.visible = !!p && plate;
     if (!b || !p) return false;
     const { terrain } = this.host.level;
     const color = BRUSHES.find((q) => q.tool === b.mode)!.color;
@@ -1224,6 +1232,15 @@ export class Editor {
     this.ball.scale.setScalar(b.radius);
     this.ball.material.color.set(color);
     this.ball.material.depthTest = true;
+    if (plate) {
+      this.disc.position.set(p.x, (d?.mode === 'sculpt' ? d.flat?.plate : undefined) ?? p.y, p.z);
+      this.disc.position.y += 0.08;
+      this.disc.scale.set(b.radius, 1, b.radius);
+      this.disc.material.color.set(color);
+      const at = this.disc.geometry.attributes.position, c = this.disc.geometry.attributes.color;
+      for (let i = 0; i < at.count; i++) c.setW(i, 0.15 + 0.85 * brushWeight(b, Math.min(0.999, Math.hypot(at.getX(i), at.getZ(i))) * b.radius));
+      c.needsUpdate = true;
+    }
     (this.patch.material as THREE.MeshBasicMaterial).color.set(color);
     (this.patch.material as THREE.MeshBasicMaterial).opacity = 0.45;
     this.patch.geometry.dispose();
@@ -2584,7 +2601,7 @@ export class Editor {
 
   private saveUi() {
     try {
-      localStorage.setItem(UI_STORE, JSON.stringify({ unfolded: [...this.unfolded], filter: this.filter }));
+      localStorage.setItem(UI_STORE, JSON.stringify({ unfolded: [...this.unfolded], filter: this.filter, flatPlate: this.flatPlate }));
     } catch { /* it only won't be remembered */ }
   }
 
@@ -2593,6 +2610,7 @@ export class Editor {
       const d = JSON.parse(localStorage.getItem(UI_STORE) ?? '{}');
       for (const [k, v] of d.unfolded ?? []) this.unfolded.set(String(k), !!v);
       if (FILTERS.includes(d.filter)) this.filter = d.filter;
+      this.flatPlate = !!d.flatPlate;
     } catch { /* start with the defaults */ }
   }
 
@@ -2601,9 +2619,23 @@ export class Editor {
     const brush = BRUSHES.find((b) => b.tool === this.groundTool);
     if (brush) {
       p.append(el('h3', {}, `${brush.label} ground`));
-      this.rangeField(p, 'Size', 'Width of the brush sphere', this.brushSize, 20, 0.5, 'm', (v) => (this.brushSize = v), false, 1);
+      if (brush.tool === 'flat') {
+        const row = el('div', { className: 'ed-toggle', role: 'group', ariaLabel: 'Shape of the brush' });
+        for (const [label, plate, title] of [['Sphere', false, 'Lowers bumps bit by bit, softest at the edge'], ['Flat circle', true, 'Presses the ground level like a plate']] as const) {
+          const b = this.button(label, () => {
+            this.flatPlate = plate;
+            this.saveUi();
+            this.buildProps();
+          }, title);
+          b.classList.toggle('active', this.flatPlate === plate);
+          b.ariaPressed = String(this.flatPlate === plate);
+          row.append(b);
+        }
+        p.append(row);
+      }
+      this.rangeField(p, 'Size', 'Width of the brush', this.brushSize, 20, 0.5, 'm', (v) => (this.brushSize = v), false, 1);
       this.rangeField(p, 'Softness', 'How gradually the brush fades towards its edge', Math.round(this.brushSoftness * 100), 100, 5, '%', (v) => (this.brushSoftness = v / 100), false);
-      p.append(el('div', { className: 'dim' }, brush.hint));
+      p.append(el('div', { className: 'dim' }, brush.tool === 'flat' && this.flatPlate ? FLAT_CIRCLE_HINT : brush.hint));
       const clear = this.button('Remove all sculpting', () => {
         this.sculpt = new Sculpt();
         this.calm = undefined;
@@ -3667,6 +3699,15 @@ function tube(h: HoleDef): THREE.BufferGeometry {
 /** Flat see-through overlay on the ground. */
 function sheet(color: number, opacity: number, vertexColors = false): THREE.Mesh {
   const m = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color, vertexColors, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+  m.visible = false;
+  return m;
+}
+
+/** The flat circle of the brush, 1 m in radius; how strong it is where shows in its opacity. */
+function flatDisc() {
+  const g = new THREE.RingGeometry(0, 1, 48, 12).rotateX(-Math.PI / 2);
+  g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 4).fill(1), 4));
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }));
   m.visible = false;
   return m;
 }

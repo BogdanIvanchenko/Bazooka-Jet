@@ -469,10 +469,10 @@ export class Level {
   // ---------- damage to walls and ground ----------
 
   /** Carves walls and ground around c. The result doesn't depend on the order of the hits. False if there was nothing to break. */
-  damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): boolean {
+  damageStatic(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[], drill = false): boolean {
     const walls = this.walls.filter((w) => !w.strong && w.box.distanceToPoint(c) <= r * w.soft * 1.25);
     for (const w of walls) w.carve(c, r * w.soft, seed, out);
-    const dug = this.terrain.dig(c, r, seed, out);
+    const dug = this.terrain.dig(c, r, seed, out, drill);
     if (dug) this.terrainHit = true;
     this.scenery.damage(c, r, r * softness('rock'), r * softness('tree'), seed, dug, out);
     return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
@@ -494,7 +494,7 @@ export class Level {
       w.collapse(fallen);
       w.rebuild();
     }
-    if (this.terrainHit) this.ground.sync(this.terrain, !this.data.border);
+    if (this.terrainHit) this.ground.follow(this.terrain, !this.data.border);
     this.terrainHit = false;
     const broke = this.terrain.takeBroken();
     if (broke) this.scenery.uproot(broke, this.terrain);

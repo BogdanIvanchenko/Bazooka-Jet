@@ -18,6 +18,7 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculp
 export const ROCK_DEPTH = 1.5;
 const ROCK = { ...GROUNDS.Rocks, seed: 0 };
 const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
+const DEEP_BLAST = ROCK_DEPTH + 0.1; // a blast with more ground than this above it went off in a hole someone drilled, not in a pit
 const DIG_SQUASH = 0.5; // craters are this much flatter than the blast that made them
 
 /** Which cells an area covers, and how much of its height each one gets (0–1). */
@@ -76,7 +77,7 @@ export class Terrain {
   } | null = null;
   /** Voxels of cut-off ground on their way down, for whoever draws them. */
   readonly fallen: RemovedVoxel[] = [];
-  private loose = false; // damaged since the last collapse()
+  private readonly suspects = new Set<number>(); // columns damaged since the last collapse()
   private keep: Uint8Array | null = null; // how many standing objects hold each cell
 
   /** `exact` leaves the heights unrounded. `before`: the same ground when only the sculpting outside of `rect` was as it is now. */
@@ -184,7 +185,8 @@ export class Terrain {
     }
     for (const [i, gaps] of all) this.setColumn(i, this.h[i], gaps);
     if (def.rounds?.length) this.round(def.rounds);
-    this.dropLoose();
+    this.dropLoose([...this.caves.keys()]);
+    this.suspects.clear();
   }
 
   /** The same ground, which stays as it is when resculpt() changes this one. */
@@ -558,7 +560,11 @@ export class Terrain {
   }
 
   private broke: [number, number, number, number] | null = null; // columns that changed in play
+  /** The columns that changed since the meshes were last brought in line, see GroundMesh.follow(). */
+  readonly changes = new Set<number>();
   private mark(i: number) {
+    this.changes.add(i);
+    this.suspects.add(i);
     const x = i % this.n, z = Math.floor(i / this.n), b = this.broke;
     if (!b) this.broke = [x, x, z, z];
     else this.broke = [Math.min(b[0], x), Math.max(b[1], x), Math.min(b[2], z), Math.max(b[3], z)];
@@ -572,29 +578,21 @@ export class Terrain {
 
   /** After damage, once per frame: lets cut-off ground fall. */
   collapse() {
-    if (this.loose) this.dropLoose();
-    this.loose = false;
+    if (this.suspects.size) this.dropLoose([...this.suspects]);
+    this.suspects.clear();
   }
 
   /**
    * Removes ground that hangs in the air: parts above a gap that no neighbour connects to the
    * ground below. Like the damage itself, the result doesn't depend on the order of the hits.
+   * Only what is in these columns or touches them can have come loose.
    */
-  private dropLoose() {
+  private dropLoose(columns: Iterable<number>) {
     const { caves, h, n } = this;
     if (!caves.size) return;
     /** Part k of a column (0 = the ground below all gaps): from, to. */
-    const from = (c: Gaps | undefined, k: number) => (k ? c![2 * k - 1] : -Infinity);
+    const from = (c: Gaps, k: number) => c[2 * k - 1];
     const to = (i: number, c: Gaps | undefined, k: number) => (c && 2 * k < c.length ? c[2 * k] : h[i]);
-    const held = new Map<number, Uint8Array>();
-    const queue: [number, number][] = [];
-    const hold = (i: number, k: number) => {
-      let s = held.get(i);
-      if (!s) held.set(i, (s = new Uint8Array(caves.get(i)!.length / 2 + 1)));
-      if (s[k]) return;
-      s[k] = 1;
-      queue.push([i, k]);
-    };
     const near = [0, 0, 0, 0]; // neighbours of the cell given to look(), -1 outside
     const look = (i: number) => {
       const x = i % n;
@@ -603,28 +601,49 @@ export class Terrain {
       near[2] = i >= n ? i - n : -1;
       near[3] = i < n * (n - 1) ? i + n : -1;
     };
-    for (const [i, c] of caves) {
-      look(i);
-      let deep = -Infinity;
-      for (const j of near) if (j >= 0) deep = Math.max(deep, to(j, caves.get(j), 0));
-      for (let k = 1; k <= c.length / 2; k++) if (this.keep?.[i] || from(c, k) < deep) hold(i, k);
-    }
-    for (let q = queue.pop(); q; q = queue.pop()) {
-      const [i, k] = q, c = caves.get(i), a = from(c, k), b = to(i, c, k);
-      look(i);
-      for (const j of near) {
-        const d = caves.get(j);
-        if (d) for (let m = 1; m <= d.length / 2; m++) if (from(d, m) < b && to(j, d, m) > a) hold(j, m);
+    const PARTS = 1024, held = new Map<number, boolean>(); // what is known: column * PARTS + part
+    const lost = new Map<number, number[]>();
+    /** Walks from part to part until one rests on the ground. */
+    const check = (i: number) => {
+      const own = caves.get(i);
+      if (own) for (let k = 1; k <= own.length / 2; k++) {
+        if (held.has(i * PARTS + k)) continue;
+        const group = [i * PARTS + k], seen = new Set(group);
+        let safe = false;
+        for (let q = 0; q < group.length && !safe; q++) {
+          const at = Math.floor(group[q] / PARTS), part = group[q] % PARTS, c = caves.get(at)!, lo = from(c, part), hi = to(at, c, part);
+          safe = !!this.keep?.[at];
+          look(at);
+          for (const j of near) {
+            if (j < 0 || safe) continue;
+            const d = caves.get(j);
+            if (lo < to(j, d, 0)) safe = true;
+            else if (d) for (let m = 1; m <= d.length / 2; m++) {
+              const key = j * PARTS + m;
+              if (seen.has(key) || from(d, m) >= hi || to(j, d, m) <= lo) continue;
+              if (held.get(key)) safe = true;
+              seen.add(key);
+              group.push(key);
+            }
+          }
+        }
+        for (const key of group) {
+          held.set(key, safe);
+          if (safe) continue;
+          const at = Math.floor(key / PARTS), parts = lost.get(at);
+          if (parts) parts.push(key % PARTS);
+          else lost.set(at, [key % PARTS]);
+        }
       }
+    };
+    for (const i of columns) {
+      check(i);
+      look(i);
+      for (const j of [...near]) if (j >= 0) check(j);
     }
-    for (const [i, c] of [...caves]) {
-      const s = held.get(i);
-      if (s && s.indexOf(0, 1) < 0) continue;
-      const gaps = c.slice();
-      let lost = false;
-      for (let k = 1; k <= c.length / 2; k++) {
-        if (s?.[k]) continue;
-        lost = true;
+    for (const [i, parts] of lost) {
+      const c = caves.get(i)!, gaps = c.slice();
+      for (const k of parts) {
         const a = from(c, k), b = to(i, c, k);
         addGap(gaps, a, b);
         if (!this.damage) continue;
@@ -633,7 +652,7 @@ export class Terrain {
         addGap(cuts, a, b);
         this.crumbs(i, this.fallen, (y) => y > a && y < b);
       }
-      if (lost) this.setColumn(i, h[i], gaps);
+      this.setColumn(i, h[i], gaps);
     }
   }
 
@@ -757,14 +776,14 @@ export class Terrain {
   // ---------- damage ----------
 
   /**
-   * Blows a crater. Columns that reach over the blast sink by the height of what it took
-   * out, so cliffs crumble instead of getting caves. Only close to a tunnel does it cut out
-   * a pocket, else shooting in a tunnel would lower the hill above it.
+   * Breaks ground. Bullets (`drill`) cut out only what they reach, so they bore holes and the ground above stays up.
+   * After a blast the columns over it sink by the height of what it took out, so cliffs crumble and drilled holes cave in.
+   * Only close to a tunnel of the level or deep inside a hill does it cut out a pocket, else the hill above would get lower.
    *
-   * Nothing below `hard` breaks. Every column only remembers the deepest crater bottom (`floor`) and the total height
-   * blown out of it (`loss`), so the result doesn't depend on the order of the hits.
+   * Nothing below `hard` breaks. Every column only remembers the deepest crater bottom (`floor`), the total height
+   * blown out of it (`loss`) and what was cut out (`cuts`), so the result doesn't depend on the order of the hits.
    */
-  dig(c: THREE.Vector3, radius: number, seed: number, out?: RemovedVoxel[]): boolean {
+  dig(c: THREE.Vector3, radius: number, seed: number, out?: RemovedVoxel[], drill = false): boolean {
     const n = this.n;
     const d = (this.damage ??= {
       base: this.h.slice(), floor: new Float32Array(n * n).fill(Infinity), loss: new Int32Array(n * n),
@@ -773,6 +792,7 @@ export class Terrain {
     const r = Math.max(radius, 1.25 * this.cell), reach = r * 1.2; // at least one voxel deep
     if (c.y + reach <= this.hard || Math.abs(c.x) > this.half + reach || Math.abs(c.z) > this.half + reach) return false;
     let changed = false;
+    const inside = drill || d.base[this.clampIndex(c.x) + n * this.clampIndex(c.z)] > c.y + DEEP_BLAST;
     for (let iz = this.clampIndex(c.z - reach); iz <= this.clampIndex(c.z + reach); iz++)
       for (let ix = this.clampIndex(c.x - reach); ix <= this.clampIndex(c.x + reach); ix++) {
         const lim = r * (0.8 + 0.4 * hash3(ix, iz, 0, seed));
@@ -782,7 +802,8 @@ export class Terrain {
         const i = ix + n * iz, tall = Math.sqrt(k), took = Math.min(2 * tall, c.y + tall - this.hard); // height of what breaks
         if (took <= 0) continue;
         const before = this.h[i], gaps = this.caves.get(i);
-        if (d.near?.[i]) {
+        if (c.y - tall > d.base[i]) continue; // went off above it
+        if (inside || d.near?.[i]) {
           let cuts = d.cuts.get(i);
           if (!cuts) d.cuts.set(i, (cuts = []));
           addGap(cuts, Math.max(this.hard, c.y - tall * DIG_SQUASH), c.y + tall);
@@ -791,14 +812,12 @@ export class Terrain {
           if (out) this.crumbs(i, out, (y) => this.solidIn(before, gaps, y) && !this.solidIn(this.h[i], this.caves.get(i), y), before, c.y - reach);
           continue;
         }
-        if (c.y - tall > d.base[i]) continue; // went off above it
         d.floor[i] = Math.min(d.floor[i], c.y - tall * DIG_SQUASH);
         d.loss[i] += Math.round(took * 1000); // whole millimetres add up the same in any order
         if (!this.settle(i)) continue;
         changed = true;
-        if (out) this.crumbs(i, out, () => true, before, this.h[i]);
+        if (out) this.crumbs(i, out, (y) => this.solidIn(before, gaps, y), before, this.h[i]);
       }
-    if (changed) this.loose = true;
     return changed;
   }
 
@@ -814,14 +833,15 @@ export class Terrain {
       const floors = (d.caves.get(i) ?? []).filter((_, k) => k % 2 === 0);
       return Math.max(0, (floors.find((y) => y >= feet - 0.01) ?? d.base[i]) - feet);
     }
-    let rim = d.base[i];
+    const roof = this.ceiling(x, z, 0.01, feet + 0.01);
+    let rim = Math.min(d.base[i], roof);
     for (let k = 0; k < 16 && rim > feet; k++) {
       const dx = Math.cos((k * Math.PI) / 8) * this.cell, dz = Math.sin((k * Math.PI) / 8) * this.cell;
       let top = feet;
       for (let s = 1; s * this.cell < 12 && top < rim; s++) {
         const j = this.cellAt(x + dx * s, z + dz * s);
         if (j < 0) break;
-        top = Math.max(top, this.h[j]);
+        top = Math.max(top, roof < Infinity ? this.under(x + dx * s, z + dz * s, roof - 0.01) : this.h[j]);
       }
       rim = Math.min(rim, top);
     }
@@ -849,18 +869,16 @@ export class Terrain {
   private settle(i: number): boolean {
     const d = this.damage!;
     const b = d.base[i];
-    if (d.near?.[i]) {
-      const caves = d.caves.get(i), cuts = d.cuts.get(i), gaps = caves?.slice() ?? [];
-      if (cuts && !this.keep?.[i]) {
-        const res = this.def.res;
-        for (let k = 0; k < cuts.length; k += 2) addGap(gaps, Math.round(cuts[k] * res) / res, Math.round(cuts[k + 1] * res) / res);
-      }
-      return this.setColumn(i, b, gaps);
-    }
     let v = b;
     if (d.floor[i] < b && !this.keep?.[i]) {
       v = Math.max(d.floor[i], b - d.loss[i] / 1000, this.hard);
       v = Math.min(b, Math.round(v * this.def.res) / this.def.res);
+    }
+    const caves = d.caves.get(i), cuts = d.cuts.get(i);
+    if (caves || cuts) {
+      const gaps = caves?.slice() ?? [], { res } = this.def;
+      if (cuts && !this.keep?.[i]) for (let k = 0; k < cuts.length; k += 2) addGap(gaps, Math.round(cuts[k] * res) / res, Math.round(cuts[k + 1] * res) / res);
+      return this.setColumn(i, v, gaps);
     }
     if (v === this.h[i]) return false;
     this.h[i] = v;
@@ -877,9 +895,10 @@ export class Terrain {
       for (let x = this.clampIndex(box.min.x + e); x <= this.clampIndex(box.max.x - e); x++) {
         const i = x + this.n * z;
         this.keep[i] += by;
-        if (this.damage) this.settle(i);
+        if (!this.damage) continue;
+        this.settle(i);
+        if (by < 0) this.suspects.add(i);
       }
-    if (by < 0 && this.damage) this.loose = true;
   }
 
   /** Undoes all damage and forgets the objects. */
@@ -893,7 +912,8 @@ export class Terrain {
     this.damage = this.keep = null;
     this.fallen.length = 0;
     this.broke = null;
-    this.loose = false;
+    this.changes.clear();
+    this.suspects.clear();
   }
 
   // ---------- areas ----------
@@ -1059,13 +1079,15 @@ export class Terrain {
 }
 
 const TILE = 64; // cells per side
+const PIECE = 32; // where the ground breaks, tiles are drawn in pieces of this size, which are quicker to build again
 
 /** The meshes of the ground. Only tiles whose heights changed are built again. */
 export class GroundMesh {
   readonly group = new THREE.Group();
   private tiles: THREE.Mesh[] = [];
+  private readonly pieces = new Map<number, THREE.Mesh[]>(); // of the tiles that were hit, instead of those
   private built = new Float32Array(0);
-  private builtCaves: ReadonlyMap<number, Gaps> = new Map();
+  private builtCaves: Map<number, Gaps> = new Map();
   private layout = '';
 
   constructor(private readonly mat: THREE.Material) {}
@@ -1083,9 +1105,45 @@ export class GroundMesh {
     return false;
   }
   private renew(t: Terrain, a: number, b: number, rim: boolean) {
-    const m = this.tiles[a + Math.ceil(t.n / TILE) * b];
+    const i = a + Math.ceil(t.n / TILE) * b, m = this.tiles[i];
+    for (const p of this.pieces.get(i) ?? []) {
+      this.group.remove(p);
+      p.geometry.dispose();
+    }
+    this.pieces.delete(i);
     m.geometry.dispose();
     m.geometry = t.geometry(a * TILE, Math.min(t.n, (a + 1) * TILE), b * TILE, Math.min(t.n, (b + 1) * TILE), rim);
+  }
+
+  /** In play: only what `t.changes` lists. */
+  follow(t: Terrain, rim: boolean) {
+    const { n } = t, across = Math.ceil(n / TILE), parts = TILE / PIECE, wide = across * parts, old = new Set<number>();
+    for (const i of t.changes) {
+      const x = i % n, z = Math.floor(i / n), a = Math.floor(x / PIECE), b = Math.floor(z / PIECE), c = t.gaps.get(i);
+      old.add(a + wide * b);
+      // a piece also draws the cliffs towards the cells before it
+      if (x % PIECE === PIECE - 1 && x + 1 < n) old.add(a + 1 + wide * b);
+      if (z % PIECE === PIECE - 1 && z + 1 < n) old.add(a + wide * (b + 1));
+      this.built[i] = t.h[i];
+      if (c) this.builtCaves.set(i, c);
+      else this.builtCaves.delete(i);
+    }
+    t.changes.clear();
+    const build = (a: number, b: number) =>
+      a * PIECE >= n || b * PIECE >= n ? new THREE.BufferGeometry() : t.geometry(a * PIECE, Math.min(n, (a + 1) * PIECE), b * PIECE, Math.min(n, (b + 1) * PIECE), rim);
+    for (const i of old) {
+      const a = i % wide, b = Math.floor(i / wide), ta = Math.floor(a / parts), tb = Math.floor(b / parts), tile = ta + across * tb, all = this.pieces.get(tile);
+      if (all) {
+        const m = all[(a % parts) + parts * (b % parts)];
+        m.geometry.dispose();
+        m.geometry = build(a, b);
+        continue;
+      }
+      // the first hit here
+      this.pieces.set(tile, Array.from({ length: parts * parts }, (_, k) => this.add(build(ta * parts + (k % parts), tb * parts + Math.floor(k / parts)))));
+      this.tiles[tile].geometry.dispose();
+      this.tiles[tile].geometry = new THREE.BufferGeometry();
+    }
   }
 
   /** With `rim`, the arena has no walls around it and the floor goes on. `part`: only these columns changed (x from–to, z from–to), and no tunnels. */
@@ -1093,6 +1151,7 @@ export class GroundMesh {
     const { n, h, half } = t;
     const layout = `${half}/${n}/${rim}`, fresh = layout !== this.layout;
     const across = Math.ceil(n / TILE);
+    t.changes.clear();
     if (part && !fresh) {
       const [x0, x1, z0, z1] = part, last = (v: number) => Math.min(across - 1, Math.floor((v + 1) / TILE)); // a tile also draws the cliffs towards the cells before it
       for (let b = Math.floor(z0 / TILE); b <= last(z1); b++)
@@ -1103,6 +1162,7 @@ export class GroundMesh {
     if (fresh) {
       for (const m of this.group.children) (m as THREE.Mesh).geometry.dispose();
       this.group.clear();
+      this.pieces.clear();
       this.layout = layout;
       this.tiles = Array.from({ length: across * across }, () => this.add(new THREE.BufferGeometry()));
       // floor under and behind the outer walls

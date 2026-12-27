@@ -36,6 +36,8 @@ body.editing #hud { display: none; }
   border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px;
 }
 #ed-palette { left: 10px; width: 152px; padding: 0 8px; }
+.ed-toggle { display: flex; gap: 4px; margin: 6px 0; }
+.ed-toggle button { flex: 1; }
 .ed-tools { display: flex; flex-direction: column; gap: 4px; }
 .ed-tools button { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 6px !important; font-size: 12px !important; }
 .ed-tools svg { width: 34px; height: 24px; flex: none; fill: rgba(255, 154, 60, 0.2); stroke: #ff9a3c; stroke-width: 3; }

@@ -37,6 +37,9 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 
 Every shot throws out a cartridge case, and a reload drops the used magazine. Both lie where they fell for 3 s.
 
+Bullets drill holes into hills, and the ground above stays up. With the mouse on a steep hillside or on such a hole the gun shoots level, so the
+hole goes straight in; crouch to drill lower. A grenade makes the ground cave in.
+
 These are the defaults; the configurator changes them.
 
 | | Damage | Fire rate | Range | Accuracy | Magazine | Reload |
@@ -101,7 +104,8 @@ of 55 cm or less, and of 25 cm for walls and targets. They have to jump higher o
 **Sculpting.** The brush is a sphere with two settings: *Size* (its width, 1–20 m) and *Softness*
 (100 = fades from the middle, 0 = full strength up to the edge). A click changes one layer of
 voxels; holding the mouse keeps going. Smooth evens out bumps and cliffs, including those
-of ground areas, and rounds off the edges of tunnels. Flat brings the ground back to the base level (0), hills down and pits up, and never beyond it;
+of ground areas, and rounds off the edges of tunnels. Flat brings the ground back to the base level (0), hills down and pits up, and never beyond it, either with a soft sphere or with a flat circle,
+which presses like a plate and leaves a level terrace where you let go;
 with softness it leaves a slope at the edge of the stroke. Sculpting is a separate layer on top of the areas: it stays where it is when an
 area is moved, and *Remove all sculpting* clears it.
 
@@ -261,8 +265,10 @@ exported level to change it.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights
   (`src/sculpt.ts`, stored every 25 cm whatever the voxel size) into a grid of column heights,
   used for the mesh, collisions, shots and particles. Fire and blasts dig craters down to the
-  rock, 1.5 m below the baseline (`ROCK_DEPTH`), which doesn't break. A jump out of such a hole goes as high as its rim (`holeDepth`). Columns above
-  a blast sink instead of leaving a cave, except within 3 m of a tunnel, where it cuts out a pocket. The ground under a target holds until it is destroyed.
+  rock, 1.5 m below the baseline (`ROCK_DEPTH`), which doesn't break. A jump out of such a hole goes as high as its rim (`holeDepth`). Bullets cut
+  gaps into the columns (`dig` with `drill`; `levelAim` in `src/main.ts` keeps them level). Columns above a blast sink instead, except within 3 m of a tunnel
+  of the level or deep inside a hill, where it cuts out a pocket. After a hit only the 32-cell pieces of the mesh around it are built again, and only
+  the ground around it is checked for parts that hang in the air. The ground under a target holds until it is destroyed.
 - **Bridges and rocks**: `src/bridges.ts` gives the bottom and top of one at any place; the ground adds them before the holes are cut. The view
   opens where one would hide the player (`updateCut` in `src/main.ts`).
 - **Paths and baking**: `src/curve.ts` turns drawn lines into Bézier curves, `src/paths.ts` forms the ground along them. `src/bake.ts` writes paths and

@@ -11,6 +11,8 @@ export interface Brush {
 export interface FlatStroke {
   from: Float32Array;
   most: Float32Array;
+  plate?: number; // a flat circle: its height now. It cuts off what is above, or fills up a pit
+  up?: boolean; // it started in a pit
 }
 /** Sculpted heights as stored in a level: tile "x,z" → base64 of 16×16 heights (int16, millimetres). */
 export type SculptDef = Record<string, string>;
@@ -147,7 +149,8 @@ export class Sculpt {
    * smooth. `area` holds the heights the ground areas give, because smoothing and the
    * height limits are about the ground as a whole. `half` is half the arena size. Flat takes the
    * ground to height 0, from above and below. Where the brush is weaker it stops on the way, so
-   * soft edges become a slope however long the stroke lasts. `takes` can leave samples out.
+   * soft edges become a slope however long the stroke lasts. With a plate, that is what goes to height 0,
+   * and the ground under it is level all the time. `takes` can leave samples out.
    */
   apply(b: Brush, x: number, z: number, amount: number, area: Float32Array, half: number, stroke?: FlatStroke, takes?: (i: number, h: number) => boolean) {
     const lo = Math.max(0, Math.floor((HALF - half) / STEP) - 1), hi = N - 1 - lo; // the arena and a sample around it
@@ -166,8 +169,10 @@ export class Sculpt {
         const o = i + N * k, now = area[o] + this.v[o];
         if (takes && !takes(o, now)) continue;
         if (stroke) {
-          const most = (stroke.most[o] = Math.max(stroke.most[o], w)), to = stroke.from[o] * (1 - most);
-          this.v[o] = now + clamp(to - now, -amount, amount) - area[o];
+          const most = (stroke.most[o] = Math.max(stroke.most[o], w)), from = stroke.from[o], { plate } = stroke;
+          const goal = !plate ? 0 : stroke.up ? Math.max(from, plate) : Math.min(from, plate), to = from + (goal - from) * most;
+          const most1 = plate === undefined ? amount : 4 * amount; // the ground has to catch up with a plate
+          this.v[o] = now + clamp(to - now, -most1, most1) - area[o];
           continue;
         }
         const next = goal ? now + (goal[i - x0 + (x1 - x0 + 1) * (k - z0)] - now) * amount * w : now + step * w;

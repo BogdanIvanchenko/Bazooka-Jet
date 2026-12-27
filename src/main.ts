@@ -115,7 +115,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   // a slide only rams targets; fire and blasts also break walls and ground
   let broke = m.k === 'x' || !!m.h?.length;
   if (m.k !== 'r') {
-    level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined) || broke));
+    level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke));
     effects.groundChanged(c, m.r * 1.2);
   }
   if (fx) {
@@ -727,6 +727,7 @@ const ringPts: THREE.Vector3[] = [];
 
 const raycaster = new THREE.Raycaster();
 let aimTarget: VoxelTarget | null = null;
+const GUN_HEIGHT = [1.4, 0.95, 0.5]; // above the feet: standing, crouching, lying
 let inTunnel = false;
 let belowBridge = false; // it would hide the player
 
@@ -789,6 +790,24 @@ function aimPoint(): THREE.Vector3 {
   return p;
 }
 
+/**
+ * Under the mouse is a steep hillside, or a hole that shots drilled into one: rounds go in level there, so that they
+ * bore on straight instead of up along the slope or down into the floor. Then this is the point under the mouse at the gun's height.
+ */
+function levelAim(pos: THREE.Vector3): THREE.Vector3 | null {
+  const { terrain } = level, way = aim.clone().sub(camera.position).normalize(), gunY = pos.y + GUN_HEIGHT[motor.low];
+  if (aimTarget || way.y > -0.1) return null;
+  const front = aim.clone().addScaledVector(way, -0.05), behind = aim.clone().addScaledVector(way, 0.05);
+  if (terrain.flat || !terrain.solid(behind) || terrain.bridgeOver(aim.x, aim.z)) return null;
+  if (!terrain.solid(front) && !(terrain.ceiling(front.x, front.z, 0.01, front.y) < Infinity && Math.abs(front.y - pos.y) < 3)) {
+    const d = new THREE.Vector3(aim.x - pos.x, 0, aim.z - pos.z).normalize(), at = (k: number) => terrain.at(aim.x + d.x * k, aim.z + d.z * k);
+    if (at(1) < gunY + 0.2 || at(0.5) - at(-0.5) < 1 || terrain.bridgeOver(aim.x + d.x, aim.z + d.z)) return null;
+  }
+  const p = aim.clone().addScaledVector(way, (gunY - aim.y) / way.y), d = new THREE.Vector3(p.x - pos.x, 0, p.z - pos.z), far = d.length();
+  // right in front of the feet it would be anywhere around the gun
+  return far < 0.3 ? null : far < 1.5 ? p.addScaledVector(d, 1.5 / far - 1) : p;
+}
+
 /** How steep the ground is along a lying character, radians; uphill is positive. */
 function slopeAt(ch: Character) {
   const { x, y, z } = ch.root.position, sx = Math.sin(ch.yaw) * 0.7, sz = Math.cos(ch.yaw) * 0.7, h = (k: number) => THREE.MathUtils.clamp(level.groundAt(x + sx * k, z + sz * k, 0.15, y + 0.3) - y, -0.7, 0.7);
@@ -811,7 +830,7 @@ function nadeThrow(pos: THREE.Vector3) {
     to.set(pos.x + flat.x, -Infinity, pos.z + flat.y);
   }
   to.y = Math.max(to.y, level.terrain.under(to.x, to.z, Number.isFinite(to.y) ? to.y : pos.y + 1) + 0.12);
-  const from = muzzle.clone().setY(pos.y + [1.4, 0.95, 0.5][motor.low]);
+  const from = muzzle.clone().setY(pos.y + GUN_HEIGHT[motor.low]);
   return { from, to, T: nadeFlightTime(flat.length()) };
 }
 
@@ -992,12 +1011,14 @@ function frame() {
   }
   aim = aimPoint();
   level.scenery.hidden = null;
-  const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z), dt);
+  const inside = nadeAiming ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
+  const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
   player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
+  if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
-  const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z), ahead = aim.clone().sub(chest).normalize();
+  const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z), ahead = mark.clone().sub(chest).normalize();
   player.torch = torch ? THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(-ahead.y, -1, 1))) : null;
   const flat = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
   const torchReach = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 1.2) - 0.12, 0.05, 1) : 1;
@@ -1006,14 +1027,14 @@ function frame() {
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
   const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0 && turning < 0.7);
-  const extra = rangeExtra();
+  const extra = inside ? gun.spec.range : rangeExtra();
   for (let i = 0; i < shots; i++) {
-    projectiles.fire(gun.spec, muzzle, aim, true, gun.spec.spreadDeg, extra);
-    net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [aim.x, aim.y, aim.z], x: extra, w: slot });
+    projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
+    net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
     effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, slot === 1);
   }
   if (shots) {
-    effects.muzzle(muzzle, aim.clone().sub(muzzle).normalize());
+    effects.muzzle(muzzle, mark.clone().sub(muzzle).normalize());
     muzzleLight.position.copy(muzzle);
     muzzleLight.intensity = 6;
     player.kick = 1;
@@ -1100,18 +1121,18 @@ function frame() {
 
   // crosshair on the aim point, joined to the gun by a faint line (the bullet range)
   Dashes.pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
-  cross.position.copy(aim);
-  cross.scale.setScalar(Math.max(DOT, camera.position.distanceTo(aim) * Dashes.pixel * 3) * (64 / 40));
+  cross.position.copy(mark);
+  cross.scale.setScalar(Math.max(DOT, camera.position.distanceTo(mark) * Dashes.pixel * 3) * (64 / 40));
   crossMat.color.set(gun.reloading ? 0xffa030 : 0xffffff);
   reloadRing.visible = gun.reloading;
   if (gun.reloading) {
     drawReloadRing(1 - gun.reloadLeft / gun.spec.reloadTime);
-    reloadRing.position.copy(aim);
+    reloadRing.position.copy(mark);
   }
   aimLine.mesh.visible = !showArc;
-  const far = aim.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
+  const far = mark.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
   crossMat.opacity = inRange ? 1 : 0.4; // out of range
-  aimLine.set([muzzle, inRange ? aim : far.setLength(gun.spec.range).add(muzzle)], camera.position, { from: muzzle, far: FADE.line, least: 0 });
+  aimLine.set([muzzle, inRange ? mark : far.setLength(gun.spec.range).add(muzzle)], camera.position, { from: muzzle, far: FADE.line, least: 0 });
 
   netTimer += dt;
   if (netTimer > 0.05) {
