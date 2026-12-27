@@ -117,6 +117,9 @@ and a click selects one even inside a hill; without the tool, click its opening.
 Ground that holes cut off completely disappears. *Edge softness* widens a hole like a trumpet where it comes out of the hill;
 it can also be changed later, for the selected holes.
 
+**Heights.** The ground goes from 10 m below to 36 m above the baseline (a single raised area up to 30 m), walls up to 24 m, water up to 24 m, zones up to 60 m; lights hang up to 45 m
+above the ground. In play, a hill or wall that hides the player opens around them, as tunnels and bridges do (`updateCut` in `src/main.ts`). The limits are `GROUND_MAX` in `src/sculpt.ts` and `LIMITS` in `src/leveldata.ts`.
+
 **Bridges and rocks.** A bridge joins the two points it is dragged between, at their heights. A rock sticks out from where the drag
 starts and gets thinner towards its tip. *Width*, *Thickness*, *Arch* (bridges; above 0 the middle rises, below 0 it hangs down) or *Slope* (rocks), *Softness* (how much the ends widen
 into the hill) and *Roughness* apply to the next one, and to those selected: click one to select it, Del removes it. *New shape* rolls the

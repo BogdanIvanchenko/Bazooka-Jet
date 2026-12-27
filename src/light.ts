@@ -26,7 +26,7 @@ const FIRST_PLAIN = SHADOW_BOXES + SHADOW_LANTERNS; // the first one without sha
 const LANTERN_LIGHT = 36; // of brightness 1
 const HALF_ANGLE = 65; // of the light cone, degrees
 const NEAR = 0.15;
-const SUN_NEAR = 1, SUN_FAR = 130;
+const SUN_NEAR = 1, SUN_FAR = 230; // the highest ground stands between
 const UP = new THREE.Vector3(0, 1, 0);
 /** Light from below, compared with the light from above. */
 const GROUND_SHARE = new THREE.Color(0x3a3430);
@@ -521,7 +521,7 @@ export class Lighting {
     // moves in whole texels, so that still shadows don't crawl
     const texel = (2 * reach) / 2048, snap = (v: THREE.Vector3) => Math.round(focus.dot(v) / texel) * texel;
     sun.target.position.set(0, 0, 0).addScaledVector(R, snap(R)).addScaledVector(U, snap(U)).addScaledVector(D, focus.dot(D));
-    sun.position.copy(sun.target.position).addScaledVector(D, -60);
+    sun.position.copy(sun.target.position).addScaledVector(D, -110);
     const c = sun.shadow.camera;
     if (c.right !== reach) {
       Object.assign(c, { left: -reach, right: reach, top: reach, bottom: -reach });

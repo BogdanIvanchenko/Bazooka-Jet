@@ -16,7 +16,7 @@ import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } 
 
 export const LEVEL_VERSION = 1;
 /** Limits enforced on every level file, metres. */
-export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 8, areaHeight: 10, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 15, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 8, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12, zoneMax: 20 };
+export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 24, areaDeep: 10, areaHigh: 30, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 45, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 24, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12, zoneMax: 60 };
 /** Voxels per metre that can be chosen. */
 export const TERRAIN_RES = [1, 2, 4, 8];
 export const WATER_RES = [2, 3, 4, 6, 8, 12, 16];
@@ -459,7 +459,7 @@ export function parseLevel(raw: unknown): LevelData {
         return {
           x: num(a.x, `${at}.x`, -C, C),
           z: num(a.z, `${at}.z`, -C, C),
-          h: num(a.h, `${at}.h`, -LIMITS.areaHeight, LIMITS.areaHeight),
+          h: num(a.h, `${at}.h`, -LIMITS.areaDeep, LIMITS.areaHigh),
           slope: num(a.slope ?? 0, `${at}.slope`, 0, LIMITS.slopeMax), ...texture(a.tex, `${at}.tex`),
           points: a.points.map((q: unknown, i): [number, number] => {
             if (!Array.isArray(q) || q.length !== 2) throw new Error(`${at}.points[${i}] is not an [x, z] pair`);

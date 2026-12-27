@@ -1,5 +1,5 @@
 /** Lowest and highest the ground can get, metres. */
-export const GROUND_MIN = -10, GROUND_MAX = 12;
+export const GROUND_MIN = -10, GROUND_MAX = 36;
 
 export type BrushMode = 'raise' | 'lower' | 'smooth' | 'flat';
 export interface Brush {
@@ -14,7 +14,7 @@ export interface FlatStroke {
   plate?: number; // a flat circle: its height now. It cuts off what is above, or fills up a pit
   up?: boolean; // it started in a pit
 }
-/** Sculpted heights as stored in a level: tile "x,z" → base64 of 16×16 heights (int16, millimetres). */
+/** Sculpted heights as stored in a level: tile "x,z" → base64 of 16×16 heights in millimetres (int16, or int24 where one doesn't fit). */
 export type SculptDef = Record<string, string>;
 
 const STEP = 0.25; // metres between samples, whatever the voxel size
@@ -61,9 +61,10 @@ export class Sculpt {
       } catch {
         // reported below
       }
-      if (bytes.length !== TILE * TILE * 2) throw new Error(`terrain.sculpt tile ${key} is damaged`);
+      const wide = bytes.length === TILE * TILE * 3;
+      if (!wide && bytes.length !== TILE * TILE * 2) throw new Error(`terrain.sculpt tile ${key} is damaged`);
       for (let i = 0; i < TILE * TILE; i++) {
-        const mm = ((bytes.charCodeAt(2 * i) | (bytes.charCodeAt(2 * i + 1) << 8)) << 16) >> 16;
+        const mm = wide ? ((bytes.charCodeAt(3 * i) | (bytes.charCodeAt(3 * i + 1) << 8) | (bytes.charCodeAt(3 * i + 2) << 16)) << 8) >> 8 : ((bytes.charCodeAt(2 * i) | (bytes.charCodeAt(2 * i + 1) << 8)) << 16) >> 16;
         s.v[tx * TILE + (i % TILE) + N * (tz * TILE + Math.floor(i / TILE))] = clamp(mm / 1000, -LIMIT, LIMIT);
       }
       s.empty = false;
@@ -76,13 +77,15 @@ export class Sculpt {
     if (this.empty) return out;
     for (let tz = 0; tz < TILES; tz++)
       for (let tx = 0; tx < TILES; tx++) {
-        let bytes = '', used = false;
+        let bytes = '', more = '', used = false, wide = false;
         for (let i = 0; i < TILE * TILE; i++) {
           const mm = Math.round(this.v[tx * TILE + (i % TILE) + N * (tz * TILE + Math.floor(i / TILE))] * 1000);
           if (mm) used = true;
+          if (mm > 32767 || mm < -32768) wide = true;
           bytes += String.fromCharCode(mm & 255, (mm >> 8) & 255);
+          more += String.fromCharCode(mm & 255, (mm >> 8) & 255, (mm >> 16) & 255);
         }
-        if (used) out[`${tx},${tz}`] = btoa(bytes);
+        if (used) out[`${tx},${tz}`] = btoa(wide ? more : bytes);
       }
     return out;
   }

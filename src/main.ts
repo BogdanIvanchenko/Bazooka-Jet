@@ -742,28 +742,31 @@ const raycaster = new THREE.Raycaster();
 let aimTarget: VoxelTarget | null = null;
 const GUN_HEIGHT = [1.4, 0.95, 0.5]; // above the feet: standing, crouching, lying
 let inTunnel = false;
-let belowBridge = false; // it would hide the player
+let covered = false; // a bridge, a hill or a wall would hide the player
 
-const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player
-const BRIDGE_CUT = 2.4; // the same below a bridge
+const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player, or of a hill that the camera is in
+const COVER_CUT = 2.4; // the same below a bridge, and behind hills and walls
 const TREE_CUT = 1.7; // and behind trees
-/** Opens the view into the tunnel the player is in or below the bridge in front of them, and closes it again outside. */
+/** Opens the view into the tunnel the player is in, or to the player behind a bridge, hill or wall, and closes it again outside. */
 function updateCut(dt: number, pos: THREE.Vector3) {
   const roof = level.terrain.ceiling(pos.x, pos.z, 0.1, pos.y + 1);
   inTunnel = roof < Infinity && !level.terrain.bridgeOver(pos.x, pos.z);
-  const head = pos.clone().setY(pos.y + 1);
-  belowBridge = !inTunnel && level.terrain.bridgeBetween(head, head.clone().addScaledVector(camera.position.clone().sub(head).normalize(), 20));
+  // what is lower than `above` stays as it is
+  const above = 2.3, head = pos.clone().setY(pos.y + 1), up = camera.position.clone().sub(head), long = up.length();
+  up.divideScalar(long);
+  const free = (above - 1) / Math.max(0.2, up.y);
+  covered = !inTunnel && (level.terrain.bridgeBetween(head, camera.position) || level.raycastStatic(head.addScaledVector(up, free), up, long - free) < long - free);
   // trees in front of the player become see-through there
-  const covered = level.scenery.trees.length > 0 && [0.6, 1.6].some((h) => {
+  const leafy = level.scenery.trees.length > 0 && [0.6, 1.6].some((h) => {
     const from = new THREE.Vector3(pos.x, pos.y + h, pos.z), way = camera.position.clone().sub(from).normalize();
     return level.scenery.trees.some((t) => t.raycast(from, way, 40));
   });
   treeCut.y.value = pos.y + 0.15;
-  treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, covered ? TREE_CUT : 0, 8, dt);
-  if (!covered && treeCut.r.value < 0.1) treeCut.r.value = 0;
-  const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || belowBridge;
+  treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, leafy ? TREE_CUT : 0, 8, dt);
+  if (!leafy && treeCut.r.value < 0.1) treeCut.r.value = 0;
+  const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || covered;
   if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
-  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : belowBridge ? BRIDGE_CUT : 0, 8, dt);
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, 8, dt);
   if (!open && cut.r.value < 0.3) cut.r.value = 0;
   cut.at.value.copy(pos).y += 1;
 }
@@ -780,9 +783,17 @@ function aimPoint(): THREE.Vector3 {
       return origin.addScaledVector(direction, Math.max(0, (muzzle.y - origin.y) / direction.y));
     }
   }
+  // the camera is inside a high hill, which isn't drawn from there: look from where the hill ends
+  for (let k = 0; k < 400 && direction.y < 0 && level.terrain.solid(origin); k++) {
+    if (origin.y < muzzle.y) {
+      aimTarget = null;
+      return origin;
+    }
+    origin.addScaledVector(direction, 0.2);
+  }
   let best = Math.min(200, level.raycastStatic(origin, direction, 200));
-  if (belowBridge && direction.y < 0) {
-    // the same through the smaller opening in a bridge
+  if (covered && direction.y < 0) {
+    // the same through the smaller opening in a bridge, hill or wall
     const p = origin.clone().addScaledVector(direction, best), axis = new THREE.Line3(cut.at.value, camera.position);
     if (p.y > cut.y.value && axis.closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < cut.r.value * 0.9) {
       origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
@@ -1122,6 +1133,9 @@ function frame() {
   if (lead.length() > 4) lead.setLength(4);
   camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
   camera.position.copy(camFocus).add(camOffset);
+  // from high ground one sees farther, down to the foot of it
+  fog.near = level.data.camera.dist + 15 + 1.4 * Math.max(0, camFocus.y);
+  fog.far = fog.near + 30;
   camera.lookAt(camFocus);
   const shake = effects.trauma * effects.trauma * 0.45;
   if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));

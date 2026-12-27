@@ -11,8 +11,10 @@ import { GROUND_MAX, GROUND_MIN, Sculpt } from './sculpt';
  */
 const N = Sculpt.ARENA * Sculpt.RES;
 const KEEP = 4;
+const COARSE = 64;
 
-/** Gaps as stored in a level: base64 of int16: column (two numbers), how many gaps, their heights in millimetres. */
+/** Gaps as stored in a level: base64 of int16: column (two numbers), how many gaps, their heights in millimetres,
+ * or in units of 5 mm where one is too high for that (then the number of gaps is COARSE more). */
 export function encodeAir(air: Map<number, Gaps>): string {
   const v: number[] = [];
   for (const [i, g] of [...air].sort((a, b) => a[0] - b[0])) {
@@ -23,7 +25,8 @@ export function encodeAir(air: Map<number, Gaps>): string {
       if (q.length && lo - q[q.length - 1] < 20) q[q.length - 1] = hi;
       else q.push(lo, hi);
     }
-    if (q.length) v.push(i % N, Math.floor(i / N), q.length / 2, ...q);
+    const high = q.length > 0 && q[q.length - 1] > 32767;
+    if (q.length) v.push(i % N, Math.floor(i / N), q.length / 2 + (high ? COARSE : 0), ...(high ? q.map((y) => Math.round(y / 5)) : q));
   }
   let s = '';
   for (const q of v) s += String.fromCharCode(q & 255, (q >> 8) & 255);
@@ -38,10 +41,10 @@ export function decodeAir(s: string): Map<number, Gaps> {
   const bytes = atob(s), at = (k: number) => ((bytes.charCodeAt(2 * k) | (bytes.charCodeAt(2 * k + 1) << 8)) << 16) >> 16, m = bytes.length / 2;
   out = new Map();
   for (let k = 0; k < m; ) {
-    const x = at(k), z = at(k + 1), n = at(k + 2), g: Gaps = [];
+    const x = at(k), z = at(k + 1), high = at(k + 2) >= COARSE, n = at(k + 2) - (high ? COARSE : 0), g: Gaps = [];
     if (!(x >= 0 && z >= 0 && x < N && z < N && n > 0 && n < 20 && k + 3 + 2 * n <= m)) throw new Error('terrain.air is damaged');
     for (let j = 0; j < 2 * n; j++) {
-      const y = at(k + 3 + j) / 1000;
+      const y = at(k + 3 + j) / (high ? 200 : 1000);
       if (y < 2 * GROUND_MIN || y > GROUND_MAX || (j && y <= g[j - 1])) throw new Error('terrain.air is damaged');
       g.push(y);
     }

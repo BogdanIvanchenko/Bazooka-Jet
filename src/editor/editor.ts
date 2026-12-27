@@ -919,6 +919,7 @@ export class Editor {
       this.mouse.set(e.clientX, e.clientY);
       const before = this.floorPoint();
       this.dist = clamp(this.dist * Math.exp(clamp(e.deltaY, -200, 200) * 0.0012), 4, 130);
+      if (e.deltaY < 0) this.climb(0.2);
       this.applyCamera();
       const after = this.floorPoint();
       if (before && after) this.moveFocus(before.sub(after));
@@ -1060,7 +1061,7 @@ export class Editor {
       const v = 1 / this.set.terrainRes;
       for (const i of this.selection) {
         const h = d.start.get(i.id);
-        if (i.kind === 'area' && h !== undefined) i.h = round3(clamp(h + Math.round(up / v) * v, -LIMITS.areaHeight, LIMITS.areaHeight));
+        if (i.kind === 'area' && h !== undefined) i.h = round3(clamp(h + Math.round(up / v) * v, -LIMITS.areaDeep, LIMITS.areaHigh));
       }
     } else if (d.mode === 'draw') {
       const p = this.floorPoint(d.y);
@@ -2314,14 +2315,20 @@ export class Editor {
     const b = new THREE.Box3();
     if (!items.length) b.set(new THREE.Vector3(-this.set.arena / 2, 0, -this.set.arena / 2), new THREE.Vector3(this.set.arena / 2, 0, this.set.arena / 2));
     for (const i of items) b.union(itemBox(i));
-    b.getCenter(this.focus).setY(0);
+    b.getCenter(this.focus).setY(items.length ? Math.max(0, b.min.y) : 0);
     this.dist = clamp(b.getSize(new THREE.Vector3()).length() * (items.length ? 1.6 : 0.9), 10, 130);
   }
 
   private moveFocus(d: THREE.Vector3) {
     const m = this.set.arena / 2 + 5;
-    this.focus.set(clamp(this.focus.x + d.x, -m, m), 0, clamp(this.focus.z + d.z, -m, m));
+    this.focus.set(clamp(this.focus.x + d.x, -m, m), this.focus.y, clamp(this.focus.z + d.z, -m, m));
+    this.climb(1 - Math.exp(-Math.hypot(d.x, d.z) / 3));
     this.applyCamera();
+  }
+
+  /** Brings the middle of the view a part of the way up to the ground there, so that the camera stays out of high hills. */
+  private climb(part: number) {
+    this.focus.y += (Math.max(0, this.host.level.terrain.at(this.focus.x, this.focus.z)) - this.focus.y) * part;
   }
 
   private applyCamera() {
@@ -2735,8 +2742,7 @@ export class Editor {
       }
     }
     if (one?.kind === 'area') {
-      const m = LIMITS.areaHeight;
-      this.numberField(p, 'Height', () => one.h, (v) => (one.h = v), -m, m, 1 / this.set.terrainRes);
+      this.numberField(p, 'Height', () => one.h, (v) => (one.h = v), -LIMITS.areaDeep, LIMITS.areaHigh, 1 / this.set.terrainRes);
       this.softField(p, one);
       if (this.rawLoops.get(one.id)?.result === outlineKey(one)) this.smoothField(p, one);
       p.append(el('div', { className: 'dim' }, one.h ? 'Softness 0 makes a cliff, 100 a rounded hill or dip.' : 'Drag the selected ground up or down, or give it a texture.'));
