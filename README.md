@@ -59,7 +59,7 @@ These are the defaults; the configurator changes them.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³.
 - **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
-  checks the magazine, over and over, until the player does something. Nothing hurts players yet, so health and armor are only shown.
+  checks the magazine, over and over, until the player does something. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.
@@ -281,7 +281,7 @@ exported level to change it.
   bones: how it steps follows from how the character really moves, so feet don't slip, and knees and elbows are worked out from where feet and hands have
   to be. Every player's computer does this by itself. In a sprint the right forearm is raised with the weapon upright in line with it, and the
   left arm swings (`CARRY` and `PUMP`); it comes down within a tenth of a second to shoot. Someone standing sways a little; `IDLE` and `CHECK` time the idle animations, which every computer
-  plays by itself too. The camera sways with the steps, 30% more in a sprint (`SWAY` in `src/main.ts`). `RELOAD` and `BEAT` in `src/character.ts` set the way and the timing of the hand in a reload; how fast characters
+  plays by itself too. The camera sways with the steps (`SWAY` in `src/main.ts`). `RELOAD` and `BEAT` in `src/character.ts` set the way and the timing of the hand in a reload; how fast characters
   speed up and stop is in `MOVE` in `src/motor.ts`. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
   elsewhere the browser asks first.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights

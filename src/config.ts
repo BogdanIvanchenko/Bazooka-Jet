@@ -13,7 +13,7 @@ export interface ItemDef { key: string; label: string; note?: string; fields: Fi
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number }
-export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number }
+export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; sprintSway: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
@@ -34,7 +34,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
 const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
-const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5 };
+const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, sprintSway: 65 };
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
@@ -44,6 +44,8 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
   num('sprintTime', 'Sprint duration', c.sprintTime, 0.5, 30, 0.5, 's', 'How long one press of Shift lasts'),
   num('sprintReload', 'Sprint reload', c.sprintReload, 0, 60, 0.5, 's', 'Rest after a sprint until the next one. At 0 there is none'),
   num('idle', 'Idle countdown', c.idle, 1, 120, 1, 's', 'After standing still this long, the character looks around, takes aim and checks the magazine, over and over'),
+  num('sway', 'Camera sway, walking', c.sway, 0, 100, 1, '%', 'How much the camera moves with the steps. At 0 it stays still'),
+  num('sprintSway', 'Camera sway, sprinting', c.sprintSway, 0, 100, 1, '%', 'The same in a sprint'),
 ] });
 
 export const SECTIONS: SectionDef[] = [

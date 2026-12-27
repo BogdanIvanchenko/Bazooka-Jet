@@ -1069,12 +1069,13 @@ setView();
 showLook();
 const clock = new THREE.Clock();
 const camFocus = new THREE.Vector3(0, 0, 18);
-/** The camera sways with the steps: to the side and up, as a share of its distance from above and in metres from behind, and how far it rolls, radians. */
-const SWAY = { above: [0.0035, 0.002, 0.0035], behind: [0.03, 0.02, 0.006], sprint: 1.3, low: [1, 0.5, 0.35] };
+/** The camera sways with the steps: to the side and up, as a share of its distance from above and in metres from behind, and how far it rolls, radians. All at 100% in the configurator. */
+const SWAY = { above: [0.007, 0.004, 0.007], behind: [0.06, 0.04, 0.012], low: [1, 0.5, 0.35] };
 let swaying = 0;
 function sway(moving: boolean, dt: number) {
   const walks = moving && motor.grounded && !motor.sliding ? Math.min(1, motor.vel.length() / (motor.speed * 0.7)) : 0;
-  swaying = THREE.MathUtils.damp(swaying, motor.low ? (moving ? SWAY.low[motor.low] : 0) : walks * (motor.sprinting ? SWAY.sprint : 1), 6, dt);
+  const c = CONFIG.characters[ROLES[role]], share = (motor.sprinting && !motor.low ? c.sprintSway : c.sway) / 100;
+  swaying = THREE.MathUtils.damp(swaying, share * (motor.low ? (moving ? SWAY.low[motor.low] : 0) : walks), 6, dt);
   if (swaying < 0.001) return;
   const [side, up, roll] = follow.on ? SWAY.behind : SWAY.above, far = follow.on ? 1 : camOffset.length(), a = 2 * Math.PI * player.stride, s = Math.sin(a) * swaying;
   camera.translateX(side * far * s);
