@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { bedrock, cut } from './cutaway';
+import { Felling } from './felling';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
@@ -55,6 +56,7 @@ addEventListener('resize', () => {
 loadConfig();
 const level = new Level(scene, DEFAULT_LEVEL);
 const effects = new Effects(scene);
+const felling = new Felling(scene, level, effects);
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 const sky = new Sky(scene);
@@ -108,7 +110,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
@@ -254,6 +256,7 @@ function resetLevel() {
   level.reset();
   projectiles.clear();
   effects.clear();
+  felling.clear();
   syncEffects();
   pendingExplosions.length = 0;
   queued.clear();
@@ -352,6 +355,7 @@ net.onMessage = (m: NetMsg) => {
       bringing = false;
       respawn(level.spawnPoint(m.id));
       level.settle();
+      felling.clear(); // those lie already
       for (const p of m.players) addRemote(p.id, p.color);
       break;
     }
@@ -464,6 +468,7 @@ function respawn(at: THREE.Vector3) {
 }
 
 function setMode(m: Mode) {
+  felling.clear();
   cut.r.value = cut.cap.value = treeCut.r.value = 0;
   bedrock.visible = false;
   mode = m;
@@ -1208,6 +1213,8 @@ function frame() {
   }
   for (const t of level.targets) if (t.alive && t.dirty) t.rebuild();
   effects.crumble(level.settle());
+  effects.ear.copy(pos);
+  felling.update(dt);
   level.updateAir(dt);
   level.scenery.moveGrass(dt, level.weather && windOf(level.weather), rules.players());
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));

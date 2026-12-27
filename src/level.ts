@@ -90,7 +90,7 @@ export class Level {
   /** As they are now: rules can change them. */
   weather: WeatherDef | null = null;
   lighting!: LightingDef;
-  private solids: Solid[] = [];
+  solids: Solid[] = [];
   /** Half-size of the playable square, metres. */
   arena = 22;
   data!: LevelData;

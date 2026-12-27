@@ -18,7 +18,7 @@ export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
-  objects: Record<ObjectType, { hp: number }> & { tree: { wind: number } };
+  objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
 }
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
@@ -73,7 +73,9 @@ export const SECTIONS: SectionDef[] = [
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
     hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
-    hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and wood break bit by bit. What is no longer held by the trunk falls', [num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
+    hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and branches break bit by bit. The trunk takes several hits: then it breaks there, and the tree falls', [
+      num('trunk', 'Trunk strength', 100, 5, 2000, 5, 'HP', 'Damage a trunk 40 cm thick takes in one place before it breaks. Thicker ones take more'),
+      num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
   ] },
   { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
     role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6, ...SAME }, 'All-rounder'),

@@ -143,7 +143,8 @@ a painted area, which also colours the ground below.
 
 **Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch, a sakura and a palm. Each has its own height, crown width, trunk, bare trunk, *Branches* (how many), *Cascades* (how often they fork again), *Branch direction* (hanging to upright), leaves (0 is a dead tree), bend, sway in the wind,
 direction, voxel size and colours, and *New shape* grows another one with the same settings. Several selected trees can be set at once. A level holds up to 150.
-Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are, and how strongly all of them react to the wind, is set in the configurator (*Objects*, *Trees*).
+Only the trunk stops players. Leaves and branches break bit by bit. A trunk takes several hits in one place (10 rifle bullets if it is 40 cm thick, or one grenade); then it breaks there, and the
+tree falls away from the shot and shatters where it touches the ground, a wall or an object. The stump stays. How much a trunk takes (*Trunk strength*), how tough the rest is, and how strongly all of them react to the wind, is set in the configurator (*Objects*, *Trees*).
 Leaves between the camera and the player open up.
 *Falling leaves* lets leaves come off a tree, with their *Leaf size* (3 to 40 cm) and *Frequency* (per second). They sail with the wind, lie on the ground, walls and water for 8 s, and stop when the tree is shot bare.
 A new sakura has them on (`src/leaves.ts`; at most 4,000 at a time, so with very many trees each one loses fewer).
@@ -298,6 +299,7 @@ exported level to change it.
 - **Scattered things**: a level stores the edges of patches (`src/outline.ts` makes them from brush strokes), curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
+  `strike` of `TreePiece` in `src/scenery.ts` adds up the hits on a trunk and takes out the part that falls; `src/felling.ts` tips it over, only for the eye, in blocks that shatter one by one (`FALL`).
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.

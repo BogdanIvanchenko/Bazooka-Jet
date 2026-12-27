@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { BARE, BLADES, GrassMotion, type Tuft, type Walker } from './grass';
+import { CONFIG } from './config';
+import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
 import type { Beam } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
@@ -146,7 +148,7 @@ export class VoxelPiece extends VoxelGrid {
     this.alive = seen.includes(1);
   }
 
-  private held(t: Terrain): boolean {
+  protected held(t: Terrain): boolean {
     const { origin: o, cell: s } = this, p = new THREE.Vector3(0, o.y + s.y / 2, 0);
     for (let z = 0; z < this.nz; z += 2) for (let x = 0; x < this.nx; x += 2) {
       if (this.filled(x, 0, z) && t.solid(p.set(o.x + (x + 0.5) * s.x, p.y, o.z + (z + 0.5) * s.z))) return true;
@@ -165,9 +167,35 @@ export class VoxelPiece extends VoxelGrid {
 
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
+const BLOW = 0.6; // metres: hits on a trunk this close to each other add up
+const middles = new WeakMap<Uint32Array, Float32Array>();
+/** Where the middle of the trunk is in each layer of voxels: x, z. */
+function trunkOf(s: TreeShape): Float32Array {
+  let m = middles.get(s.cells);
+  if (m) return m;
+  middles.set(s.cells, (m = new Float32Array(s.ny * 2).fill(NaN)));
+  for (let y = 0; y < s.ny; y++) {
+    let sx = 0, sz = 0, n = 0;
+    for (let z = 0; z < s.nz; z++) for (let x = 0; x < s.nx; x++) {
+      const c = s.cells[x + s.nx * (z + s.nz * y)];
+      if (!c || c & SOFT) continue;
+      sx += x;
+      sz += z;
+      n++;
+    }
+    if (n) m.set([sx / n, sz / n], y * 2);
+  }
+  return m;
+}
+
 /** A tree. Only its trunk stops players. */
 export class TreePiece extends VoxelPiece {
   private hard = false; // only the trunk counts now
+  private spare = 0; // what a hole leaves alone: 1 the trunk, 2 only its core
+  private readonly blows: [y: number, damage: number][] = []; // on the trunk
+  private struck = new THREE.Vector3(); // where the last blow came from
+  /** Parts that have just come off, until the scenery takes them. The tree is still drawn whole until they are `ready` to fall. */
+  readonly felled: Felled[] = [];
   wait = 0;
   look: TreeLook | null = null; // for its falling leaves
 
@@ -176,7 +204,111 @@ export class TreePiece extends VoxelPiece {
   }
   filled(x: number, y: number, z: number): boolean {
     const c = this.cells[x + this.nx * (z + this.nz * y)];
-    return c !== 0 && !(this.hard && c & SOFT);
+    return c !== 0 && !(this.hard && c & SOFT) && !(this.spare && !(c & SOFT) && (this.spare === 1 || this.core(x, y, z)));
+  }
+  isWood(x: number, y: number, z: number): boolean {
+    return this.trunk(() => this.solid(x, y, z));
+  }
+  private core(x: number, y: number, z: number): boolean {
+    const m = trunkOf(this.shape);
+    return Math.abs(x - m[y * 2]) < 1.6 && Math.abs(z - m[y * 2 + 1]) < 1.6;
+  }
+
+  /** A hit of a size that says how strong it is, which makes holes of radius `hole`. Leaves and branches go at once, the trunk only gives way after enough of them. */
+  strike(c: THREE.Vector3, r: number, hole: number, seed: number, out?: RemovedVoxel[]) {
+    const { origin: o, nx, ny, nz } = this, v = this.cell.x, blast = hole > 1, full = Math.max(1.6 * v, 0.35 * hole), reach = blast ? hole : full;
+    let near = Infinity, high = 0;
+    const lo = (p: number, q: number) => Math.max(0, Math.floor((p - reach - q) / v)), hi = (p: number, q: number, n: number) => Math.min(n - 1, Math.floor((p + reach - q) / v));
+    for (let y = lo(c.y, o.y); y <= hi(c.y, o.y, ny); y++) for (let z = lo(c.z, o.z); z <= hi(c.z, o.z, nz); z++) for (let x = lo(c.x, o.x); x <= hi(c.x, o.x, nx); x++) {
+      const k = this.cells[x + nx * (z + nz * y)];
+      if (!k || k & SOFT) continue;
+      const d = Math.hypot(o.x + (x + 0.5) * v - c.x, o.y + (y + 0.5) * v - c.y, o.z + (z + 0.5) * v - c.z);
+      if (d >= near) continue;
+      near = d;
+      high = y;
+    }
+    this.spare = 1;
+    this.carve(c, hole, seed, out);
+    this.spare = 0;
+    if (near > reach) return;
+    this.spare = 2;
+    this.carve(c, blast ? hole : hole / 2, seed, out);
+    this.spare = 0;
+    // the damage a bullet with holes of this size does
+    this.blows.push([high * v, 10 * (r / 0.4) ** 3 * (near <= full ? 1 : 1 - near / hole)]);
+    this.struck.copy(c);
+    const sum = this.blows.reduce((n, [y, d]) => n + (Math.abs(y - high * v) < BLOW ? d : 0), 0), thick = THREE.MathUtils.clamp((this.look?.trunk ?? 0.4) / 0.4, 0.4, 3);
+    if (sum >= CONFIG.objects.tree.trunk * thick) this.break(high, seed, out);
+  }
+
+  /** The trunk breaks in a layer: all that hangs on it above falls. */
+  private break(layer: number, seed: number, out?: RemovedVoxel[]) {
+    const { cells, nx, ny, nz } = this, v = this.cell.x, area = nx * nz, half = Math.max(1, Math.round(0.1 / v)), y = Math.max(Math.ceil(this.shape.y / v) + half, layer);
+    this.wait = 0; // is drawn at once, unless something falls
+    this.blows.length = 0;
+    for (let i = (y - half) * area; i < Math.min(ny, y + half + 1) * area; i++) {
+      if (!cells[i] || cells[i] & SOFT) continue;
+      const x = i % nx, z = Math.floor(i / nx) % nz, h = Math.floor(i / area);
+      // splinters stay on both sides
+      if (h !== y && hash3(x, h, z, seed) < 0.45) continue;
+      out?.push(this.removedAt(x, h, z));
+      this.empty(x, h, z);
+    }
+    // branches and leaves go with the part of the trunk that is closer along the wood
+    const side = new Uint8Array(cells.length), queue: number[] = [];
+    let tall = 0;
+    for (let i = 0; i < cells.length; i++) if (this.cells[i] && !(this.cells[i] & SOFT)) {
+      const h = Math.floor(i / area);
+      side[i] = h > y ? 2 : 1;
+      if (h > y) tall = h - y;
+      queue.push(i);
+    }
+    if (tall * v < 0.4) return; // only crumbs
+    for (let q = 0; q < queue.length; q++) {
+      const i = queue[q], x = i % nx, z = Math.floor(i / nx) % nz, h = Math.floor(i / area), go = (j: number) => {
+        if (!this.cells[j] || side[j]) return;
+        side[j] = side[i];
+        queue.push(j);
+      };
+      if (x) go(i - 1);
+      if (x < nx - 1) go(i + 1);
+      if (z) go(i - nx);
+      if (z < nz - 1) go(i + nx);
+      if (h) go(i - area);
+      if (h < ny - 1) go(i + area);
+    }
+    this.fell((i) => side[i] === 2, y, seed);
+  }
+
+  /** Takes a part out of the tree and lets it fall away from the last hit. */
+  private fell(goes: (i: number) => boolean, y: number, seed: number) {
+    const { nx, nz, shape, origin: o } = this, v = this.cell.x, cells = new Uint32Array(this.cells.length);
+    let mx = 0, mz = 0, n = 0;
+    for (let i = 0; i < cells.length; i++) if (this.cells[i] && goes(i)) {
+      cells[i] = this.cells[i];
+      const x = i % nx, z = Math.floor(i / nx) % nz;
+      mx += x;
+      mz += z;
+      n++;
+      this.empty(x, Math.floor(i / (nx * nz)), z);
+    }
+    if (!n) return;
+    const m = trunkOf(shape), at = new THREE.Vector3(o.x + ((Number.isNaN(m[y * 2]) ? mx / n : m[y * 2]) + 0.5) * v, o.y + (y + 0.5) * v, o.z + ((Number.isNaN(m[y * 2 + 1]) ? mz / n : m[y * 2 + 1]) + 0.5) * v);
+    const dir = at.clone().sub(this.struck).setY(0), a = hash3(1, 2, 3, seed) * 2 * Math.PI;
+    if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
+    dir.normalize();
+    // and to the side where its crown is heavier
+    dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
+    if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
+    this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => (this.wait = 0) });
+    this.wait = Infinity;
+  }
+
+  settle(terrain: Terrain, out: RemovedVoxel[]) {
+    // the ground below is gone: it falls as a whole
+    if (this.shaken && !this.held(terrain)) this.fell(() => true, Math.ceil(this.shape.y / this.cell.x), 1);
+    this.shaken = false;
+    if (this.wait !== Infinity) super.settle(terrain, out);
   }
   private trunk<T>(run: () => T): T {
     this.hard = true;
@@ -244,6 +376,8 @@ export class Scenery {
   readonly pieces: VoxelPiece[] = [];
   /** How much there would be without the limits. */
   wanted = { rocks: 0, grass: 0, wall: 0 };
+  /** Parts of trees that start to fall, for felling.ts. */
+  readonly felled: Felled[] = [];
   /** The trees among the pieces. */
   readonly trees: TreePiece[] = [];
   /** Parts of trees that rays go through, as they aren't drawn. */
@@ -442,7 +576,11 @@ export class Scenery {
     for (const p of this.near(c.x, c.z, Math.max(r, hole, inTree) * 1.3)) {
       const h = p instanceof TreePiece ? inTree : hole;
       if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
-      p.carve(c, h, seed, out);
+      if (p instanceof TreePiece) {
+        p.strike(c, r, h, seed, out);
+        this.felled.push(...p.felled.splice(0));
+      }
+      else p.carve(c, h, seed, out);
       if (ground) p.shaken = true;
     }
     for (const t of this.tuftsNear(c.x, c.z, r)) {
@@ -462,6 +600,10 @@ export class Scenery {
         p.wait = now + REMESH;
       }
       p.settle(terrain, out);
+      if (p instanceof TreePiece) {
+        this.felled.push(...p.felled.splice(0));
+        if (p.wait === Infinity) continue;
+      }
       if (!p.dirty) continue;
       p.dirty = false;
       if (p.patch()) {
@@ -540,7 +682,7 @@ export class Scenery {
     }
     this.group.clear();
     this.pieces.length = 0;
-    this.trees.length = 0;
+    this.trees.length = this.felled.length = 0;
     this.tiles.clear();
     this.fields.length = 0;
     this.tufts.clear();

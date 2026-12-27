@@ -263,6 +263,8 @@ export class Effects {
   private d = new THREE.Vector3();
   /** Screen shake "trauma" 0..1, read by the camera. */
   trauma = 0;
+  /** Where the player is. */
+  readonly ear = new THREE.Vector3();
   ground: Ground = { under: () => 0, ceiling: () => Infinity, hollow: false, drape: () => new THREE.BufferGeometry() };
   /** Size of the cubes knocked out of targets, metres. */
   voxel = 1 / 12;
@@ -319,6 +321,15 @@ export class Effects {
         color, 0.04 + Math.random() * 0.03, 0.15 + Math.random() * 0.2,
       );
     }
+  }
+
+  /** One voxel of something that falls apart. */
+  chip(p: THREE.Vector3, vx: number, vy: number, vz: number, color: number, size: number) {
+    this.debris.spawn(p.x, p.y, p.z, vx, vy, vz, color, size, rnd(2.5, 5), 8);
+  }
+  /** Something heavy hits the ground: the closer, the more the view shakes. */
+  thud(p: THREE.Vector3, force: number) {
+    this.trauma = Math.min(1, Math.max(this.trauma, Math.min(0.45, this.trauma + force / (1 + p.distanceTo(this.ear) / 8))));
   }
 
   /** A few grey dust cubes kicked out along `dir`. */
