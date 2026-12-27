@@ -83,8 +83,8 @@ const HOLD = [
   { at: new THREE.Vector3(-0.115, 0.3, 0.2), left: new THREE.Vector3(0.01, 0, 0.27), tip: 0.64, turn: 0.42 },
   { at: new THREE.Vector3(-0.035, 0.33, 0.41), left: new THREE.Vector3(0.035, -0.05, 0.0), tip: 0.2, turn: 0.1 },
 ];
-/** Sprinting, the right arm is raised: the upper arm points out to the side, the forearm up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the magazine points. */
-const CARRY = { arm: new THREE.Vector3(-0.8, -0.32, 0.42), mag: new THREE.Vector3(-0.6, 0, 0.8) };
+/** Sprinting, the right arm is raised: the elbow stays close to the body, the forearm points up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the magazine points. */
+const CARRY = { arm: new THREE.Vector3(-0.36, -0.7, 0.66), mag: new THREE.Vector3(-0.6, 0, 0.8) };
 /** The left arm swings freely meanwhile: its hand at the back and at the front, likewise. */
 const PUMP = [new THREE.Vector3(0.31, -0.02, -0.2), new THREE.Vector3(0.12, 0.27, 0.34)];
 const GRIP = new THREE.Vector3(0, -0.05, 0);
@@ -353,8 +353,8 @@ export class Character {
     // hands and legs go opposite ways; the weapon is heavy, so its hand swings less
     const beat = Math.cos(TURN * (u - 0.02)) * m, elbow = new THREE.Vector3(); // where the right one points
     if (carry > 0.001) {
-      const [x, y, z] = REST.armR, arm = CARRY.arm.clone().setZ(CARRY.arm.z + 0.28 * beat).normalize().applyQuaternion(b.chest.quaternion);
-      const fore = new THREE.Vector3(-0.04, 1, 0.14 + 0.12 * beat).normalize(), above = CARRY.mag.clone().negate();
+      const [x, y, z] = REST.armR, arm = CARRY.arm.clone().setZ(CARRY.arm.z + 0.2 * beat).normalize().applyQuaternion(b.chest.quaternion);
+      const fore = new THREE.Vector3(-0.02, 1, 0.14 + 0.12 * beat).normalize(), above = CARRY.mag.clone().negate();
       above.addScaledVector(fore, -above.dot(fore)).normalize();
       const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(above, fore), above, fore));
       const at = from(b.chest, x, y - REST.chest[1], z).addScaledVector(arm, LENGTH.arm).addScaledVector(fore, LENGTH.fore).sub(GRIP.clone().applyQuaternion(turn));
