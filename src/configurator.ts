@@ -41,10 +41,6 @@ export class Configurator {
     }, true);
   }
 
-  get isOpen() {
-    return !this.root.hidden;
-  }
-
   open() {
     this.back = document.activeElement;
     this.root.hidden = false;

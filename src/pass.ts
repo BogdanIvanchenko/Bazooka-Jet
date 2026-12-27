@@ -3,12 +3,12 @@ import * as THREE from 'three';
 /** Parts shared by the full-screen passes (post.ts, water.ts). */
 const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
-/** Position of what is drawn at a pixel, as the camera sees it. */
+/** Position of what is drawn at a pixel, as the camera sees it. Of the matrix only what isn't 0 is used. */
 export const DEPTH = /* glsl */ `
   uniform sampler2D tDepth; uniform mat4 uInv;
   vec3 viewPos(vec2 uv) {
-    vec4 p = uInv * vec4(vec3(uv, textureLod(tDepth, uv, 0.0).r) * 2.0 - 1.0, 1.0);
-    return p.xyz / p.w;
+    vec3 p = vec3(uv, textureLod(tDepth, uv, 0.0).r) * 2.0 - 1.0;
+    return vec3(p.xy * vec2(uInv[0][0], uInv[1][1]), -1.0) / (uInv[2][3] * p.z + uInv[3][3]);
   }`;
 
 /** Normal of what is drawn at a pixel: from the flatter side of the neighbours, so edges stay clean. Needs uPx, the size of a pixel. */

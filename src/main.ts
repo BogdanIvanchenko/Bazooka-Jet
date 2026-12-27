@@ -19,14 +19,15 @@ import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
 import { Motor, MOVE, type RamHit } from './motor';
+import { Sharpness } from './sharpness';
+import { Shockwaves } from './shockwave';
 import { Dashes } from './dashes';
 import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
 import type { RemovedVoxel, VoxelTarget } from './voxel';
 
 // ---------- renderer / scene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+const sharpness = new Sharpness(renderer);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap; // light.ts filters the shadows
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -49,7 +50,7 @@ scene.add(muzzleLight, bedrock);
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
+  sharpness.fit();
 });
 
 // ---------- world ----------
@@ -175,6 +176,31 @@ function checkExplosions(fx: boolean) {
   }
 }
 
+/** Shockwaves on their way to a character. */
+let rams: { ch: Character; at: THREE.Vector3; wait: number }[] = [];
+effects.onBlast = (p, radius) => {
+  for (const ch of [player, ...[...remotes.values()].map((r) => r.ch)]) {
+    const d = middle(ch).distanceTo(p);
+    if (d < CONFIG.effects.push.reach) rams.push({ ch, at: p.clone(), wait: Shockwaves.arrival(d, radius) });
+  }
+};
+const middle = (ch: Character) => ch.root.position.clone().setY(ch.root.position.y + 0.9);
+/** They push characters away. Every player's computer moves its own one; of the others it only shows how they sway. */
+function updateRams(dt: number) {
+  const { power, reach, sway } = CONFIG.effects.push;
+  rams = rams.filter((r) => {
+    if ((r.wait -= dt) > 0) return true;
+    const way = middle(r.ch).sub(r.at), k = 1 - way.length() / reach;
+    if (k <= 0 || !power) return false;
+    way.y = 0;
+    if (way.length() < 0.1) way.set(-Math.sin(r.ch.yaw), 0, -Math.cos(r.ch.yaw)); // right under it: backwards
+    way.normalize();
+    r.ch.stagger(way.x, way.z, (k * sway) / 100);
+    if (r.ch === player) motor.shove(way.x * k * power, way.z * k * power);
+    return false;
+  });
+}
+
 const BURST = { r: 2.2, damage: 250 };
 /** No health left: it bursts, and the blast hurts its neighbours. */
 function explodeTarget(t: VoxelTarget, fx: boolean) {
@@ -259,6 +285,7 @@ function resetLevel() {
   felling.clear();
   syncEffects();
   pendingExplosions.length = 0;
+  rams = [];
   queued.clear();
   buildBars();
   hangSoftBoxes(); // relights the fires
@@ -1131,8 +1158,9 @@ let netTimer = 0;
 let aim = new THREE.Vector3(0, 0, -10);
 const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
-function frame() {
+function frame(now: number) {
   requestAnimationFrame(frame);
+  sharpness.frame(now);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'edit') {
     editor.update(dt);
@@ -1165,7 +1193,7 @@ function frame() {
   const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
   if (pool && pool.top > pos.y + 0.05) effects.splash(new THREE.Vector3(pos.x, pool.top, pos.z), hexOf(pool.color), 40, 5, 0.4);
   player.stepOffset -= motor.stepped;
-  const moving = mv.lengthSq() > 0 || motor.vel.length() > 0.3; // also while it comes to a stop
+  const moving = mv.lengthSq() > 0 || motor.vel.length() > 0.3 || motor.shoved.length() > 0.5; // also while it comes to a stop
   wade(pos, moving, dt);
 
   if (follow.on) {
@@ -1251,6 +1279,7 @@ function frame() {
     }
   }
   for (const t of level.targets) if (t.alive && t.dirty) t.rebuild();
+  updateRams(dt);
   effects.crumble(level.settle());
   effects.ear.copy(pos);
   felling.update(dt);

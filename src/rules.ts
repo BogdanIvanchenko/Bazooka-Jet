@@ -7,7 +7,6 @@
 
 /** What a rule can point at. In files a reference is "wall:3", the 4th wall; in the editor it is the id of the item. */
 export type RefKind = 'zone' | 'target' | 'wall' | 'light' | 'fire' | 'spring' | 'spawn';
-export const REF_KINDS: RefKind[] = ['zone', 'target', 'wall', 'light', 'fire', 'spring', 'spawn'];
 export type Value = string | number | null;
 /** One trigger, condition or action, with its settings. A reference that is null isn't chosen yet. */
 export interface Part {

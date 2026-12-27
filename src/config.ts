@@ -20,7 +20,7 @@ export interface Config {
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number }; picture: { sharp: number } };
 }
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
 export type RoleKey = (typeof ROLES)[number];
@@ -85,7 +85,7 @@ export const SECTIONS: SectionDef[] = [
     role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5, ...SAME }, 'Slow and tough'),
     role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2, ...SAME }, 'Fast and light'),
   ] },
-  { key: 'effects', label: 'Effects', note: 'How things look. Nothing here changes damage.', items: [
+  { key: 'effects', label: 'Effects', note: 'How things look and feel. Nothing here changes damage.', items: [
     { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
       num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
       { key: 'color', label: 'Colour', kind: 'color', start: '#ffc581' },
@@ -94,6 +94,14 @@ export const SECTIONS: SectionDef[] = [
       num('life', 'Duration', 2.2, 0.2, 10, 0.1, 's', 'Until all of its light is gone'),
       num('soft', 'Edge softness', 2, 0.1, 10, 0.1, 'm', 'Width of the soft edge in front'),
       num('glow', 'Afterglow', 100, 0, 400, 5, '%', 'How brightly the ground glows on behind the front. At 0 only the front itself gives light'),
+    ] },
+    { key: 'push', label: 'Shockwave push', note: 'Explosions push characters away as the wave reaches them.', fields: [
+      num('power', 'Strength', 1.2, 0, 8, 0.1, 'm', 'How far a character right next to the explosion is pushed. It gets less with the distance. At 0 nobody is pushed'),
+      num('reach', 'Reach', 10, 1, 40, 0.5, 'm', 'Characters further away than this feel nothing'),
+      num('sway', 'Body reaction', 100, 0, 300, 5, '%', 'How much the upper body is thrown back. At 0 it stays upright'),
+    ] },
+    { key: 'picture', label: 'Picture', note: 'For displays with very fine pixels, like those of MacBooks. In co-op this setting stays your own.', fields: [
+      num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'If the computer cannot keep up with the display, the picture is drawn with fewer pixels, down to this. It gets sharper again when there is time. At 100 it always stays at its sharpest. It never goes below an ordinary display'),
     ] },
   ] },
 ];
@@ -129,9 +137,9 @@ export function useConfig(raw: unknown) {
   for (const f of heard) f();
 }
 
-/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows, 0–1. */
-export const MINE = { grass: 0.5 };
-const keepMine = () => (MINE.grass = CONFIG.inventory.flashlight.grass / 100);
+/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows and how sharp the picture is at least, 0–1. */
+export const MINE = { grass: 0.5, sharp: 0.6 };
+const keepMine = () => Object.assign(MINE, { grass: CONFIG.inventory.flashlight.grass / 100, sharp: CONFIG.effects.picture.sharp / 100 });
 
 /** Back to this player's own settings. */
 export function loadConfig() {

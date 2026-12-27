@@ -55,6 +55,12 @@ export class Shockwaves {
     this.write();
   }
 
+  /** Seconds until the wave of a blast is `d` metres away. */
+  static arrival(d: number, radius: number): number {
+    const { power, reach, speed } = CONFIG.effects.wave, share = d / (radius * reach * 1.12);
+    return power && share < 0.95 ? Math.min(1, (-Math.log(1 - share) * 100) / (QUICK * speed)) : d / 30;
+  }
+
   update(dt: number) {
     if (!this.list.length) return;
     for (const w of this.list) w.age += dt;

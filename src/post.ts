@@ -12,7 +12,7 @@ const LEVELS = 6;
 /**
  * Draws the scene with ambient occlusion (corners and gaps get darker) and glow (anything brighter
  * than white bleeds into its surroundings), mist
- * over the ground and haze around lights, bounced light, distance blur, and grades the picture. With nothing of that to do it draws straight to the screen.
+ * over the ground and haze around lights, bounced light, distance blur, and grades the picture.
  */
 export class Post {
   private readonly quad = new FullScreenQuad();
@@ -238,7 +238,7 @@ export class Post {
     if (s.x === this.scene.width && s.y === this.scene.height) return;
     this.scene.setSize(s.x, s.y);
     const at = (t: THREE.WebGLRenderTarget, k: number) => t.setSize(Math.max(1, Math.ceil(s.x / k)), Math.max(1, Math.ceil(s.y / k)));
-    this.ao.forEach((t) => at(t, 2));
+    this.ao.forEach((t) => at(t, this.renderer.getPixelRatio() > 1.4 ? 3 : 2)); // very fine pixels don't show the difference
     this.fog.forEach((t) => at(t, 2));
     this.wet.setSize(s.x, s.y);
     this.water.resize(s.x, s.y);
@@ -273,10 +273,6 @@ export class Post {
     const air = def.fog > 0 || (def.haze > 0 && hazeLamps.count > 0);
     const blur = sharp && def.blur > 0;
     if (!def.bounce) this.bounce.off();
-    if (!air && !water && !blur && !def.bounce && !def.ao && !def.glow && !def.vignette && def.contrast === 1 && def.saturation === 1) {
-      r.render(scene, camera);
-      return;
-    }
     this.resize();
     if (water) {
       this.sortLayers(scene);

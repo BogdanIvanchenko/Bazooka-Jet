@@ -257,19 +257,19 @@ float sunShadow(sampler2D map, vec3 P, vec3 N) {
   if (nz >= 0.0 || max(abs(q.x), abs(q.y)) >= reach) return 1.0;
   vec2 slope = -vec2(dot(N, R), dot(N, U)) / min(nz, -0.15);
   float phi = shadowNoise(), texel = 2.0 * reach / 2048.0, search = clamp(soft * 8.0, texel, 2.5), sum = 0.0, n = 0.0;
-  for (int i = 0; i < 12; i++) {
-    vec2 o = shadowDisk(i, 12.0, phi) * search;
+  for (int i = 0; i < 6; i++) {
+    vec2 o = shadowDisk(i, 6.0, phi) * search;
     float s = mix(${SUN_NEAR.toFixed(1)}, ${SUN_FAR.toFixed(1)}, unpackRGBAToDepth(textureLod(map, (q + o) / reach * 0.5 + 0.5, 0.0)));
     if (s < z + dot(slope, o) - 0.04) { sum += s; n += 1.0; }
   }
   if (n < 0.5) return 1.0;
   float r = clamp(soft * (z - sum / n), 1.4 * texel, search), lit = 0.0;
-  for (int i = 0; i < 20; i++) {
-    vec2 o = shadowDisk(i, 20.0, phi) * r;
+  for (int i = 0; i < 12; i++) {
+    vec2 o = shadowDisk(i, 12.0, phi) * r;
     float s = mix(${SUN_NEAR.toFixed(1)}, ${SUN_FAR.toFixed(1)}, unpackRGBAToDepth(textureLod(map, (q + o) / reach * 0.5 + 0.5, 0.0)));
     lit += step(z + dot(slope, o) - 0.04, s);
   }
-  return lit / 20.0;
+  return lit / 12.0;
 }
 
 float boxShadow(sampler2D map, int k, vec3 P, vec3 N) {

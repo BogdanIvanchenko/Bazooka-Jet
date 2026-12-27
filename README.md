@@ -65,6 +65,9 @@ These are the defaults; the configurator changes them.
 - **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
   checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
 - **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
+  *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
+  reaction can be set. *Lowest sharpness*: if the graphics card can't keep up with a display with very fine pixels (MacBooks), the picture is drawn with fewer pixels, down to
+  this share, and never fewer than an ordinary display has. At 100% it always stays at its sharpest.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.
@@ -357,6 +360,9 @@ exported level to change it.
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Speed**: the graphics card's time goes mostly into the number of pixels. `src/sharpness.ts` lowers it step by step if frames come too late for the display, goes back if that
+  didn't help, and tries to be sharper again after a while.
+- **Shockwave push**: `updateRams` in `src/main.ts`, `shove` in `src/motor.ts`, `stagger` in `src/character.ts`. Every computer moves its own player.
 - **Light of explosions**: `src/shockwave.ts`, a part of the light of all Lambert materials (`src/light.ts`). Its settings are in the configurator.
 - **Explosions**: `src/blast.ts`. A fireball that rises and turns to smoke, burning pieces with trails and a ring of dust: up to
   12,000 cubes in one draw call, moved by the shader from the age of the blast alone. When it starts, the processor only works out where the

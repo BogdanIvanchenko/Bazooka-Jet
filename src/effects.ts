@@ -265,6 +265,8 @@ export class Effects {
   private d = new THREE.Vector3();
   /** Screen shake "trauma" 0..1, read by the camera. */
   trauma = 0;
+  /** Called for every explosion. */
+  onBlast: ((at: THREE.Vector3, radius: number) => void) | null = null;
   /** Where the player is. */
   readonly ear = new THREE.Vector3();
   ground: Ground = { under: () => 0, ceiling: () => Infinity, hollow: false, drape: () => new THREE.BufferGeometry() };
@@ -403,6 +405,7 @@ export class Effects {
     const f = this.flashes[this.flashIdx++ % this.flashes.length];
     f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.9);
     this.trauma = Math.min(1, this.trauma + 0.35 + radius * 0.1);
+    this.onBlast?.(pos, radius);
   }
 
   /** Removes every particle, flash and scorch mark at once. */

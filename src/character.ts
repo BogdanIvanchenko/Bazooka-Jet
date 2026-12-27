@@ -83,8 +83,10 @@ const HOLD = [
   { at: new THREE.Vector3(-0.115, 0.3, 0.2), left: new THREE.Vector3(0.01, 0, 0.27), tip: 0.64, turn: 0.42 },
   { at: new THREE.Vector3(-0.035, 0.33, 0.41), left: new THREE.Vector3(0.035, -0.05, 0.0), tip: 0.2, turn: 0.1 },
 ];
-/** Sprinting, the right arm is raised: the elbow stays close to the body, the forearm points up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the top of the weapon points: away from the body, with the magazine on the inside. */
-const CARRY = { arm: new THREE.Vector3(-0.36, -0.7, 0.66), top: new THREE.Vector3(-0.6, 0, 0.8) };
+/** Sprinting, the right arm is raised: the elbow stays close to the body, the forearm points up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the top of the weapon points. It lies in the hand as it does while aiming and is only raised with it, not turned: so its magazine points ahead. */
+const CARRY = { arm: new THREE.Vector3(-0.36, -0.7, 0.66), top: new THREE.Vector3(0, 0, -1) };
+/** Hit by a shockwave, the upper body swings: how quickly it comes back, how soon it is calm, and how hard the hit is. */
+const REEL = { back: 120, calm: 12, hit: 8 };
 /** The left arm swings freely meanwhile: its hand at the back and at the front, likewise. */
 const PUMP = [new THREE.Vector3(0.31, -0.02, -0.2), new THREE.Vector3(0.12, 0.27, 0.34)];
 const GRIP = new THREE.Vector3(0, -0.05, 0);
@@ -137,6 +139,8 @@ export class Character {
   private flying = 0; // seconds in the air
   private readonly drift = new THREE.Vector2(); // speed over the ground in the world, and how it changes
   private readonly haul = new THREE.Vector2();
+  /** How far a shockwave makes it lean to its left and ahead, radians, and how fast that changes. */
+  private readonly reel = { at: new THREE.Vector2(), v: new THREE.Vector2() };
   private carryK = 0; // the weapon is carried, not aimed
   private shot = 9; // seconds since the last one
   private readonly aimed = { at: new THREE.Vector3(), turn: new THREE.Quaternion() }; // the weapon as it would be aimed
@@ -264,6 +268,12 @@ export class Character {
   port(): THREE.Vector3 {
     return this.onGun(new THREE.Vector3(-0.04, 0.06, this.weapon ? 0.06 : 0.04));
   }
+  /** A shockwave hits it: which way it goes in the world, and how strong it is, 0–1. */
+  stagger(x: number, z: number, k: number) {
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    this.reel.v.add(new THREE.Vector2(x * c - z * s, x * s + z * c).multiplyScalar(REEL.hit * k)).clampLength(0, REEL.hit * 1.5);
+    this.landed = Math.max(this.landed, 0.6 * Math.min(1, k));
+  }
   /** The knees bend for a jump. */
   gather(dt: number) {
     this.landed = Math.min(0.7, this.landed + dt * 12);
@@ -311,6 +321,9 @@ export class Character {
     }
     this.airK = ease(this.airK, p.air && !p.slide && this.flying > 0.04 ? 1 : 0, p.air ? 11 : 22);
     this.landed = ease(this.landed, 0, 8);
+    const { at: bent, v: way } = this.reel;
+    way.addScaledVector(bent, -REEL.back * dt).multiplyScalar(Math.exp(-REEL.calm * dt));
+    bent.addScaledVector(way, dt);
     if (v > 0.3) {
       const off = Math.atan2(this.speed.x, this.speed.y) - this.heading;
       this.heading += Math.atan2(Math.sin(off), Math.cos(off)) * (1 - Math.exp(-14 * dt));
@@ -381,8 +394,8 @@ export class Character {
     const from = (o: THREE.Object3D, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(o.quaternion).add(o.position);
     b.chest.position.copy(from(b.hips, 0, REST.chest[1] - REST.hips[1], 0));
     const r = this.reload ?? 1, busy = smooth(r / 0.12) * smooth((1 - r) / 0.12); // how far the weapon is turned for a reload
-    const lean = this.haul.y + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
-    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) * (1 - 0.9 * carry) + this.hipTurn * 0.25 + swing * (0.8 + 0.7 * carry) - 0.14 * crawls + 0.22 * see + scan, -Math.max(0, q.lean) * side * 0.6 * (1 - lie) - this.haul.x - 0.016 * rock, 'YXZ'));
+    const { x: aside, y: over } = this.reel.at, lean = this.haul.y + over * (1 - 0.7 * lie) + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
+    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) * (1 - 0.9 * carry) + this.hipTurn * 0.25 + swing * (0.8 + 0.7 * carry) - 0.14 * crawls + 0.22 * see + scan, -Math.max(0, q.lean) * side * 0.6 * (1 - lie) - this.haul.x - aside * (1 - 0.7 * lie) - 0.016 * rock, 'YXZ'));
     b.head.position.copy(from(b.chest, 0, REST.head[1] - REST.chest[1], 0));
     b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + lean * 0.15 + 0.3 * busy + nod + 0.16 * sight + 0.42 * eye, -hold.turn * 0.15 * (1 - carry) + see + scan + 0.2 * eye, 0.02 * rock - 0.16 * sight * (this.weapon ? 0.3 : 1), 'YXZ'));
 
@@ -419,9 +432,7 @@ export class Character {
       at.y -= 0.22 * up;
       elbow.copy(arm);
       this.gun.position.lerp(at, carry);
-      // raised with its top towards the shoulder, and rolled half around on the way, the magazine on the outside
-      const roll = (k: number) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI * k);
-      this.gun.quaternion.slerp(turn.multiply(roll(-1)), carry).multiply(roll(carry));
+      this.gun.quaternion.slerp(turn, carry);
     }
     this.gun.updateMatrix();
 

@@ -13,6 +13,7 @@ export const MOVE = {
   stride: 0.3, // m at most between two looks for walls
   jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
   gravity: 24,
+  shoveEnd: 6, // per second, how quickly the push of a shockwave ends
   crouchMul: 0.45, // of the walking speed
   crawlMul: 0.22,
   tall: [BODY, 1.05, 0.55], // m of room a standing, crouching and crawling body needs
@@ -48,6 +49,8 @@ export class Motor {
   /** Own movement over the ground, metres per second: it takes time to change. */
   readonly vel = new THREE.Vector2();
   private readonly want = new THREE.Vector2();
+  /** Pushed by a shockwave, metres per second on top of its own movement. */
+  readonly shoved = new THREE.Vector2();
   private gather = 0; // s until the jump
   private slideFrom = 0; // speed at the start of a slide
   private slideMul = 1;
@@ -104,6 +107,7 @@ export class Motor {
     this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
     this.gather = 0;
     this.vel.set(0, 0);
+    this.shoved.set(0, 0);
     this.grounded = true;
     this.crouch = this.crawl = false;
     this.low = 0;
@@ -122,6 +126,13 @@ export class Motor {
     this.sprint = { mul, time, reload };
     this.sprintLeft = Math.min(this.sprintLeft, time);
     this.sprintCd = Math.min(this.sprintCd, reload);
+  }
+
+  /** A shockwave pushes it this many metres. */
+  shove(x: number, z: number) {
+    this.shoved.x += x * MOVE.shoveEnd;
+    this.shoved.y += z * MOVE.shoveEnd;
+    this.shoved.clampLength(0, 40);
   }
 
   /** The knees bend for a jump. */
@@ -231,7 +242,10 @@ export class Motor {
     const wade = 1 - 0.55 * THREE.MathUtils.clamp(((this.level.waterAt(pos)?.top ?? pos.y) - pos.y - 0.1) / (DEEP - 0.1), 0, 1);
     const f = this.level.flow.at(pos.x, pos.z, pos.y + 0.02); // and flowing water carries along
     const push = f && !f.src ? 1.4 * THREE.MathUtils.clamp((f.top - pos.y) / 0.5, 0, 1) : 0;
-    const dx = (vx * wade + (f ? f.dx * push : 0)) * dt, dz = (vz * wade + (f ? f.dz * push : 0)) * dt;
+    // exactly as far as it is meant to be, whatever the frame rate
+    const hit = (1 - Math.exp(-MOVE.shoveEnd * dt)) / MOVE.shoveEnd;
+    const dx = (vx * wade + (f ? f.dx * push : 0)) * dt + this.shoved.x * hit, dz = (vz * wade + (f ? f.dz * push : 0)) * dt + this.shoved.y * hit;
+    this.shoved.multiplyScalar(Math.exp(-MOVE.shoveEnd * dt));
     let stopped = false;
     // in short pieces, so that nobody is fast enough to skip a thin wall
     const parts = Math.max(1, Math.ceil(Math.hypot(dx, dz) / MOVE.stride));
@@ -242,6 +256,7 @@ export class Motor {
         else {
           goX = false;
           stopped = true;
+          this.shoved.x = 0;
           this.vel.x = THREE.MathUtils.clamp(vx, -MOVE.lean, MOVE.lean);
         }
       }
@@ -250,6 +265,7 @@ export class Motor {
         else {
           goZ = false;
           stopped = true;
+          this.shoved.y = 0;
           this.vel.y = THREE.MathUtils.clamp(vz, -MOVE.lean, MOVE.lean);
         }
       }

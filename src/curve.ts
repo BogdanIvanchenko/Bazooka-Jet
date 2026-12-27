@@ -101,16 +101,3 @@ function bends(points: Pt[], step: number, from = 0, to = points.length - 1): Pt
   }
   return fine;
 }
-
-/** Distance from a point to a line of points, and the number of the nearest one. */
-export function toLine(pts: Pt[], x: number, z: number): [dist: number, at: number] {
-  let best = Infinity, at = 0;
-  pts.forEach((p, i) => {
-    const d = Math.hypot(p[0] - x, p[1] - z);
-    if (d < best) {
-      best = d;
-      at = i;
-    }
-  });
-  return [best, at];
-}
