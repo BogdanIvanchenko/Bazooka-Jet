@@ -1,7 +1,7 @@
 import { TARGET_TYPES, targetShape, type TargetType } from './shapes';
 
 /**
- * What weapons, inventory, objects and characters can do. Set on the configurator page, saved in the
+ * What weapons, inventory, objects and characters can do, and how effects look. Set on the configurator page, saved in the
  * browser, and the same for all levels. In co-op everyone uses the settings of the one who
  * brought the level, or came first.
  */
@@ -20,6 +20,7 @@ export interface Config {
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number } };
 }
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
 export type RoleKey = (typeof ROLES)[number];
@@ -83,6 +84,17 @@ export const SECTIONS: SectionDef[] = [
     role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6, ...SAME }, 'All-rounder'),
     role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5, ...SAME }, 'Slow and tough'),
     role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2, ...SAME }, 'Fast and light'),
+  ] },
+  { key: 'effects', label: 'Effects', note: 'How things look. Nothing here changes damage.', items: [
+    { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
+      num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
+      { key: 'color', label: 'Colour', kind: 'color', start: '#ffc581' },
+      num('reach', 'Reach', 6.5, 1, 15, 0.5, '× blast radius', 'How far it gets. A grenade with a blast radius of 2.6 m and a reach of 6.5 lights up 17 m around it'),
+      num('speed', 'Speed', 100, 10, 400, 5, '%', 'How fast the wave runs out. If it is slow, give it a longer duration too'),
+      num('life', 'Duration', 2.2, 0.2, 10, 0.1, 's', 'Until all of its light is gone'),
+      num('soft', 'Edge softness', 2, 0.1, 10, 0.1, 'm', 'Width of the soft edge in front'),
+      num('glow', 'Afterglow', 100, 0, 400, 5, '%', 'How brightly the ground glows on behind the front. At 0 only the front itself gives light'),
+    ] },
   ] },
 ];
 

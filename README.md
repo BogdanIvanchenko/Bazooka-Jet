@@ -64,6 +64,7 @@ These are the defaults; the configurator changes them.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
 - **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
   checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
+- **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.
@@ -356,7 +357,7 @@ exported level to change it.
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
-- **Light of explosions**: `src/shockwave.ts`, a part of the light of all Lambert materials (`src/light.ts`). Its numbers are in `WAVE`.
+- **Light of explosions**: `src/shockwave.ts`, a part of the light of all Lambert materials (`src/light.ts`). Its settings are in the configurator.
 - **Explosions**: `src/blast.ts`. A fireball that rises and turns to smoke, burning pieces with trails and a ring of dust: up to
   12,000 cubes in one draw call, moved by the shader from the age of the blast alone. When it starts, the processor only works out where the
   28 burning pieces land, and the ground and walls around it. Many blasts at once, or less than 50 frames per second, mean fewer cubes each.

@@ -3844,7 +3844,7 @@ export class Editor {
           ['Export', 'Save the level as a file', () => this.exportFile()],
           ['Back to saved', 'The level as it was when you last pressed Save', () => this.backToSaved()],
           null,
-          ['Configurator', 'Weapons, inventory, objects, characters', () => this.configurator.open()],
+          ['Configurator', 'Weapons, inventory, objects, characters, effects', () => this.configurator.open()],
         ]), this.nameInput,
         this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
         gap(), this.undoBtn, this.redoBtn, gap(),
