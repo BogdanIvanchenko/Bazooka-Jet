@@ -38,7 +38,7 @@ export interface PlayerState {
   w: number; // weapon slot
   /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne */
   a: number;
-  k?: 1; // crouching
+  k?: 1 | 2; // crouching, crawling
   c?: number; // role
   f?: number; // flashlight: degrees up from straight down, if it is on
 }

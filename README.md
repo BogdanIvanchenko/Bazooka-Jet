@@ -18,11 +18,12 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | Input | Action |
 |---|---|
 | WASD / arrows | Move |
-| Mouse | Aim (the **X** is the crosshair; the faint line shows the line of fire) |
+| Mouse | Aim (the small dot; the thin line to it fades with the distance) |
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
+| X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
 | Left mouse (hold) | Fire the current gun |
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
@@ -126,17 +127,19 @@ the way it follows the ground without its bumps. It runs on the ground below a b
 **Baking.** *Bake into the ground* makes selected paths, bridges or rocks part of the sculpted ground. The opening under a bridge stays. *Raise*,
 *Lower*, *Smooth* and *Flat* then shape its top and *Hole* cuts through it, but the brushes don't reach what is under it. Only Undo turns it back.
 
-**Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch and a palm. Each has its own height, crown width, trunk, bare trunk, leaves (0 is a dead tree), bend, sway in the wind,
+**Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch and a palm. Each has its own height, crown width, trunk, bare trunk, *Branches* (how many), *Cascades* (how often they fork again), *Branch direction* (hanging to upright), leaves (0 is a dead tree), bend, sway in the wind,
 direction, voxel size and colours, and *New shape* grows another one with the same settings. Several selected trees can be set at once. A level holds up to 150.
-Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are is set in the configurator (*Objects*, *Trees*).
+Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are, and how strongly all of them react to the wind, is set in the configurator (*Objects*, *Trees*).
 Leaves between the camera and the player open up.
 
-**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away.
+**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch shows orange dots like a wall: drag one to move the patch there, a small one adds a dot, Shift+click removes one. While painting, *Move dots* shows them.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
 *Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
-pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 15,000 tufts, 600 m of wall.
+pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 40,000 tufts, 600 m of wall.
+
+**Erase.** Rubs out grass, rocks, walls or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
 
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
 away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
@@ -156,6 +159,7 @@ away. This light casts no shadows and goes through other walls; the 48 nearest l
 **Ground material.** With nothing selected, *Material* in the Level group sets what all of the ground is made of: soil, sand, rocks, Mars soil,
 Moon soil, swamp, or the metal floor. Each is a texture (see below) plus *Dunes*, *Stones*, *Craters* and *Pools*, which shape the ground for
 real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. *Fill pools with water* turns on murky water.
+Soil has grass on top: *Grass depth* (30 cm; also the lowest it goes under the baseline), *Grass up to* (1.5 m) and *Grass fade*, over which it thins out towards that height. Dig, and the soil shows. Other materials can have it too; it has two colours.
 Ground areas, sculpting and holes work on top of it. From 1.5 m below the baseline (`ROCK_DEPTH` in `src/terrain.ts`) all ground is rock, whatever the
 material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it. In play, nothing from there down can be shot
 away, which also saves weak computers work. In the editor the ground can still be dug as deep as before, with pits and tunnels.

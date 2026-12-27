@@ -48,7 +48,7 @@ export function even(v: number[], r: number): number[] {
 }
 
 /** The few points a hand-drawn line needs to be drawn as a smooth curve, without its jitter. */
-export function curvePoints(raw: Pt[], most: number): Pt[] {
+export function curvePoints(raw: Pt[], most: number, eps = 0.3): Pt[] {
   const pts = spread(raw, 0.2);
   let xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
   for (let k = 0; k < 3; k++) {
@@ -56,7 +56,7 @@ export function curvePoints(raw: Pt[], most: number): Pt[] {
     zs = even(zs, 4);
   }
   const smooth = xs.map((x, i): Pt => [x, zs[i]]);
-  let eps = 0.3, out = simplify(smooth, eps);
+  let out = simplify(smooth, eps);
   while (out.length > Math.max(2, most)) out = simplify(smooth, (eps *= 1.5));
   return out;
 }

@@ -6,11 +6,13 @@ import { hash3 } from './voxel';
 /** Rocks or grass painted on the ground. What grows where depends only on this and what stands in the way. */
 export interface PatchDef {
   kind: 'rock' | 'grass';
-  strokes: Pt[][]; // the way of the brush
+  strokes: Pt[][]; // the ways of the brush: points of curves
+  nodes?: true; // these are few enough to be moved one by one
   r: number; // its radius, metres
   soft: number; // 0–1: how gradually it gets thinner towards the edge
   density: number; // per square metre
   size: number; // of the rocks across, or height of the grass, metres
+  thick: number; // of the blades of grass, metres
   vary: number; // how much sizes differ, 0–1
   color: string;
   color2: string;
@@ -27,6 +29,7 @@ export interface PatchDef {
 export interface LineDef {
   design: number; // number of the level's wall design
   points: Pt[];
+  from?: number; // metres of its pattern that are left out, as it was cut off a longer wall there
 }
 /** How drawn walls look. A change shows on all walls of the design. */
 export interface DesignDef {
@@ -41,15 +44,15 @@ export interface DesignDef {
   wear: number; // 0–1
 }
 
-export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [0.5, 25], rockSize: [0.2, 3], grassSize: [0.1, 1.5], reach: [0.3, 2], pace: [0.5, 6] } as const;
+export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 80], rockSize: [0.2, 3], grassSize: [0.1, 1.5], thick: [0.01, 0.15], reach: [0.3, 2], pace: [0.5, 6] } as const;
 /** How grass reacts to characters, unless it is set otherwise. */
 export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
-export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, cuts: 1000, lines: 100, linePoints: 80, rocks: 400, grass: 15000, wall: 600 } as const;
+export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 400, grass: 40000, wall: 600 } as const;
 
 export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'rock'
-  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
-  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...REACT });
+  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, thick: 0.03, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
+  : { kind, r: 2, soft: 0.5, density: 22, size: 0.45, thick: 0.03, vary: 0.6, color: '#3a4d22', color2: '#8c9a4c', sway: 0.4, ...REACT });
 export const defaultDesigns = (): DesignDef[] => [
   { kind: 'brick', name: 'Brick', h: 2.4, t: 0.5, size: 0.6, color: '#8a4632', color2: '#a9603f', joint: '#6e675e', wear: 0.2 },
   { kind: 'stone', name: 'Stone', h: 1.6, t: 0.7, size: 0.7, color: '#5d6067', color2: '#8d9096', joint: '#3c3a38', wear: 0.35 },
@@ -66,7 +69,10 @@ export interface Spot {
 
 const ease = (t: number) => t * t * (3 - 2 * t);
 const spots = new WeakMap<PatchDef, { key: string; list: Spot[] }>();
-export const patchKey = (p: PatchDef) => JSON.stringify([p.r, p.soft, p.density, p.size, p.vary, p.seed, p.strokes.length, p.strokes.at(-1)?.length, p.strokes[0]?.[0], p.cuts.length, p.cuts.at(-1)]);
+export const patchKey = (p: PatchDef) => JSON.stringify([p.r, p.soft, p.density, p.size, p.vary, p.seed, p.strokes, p.cuts.length, p.cuts.at(-1)]);
+
+/** The way a brush stroke of a patch goes. */
+export const strokeCurve = (p: PatchDef, s: Pt[]): Pt[] => (s.length > 1 ? sampleCurve(s, Math.min(0.5, Math.max(0.2, p.r / 4))) : s);
 
 /** Where everything of a patch is, `half` metres around the middle of the level at most. */
 export function patchSpots(p: PatchDef, half: number): Spot[] {
@@ -75,7 +81,7 @@ export function patchSpots(p: PatchDef, half: number): Spot[] {
   // one in every square of a grid, at a random place in it
   const step = 1 / Math.sqrt(p.density), near = new Map<number, number>(), W = 4096;
   const place = (ix: number, iz: number): Pt => [(ix + 0.08 + 0.84 * hash3(ix, 1, iz, p.seed)) * step, (iz + 0.08 + 0.84 * hash3(ix, 2, iz, p.seed)) * step];
-  for (const s of p.strokes) s.forEach((b, i) => {
+  for (const s of p.strokes.map((q) => strokeCurve(p, q))) s.forEach((b, i) => {
     const a = s[Math.max(0, i - 1)], dx = b[0] - a[0], dz = b[1] - a[1], len = dx * dx + dz * dz, R = p.r + step;
     for (let iz = Math.floor((Math.min(a[1], b[1]) - R) / step); iz <= Math.floor((Math.max(a[1], b[1]) + R) / step); iz++)
       for (let ix = Math.floor((Math.min(a[0], b[0]) - R) / step); ix <= Math.floor((Math.max(a[0], b[0]) + R) / step); ix++) {
@@ -140,7 +146,7 @@ const built = new Map<string, WallPiece>();
 
 /** Makes the voxels of a drawn wall. Where it crosses one that was there first (`taken`), that one stays. */
 export function wallPieces(line: number, l: LineDef, d: DesignDef, res: number, ground: (x: number, z: number) => number, taken: Set<number>): WallPiece[] {
-  const v = 1 / res, curve = lineCurve(l, v), half = Math.max(d.t, 2 * v) / 2, m = curve.length, R = Math.ceil(half * res) + 1;
+  const v = 1 / res, curve = lineCurve(l, v), half = Math.max(d.t, 2 * v) / 2, m = curve.length, off = Math.round((l.from ?? 0) * res), R = Math.ceil(half * res) + 1;
   // it follows the ground in whole voxels, without its smallest bumps
   const at = curve.map(([x, z]) => ground(x, z)), sums = [0];
   for (const y of at) sums.push(sums[sums.length - 1] + y);
@@ -169,7 +175,7 @@ export function wallPieces(line: number, l: LineDef, d: DesignDef, res: number, 
     taken.add(k);
     groups[Math.min(count - 1, Math.floor((c.i * count) / m))].push(c);
   }
-  const look = JSON.stringify([d.kind, d.h, d.t, d.size, d.color, d.color2, d.joint, d.wear, res]);
+  const look = JSON.stringify([off, d.kind, d.h, d.t, d.size, d.color, d.color2, d.joint, d.wear, res]);
   const out: WallPiece[] = [];
   for (const g of groups) {
     if (!g.length) continue;
@@ -189,7 +195,7 @@ export function wallPieces(line: number, l: LineDef, d: DesignDef, res: number, 
     if (!p) {
       const nx = x1 - x0 + 1, nz = z1 - z0 + 1, tall = Math.max(2, Math.round(d.h * res)), ny = y1 + tall - y0, cells = new Uint32Array(nx * ny * nz), skin = half - v;
       for (const c of g) for (let y = y0; y < floor[c.i] + tall; y++)
-        cells[c.x - x0 + nx * (c.z - z0 + nz * (y - y0))] = wallVoxel(d, res, c.i, y - floor[c.i], tall, c.d > skin && half > 1.6 * v, hash3(c.x, y, c.z, 3));
+        cells[c.x - x0 + nx * (c.z - z0 + nz * (y - y0))] = wallVoxel(d, res, c.i + off, y - floor[c.i], tall, c.d > skin && half > 1.6 * v, hash3(c.x, y, c.z, 3));
       p = { line, nx, ny, nz, cells, x: x0, y: y0, z: z0 };
       if (built.size > 1500) built.clear();
       built.set(key, p);

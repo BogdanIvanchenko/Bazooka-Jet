@@ -83,9 +83,12 @@ export class Arrows {
 export class Dots {
   readonly group = new THREE.Group();
   private at: THREE.Vector3[] = [];
+  private mids: boolean[] = [];
 
-  show(points: THREE.Vector3[], camera: THREE.Camera, hot: number | null) {
+  /** `mids` says which are the smaller ones. */
+  show(points: THREE.Vector3[], mids: boolean[], camera: THREE.Camera, hot: number | null) {
     this.at = points;
+    this.mids = mids;
     while (this.group.children.length < points.length) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), new THREE.MeshBasicMaterial({ depthTest: false, transparent: true }));
       m.renderOrder = 955;
@@ -94,7 +97,7 @@ export class Dots {
     this.group.children.forEach((c, i) => {
       c.visible = i < points.length;
       if (!c.visible) return;
-      const mid = i % 2 === 1, mat = (c as THREE.Mesh).material as THREE.MeshBasicMaterial;
+      const mid = mids[i], mat = (c as THREE.Mesh).material as THREE.MeshBasicMaterial;
       c.position.copy(points[i]);
       c.scale.setScalar(camera.position.distanceTo(points[i]) * (mid ? 0.0045 : 0.008) * (hot === i ? 1.4 : 1));
       mat.color.set(hot === i ? HOT : mid ? 0xffc78e : 0xff9a3c);
@@ -104,7 +107,7 @@ export class Dots {
   pick(mouse: THREE.Vector2, toScreen: (p: THREE.Vector3) => THREE.Vector2): number | null {
     let best: number | null = null, bestD = 12;
     this.at.forEach((p, i) => {
-      const d = toScreen(p).distanceTo(mouse) + (i % 2 ? 3 : 0);
+      const d = toScreen(p).distanceTo(mouse) + (this.mids[i] ? 3 : 0);
       if (d < bestD) {
         bestD = d;
         best = i;

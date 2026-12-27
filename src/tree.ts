@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CONFIG, onConfig } from './config';
 import { cut, cutaway } from './cutaway';
 import { AIR } from './grass';
 import { noise } from './paint';
@@ -15,6 +16,9 @@ export interface TreeLook {
   trunk: number; // thickness of the trunk near the ground
   bare: number; // how much of the height has no leaves, 0–1
   leaves: number; // how dense they are, 0–1; 0 = none
+  branches: number; // how many there are, 0–1
+  forks: number; // how often they branch again, 1–4
+  rise: number; // the way they grow: degrees up from level
   bend: number; // how crooked the trunk is, 0–1
   sway: number; // how much it moves in the wind, 0–1
   voxel: number; // size of the voxels, metres; big trees get bigger ones, see treeVoxel
@@ -32,18 +36,18 @@ export interface TreeDef extends TreeLook {
   y?: number;
 }
 
-export const TREE = { h: [1, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], most: 150, seeds: 999, voxels: [0.08, 0.1, 0.125, 0.167, 0.25] } as const;
+export const TREE = { h: [1, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], forks: [1, 4], rise: [-40, 75], most: 150, seeds: 999, voxels: [0.0625, 0.08, 0.1, 0.125, 0.167, 0.25] } as const;
 export const TREE_NAMES: Record<TreeType, string> = { oak: 'Oak', pine: 'Pine', birch: 'Birch', palm: 'Palm' };
 const START: Record<TreeType, Omit<TreeLook, 'type' | 'seed' | 'turn'>> = {
-  oak: { h: 5.5, w: 5, trunk: 0.55, bare: 0.35, leaves: 0.7, bend: 0.3, sway: 0.4, voxel: 0.125, leaf: '#35591f', leaf2: '#7c9c3a', bark: '#4a3524', bark2: '#73563a' },
-  pine: { h: 6.5, w: 3.4, trunk: 0.36, bare: 0.16, leaves: 0.7, bend: 0.05, sway: 0.3, voxel: 0.125, leaf: '#1d4031', leaf2: '#4c7a50', bark: '#4b3022', bark2: '#7a5138' },
-  birch: { h: 6, w: 3, trunk: 0.25, bare: 0.38, leaves: 0.55, bend: 0.25, sway: 0.6, voxel: 0.125, leaf: '#6f9a2e', leaf2: '#c3cf55', bark: '#e6e2d8', bark2: '#2e2b2a' },
-  palm: { h: 5, w: 4.6, trunk: 0.3, bare: 0, leaves: 0.6, bend: 0.5, sway: 0.7, voxel: 0.1, leaf: '#3a7a2c', leaf2: '#92b648', bark: '#7b5f43', bark2: '#a98d68' },
+  oak: { h: 6, w: 5.6, trunk: 0.5, bare: 0.28, leaves: 0.6, branches: 0.5, forks: 3, rise: 25, bend: 0.4, sway: 0.5, voxel: 0.1, leaf: '#2b3b1a', leaf2: '#66743a', bark: '#3b3027', bark2: '#6a5a49' },
+  pine: { h: 7.5, w: 3.6, trunk: 0.3, bare: 0.14, leaves: 0.6, branches: 0.5, forks: 2, rise: -8, bend: 0.08, sway: 0.4, voxel: 0.1, leaf: '#22392a', leaf2: '#587a52', bark: '#3f2f26', bark2: '#74573f' },
+  birch: { h: 7, w: 3.4, trunk: 0.2, bare: 0.3, leaves: 0.5, branches: 0.5, forks: 3, rise: 45, bend: 0.3, sway: 0.7, voxel: 0.1, leaf: '#4b6326', leaf2: '#98a14a', bark: '#d8d4ca', bark2: '#2b2826' },
+  palm: { h: 5.5, w: 4.8, trunk: 0.26, bare: 0, leaves: 0.6, branches: 0.5, forks: 3, rise: 30, bend: 0.5, sway: 0.7, voxel: 0.08, leaf: '#2c5122', leaf2: '#748a3c', bark: '#65533f', bark2: '#94815f' },
 };
 export const defaultTree = (type: TreeType, seed = 1): TreeLook => ({ type, ...START[type], seed, turn: 0 });
 
 /** Voxels of a tree are at least this big, so that shooting at large ones stays quick. */
-export const treeVoxel = (t: TreeLook) => Math.max(t.voxel, Math.cbrt((t.h * t.w * t.w) / 130000));
+export const treeVoxel = (t: TreeLook) => Math.max(t.voxel, Math.cbrt((t.h * t.w * t.w) / 330000));
 
 /** In the colours of a tree: branches and leaves don't stop players, the trunk does. */
 export const SOFT = 0x2000000;
@@ -63,6 +67,14 @@ const ca = new THREE.Color(), cb = new THREE.Color();
 const mix = (a: string, b: string, t: number, shade: number) => ca.set(a).lerp(cb.set(b), Math.min(1, Math.max(0, t))).multiplyScalar(shade).getHex();
 const lerp = (a: P3, b: P3, t: number): P3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const OFF = 512, key = (x: number, y: number, z: number) => x + OFF + 1024 * (z + OFF) + 1048576 * (y + 64);
+
+/** What tells the kinds apart, but for palms. Angles in radians. */
+const GROWTH = {
+  /** limbs: how many; per: branches on a metre of them; thick: of the limbs, of the trunk; crook: how they zigzag; leaves: how many, and how far from the twig, metres */
+  oak: { limbs: [5, 14], per: 2.2, open: 0.85, thick: 0.4, crook: 0.95, leaves: 3.2, reach: 0.34, top: 0.72, thin: 0.42 },
+  birch: { limbs: [9, 24], per: 2.4, open: 0.65, thick: 0.3, crook: 0.4, leaves: 2.4, reach: 0.26, top: 0.97, thin: 0.2 },
+  pine: { limbs: [18, 80], per: 3.2, open: 0.95, thick: 0.17, crook: 0.18, leaves: 2.5, reach: 0.17, top: 0.985, thin: 0.12 },
+} as const;
 
 export function treeShape(t: TreeLook): TreeShape {
   const v = treeVoxel(t), cells = new Map<number, number>(), rnd = (k: number, n = 0) => hash3(k, n, 5, t.seed + 17);
@@ -104,15 +116,38 @@ export function treeShape(t: TreeLook): TreeShape {
     }
   };
   const low = t.bare * t.h, crown = t.h - low, half = t.w / 2;
-  /** A clump of leaves. Its colour gets lighter towards the top of the tree and of itself. */
-  const clump = (c: P3, r: number, tall: number, id: number) => {
-    fill([c[0] - r, c[1] - tall, c[2] - r], [c[0] + r, c[1] + tall, c[2] + r], (x, y, z, i, j, k) => {
-      const up = (y - c[1]) / tall, d = Math.hypot((x - c[0]) / r, up * (up < 0 ? 1.25 : 1), (z - c[2]) / r) + 0.5 * (noise(x * 1.9 + 40, y * 1.9 + 40, z * 1.9 + 40, t.seed + 3) - 0.5);
-      if (d > 0.95 || (d > 0.62 && hash3(i, j, k, t.seed) < 0.55 * (1.1 - t.leaves))) return null;
-      return leaf(0.3 * up + 0.35 * ((y - low) / crown) + 0.25 * rnd(id, 8), i, j, k) | SOFT;
-    });
+  let state = (t.seed + 1) * 7919;
+  /** The next of a row of random numbers, 0–1. */
+  const roll = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let q = Math.imul(state ^ (state >>> 15), 1 | state);
+    q = (q + Math.imul(q ^ (q >>> 7), 61 | q)) ^ q;
+    return ((q ^ (q >>> 14)) >>> 0) / 4294967296;
   };
-  const leaf = (light: number, i: number, j: number, k: number) => mix(t.leaf, t.leaf2, light + 0.45 * hash3(i, j, k, 9), 0.92 + 0.16 * hash3(i, j, k, 8));
+  const leaf = (light: number, shade: number, i: number, j: number, k: number) => mix(t.leaf, t.leaf2, light + 0.4 * hash3(i, j, k, 9), shade * (0.88 + 0.2 * hash3(i, j, k, 8))) | SOFT;
+  const twigWood = (i: number, j: number, k: number) => mix(t.bark, t.bark2, t.type === 'birch' ? 0.9 : 0.3 * hash3(i, j, k, 3), 0.85) | SOFT;
+  /** Leaves grow on twigs from voxel to voxel, so that they hold together, with gaps between them. */
+  const foliage = (twigs: P3[][], count: number, reach: number, down: number) => {
+    const deep = Math.max(2, Math.round(reach / v)), total = twigs.reduce((n, q) => n + q.length, 0), mid = low + crown / 2, axis = cell(stem(mid));
+    for (const twig of twigs) {
+      const tint = 0.3 * roll(), grown: [number, number, number, number][] = twig.map(([x, y, z]) => [x, y, z, 0]);
+      let left = Math.round((count * twig.length) / total + roll() - 0.5);
+      for (let tries = left * 7; left > 0 && tries > 0; tries--) {
+        const [x, y, z, far] = grown[Math.floor(roll() * grown.length)];
+        if (far >= deep) continue;
+        const way = roll(), side = Math.floor(roll() * 4);
+        const i = x + (way > down ? [1, -1, 0, 0][side] : 0), k = z + (way > down ? [0, 0, 1, -1][side] : 0), j = y + (way > down ? 0 : way < down * 0.62 ? -1 : 1);
+        if (cells.has(key(i, j, k))) continue;
+        const near = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].reduce((n, [a, b, c]) => n + Number(cells.has(key(i + a, j + b, k + c))), 0);
+        if (near > (roll() < 0.4 ? 3 : 2)) continue;
+        // dark inside the crown, light outside and on top
+        const out = Math.min(1, Math.hypot(((i - axis[0]) * v) / half, ((j + 0.5) * v - mid) / (crown / 2), ((k - axis[2]) * v) / half)), high = ((j + 0.5) * v - low) / crown;
+        put(i, j, k, leaf(tint + 0.3 * out * high, 0.5 + 0.45 * out * out + 0.2 * high, i, j, k));
+        grown.push([i, j, k, far + 1]);
+        left--;
+      }
+    }
+  };
 
   // the trunk, a curve
   const spin = (t.turn * Math.PI) / 180, round = (a: number, r: number): [number, number] => [Math.cos(a - spin) * r, Math.sin(a - spin) * r];
@@ -128,84 +163,87 @@ export function treeShape(t: TreeLook): TreeShape {
     for (let i = 0; i < n; i++) wood(stem((i / n) * top), stem(((i + 1) / n) * top), thick((i / n) * top), thick(((i + 1) / n) * top), false);
   };
 
-  if (t.type === 'pine') {
-    const gap = Math.max(3 * v, Math.min(0.85, crown / 5)), n = Math.max(2, Math.round(crown / gap)), points = 7 + Math.floor(rnd(2) * 4);
+  const UP = new THREE.Vector3(0, 1, 0), rise = (t.rise * Math.PI) / 180;
+  if (t.type === 'palm') {
+    const top = Math.max(t.h * 0.6, t.h - half * 0.35), c = stem(top), n = Math.round(7 + 26 * t.branches);
     if (t.leaves) for (let q = 0; q < n; q++) {
-      // cones on top of each other; the rim of each has points that hang down
-      const s = q / n, y0 = low + s * crown, r = half * (1 - s) ** 0.85 * (0.9 + 0.2 * rnd(q, 3)) + 1.2 * v, tall = Math.min(t.h + v - y0, (crown / n) * (1.25 + 0.75 * t.leaves)), a0 = rnd(q, 4) * 6.28 - spin, c = stem(y0);
-      fill([c[0] - r, y0 - 0.3 * r, c[2] - r], [c[0] + r, y0 + tall, c[2] + r], (x, y, z, i, j, k) => {
-        const d = Math.hypot(x - c[0], z - c[2]), star = 0.8 + 0.2 * Math.cos((Math.atan2(z - c[2], x - c[0]) + a0) * points), wide = d / (r * star);
-        const up = (y - y0 + 0.24 * r * wide * wide) / tall; // the branches hang
-        if (up < 0 || up >= 1 || wide > (1 - up) ** 0.8 || (wide > (1 - up) ** 0.8 - 0.3 && hash3(i, j, k, t.seed) < 0.6 * (1.05 - t.leaves))) return null;
-        return leaf(0.75 * wide * wide + 0.15 * s - 0.15, i, j, k) | SOFT;
-      });
-    }
-    stand(t.h - (t.leaves ? Math.min(0.5, crown * 0.12) : 0), 0.2);
-    if (t.leaves < 0.25) for (let q = 0; q < n * 4; q++) {
-      const s = (q + rnd(q, 5)) / (n * 4), y = low + s * crown * 0.92, [x, z] = round(q * 2.4 + rnd(q, 6), half * (1 - s) * 0.85), c = stem(y);
-      wood(c, [c[0] + x, y - 0.1 * half, c[2] + z], t.trunk * 0.12 * (1 - s), 0, true);
-    }
-  } else if (t.type === 'palm') {
-    const top = Math.max(t.h * 0.6, t.h - half * 0.3), c = stem(top), n = Math.round(5 + 11 * t.leaves);
-    if (t.leaves) for (let q = 0; q < n; q++) {
-      const a = (q / n) * 6.283 + (rnd(q, 1) - 0.5) * 0.5, long = half * (0.85 + 0.25 * rnd(q, 2)), rise = 0.35 + 0.75 * rnd(q, 3), fall = 0.95 + 0.5 * rnd(q, 4) + 0.6 * (rise - 0.35);
-      const [dx, dz] = round(a, 1), at = (s: number): P3 => [c[0] + dx * long * s * (1 - 0.12 * s), c[1] + long * (rise * s - fall * s * s), c[2] + dz * long * s * (1 - 0.12 * s)];
-      const steps = Math.ceil(long / v), tint = 0.25 * rnd(q, 5);
+      // rings of fronds on top of each other; those of the lowest one are dry
+      const ring = q % t.forks, up = t.forks > 1 ? 1 - ring / (t.forks - 1) : 0.5, dry = t.forks > 2 && up === 0 ? 0.7 : 0;
+      const a = q * 2.4 + 0.5 * roll(), long = half * (0.95 + 0.25 * roll()) * (1 - 0.15 * dry), [dx, dz] = round(a, 1);
+      const steps = Math.ceil(long / v), tint = 0.25 * roll();
+      let angle = rise + (up - 0.5) * 1.5 + 0.2 * (roll() - 0.5), p: P3 = [...c];
+      const fall = (1.5 + 0.7 * roll()) / steps, paint = (light: number, i: number, j: number, k: number) => (dry ? mix(t.bark, t.leaf2, 0.3 * hash3(i, j, k, 9) + 0.2, 0.85) | SOFT : leaf(light, 0.62 + 0.3 * up + 0.1 * tint, i, j, k));
       for (let i = 0; i < steps; i++) {
-        const s = i / steps, p = at(s), e = at((i + 1) / steps);
-        const wide = half * 0.3 * Math.sin(Math.PI * Math.min(1, 0.1 + s * 0.9)) ** 0.7;
-        // leaflets on both sides, pointing outwards and down
-        if (s > 0.08 && i % (t.leaves > 0.8 ? 3 : 2) !== 1) for (const side of [-1, 1])
-          line(p, [p[0] - dz * side * wide + dx * wide * 0.5, p[1] - wide * 0.55, p[2] + dx * side * wide + dz * wide * 0.5], (u, x, y, z) => leaf(0.1 + tint + 0.35 * u, x, y, z));
-        line(p, e, (_u, x, y, z) => leaf(0.4 + tint, x, y, z));
+        const s = i / steps, e: P3 = [p[0] + dx * Math.cos(angle) * v, p[1] + Math.sin(angle) * v, p[2] + dz * Math.cos(angle) * v];
+        angle -= fall * (0.4 + 1.2 * s) * (angle < -1.4 ? 0 : 1);
+        const wide = half * 0.3 * Math.sin(Math.PI * Math.min(1, 0.12 + s * 0.88)) ** 0.8;
+        // narrow leaflets on both sides, slanted outwards, hanging
+        if (s > 0.12) for (const side of [-1, 1]) if ((i + (side > 0 ? 1 : 0)) % 2 === 0 && roll() < 0.35 + 0.75 * t.leaves) {
+          const w = wide * (0.75 + 0.35 * roll());
+          line(p, [p[0] - dz * side * w + dx * w * 0.7, p[1] - w * (0.35 + 0.6 * roll()), p[2] + dx * side * w + dz * w * 0.7], (u, x, y, z) => paint(tint + 0.35 * u, x, y, z));
+        }
+        line(p, e, (_u, x, y, z) => paint(0.55 + tint, x, y, z));
+        p = e;
       }
     }
     stand(top + v, 0.62);
-    if (t.leaves) for (let q = 0; q < 4; q++) { // coconuts
-      const [x, z] = round(q * 1.7 + rnd(3), t.trunk * 0.4 + 0.8 * v), r = Math.max(0.12, 1.1 * v), p: P3 = [c[0] + x, top - r, c[2] + z];
-      fill([p[0] - r, p[1] - r, p[2] - r], [p[0] + r, p[1] + r, p[2] + r], (a, b, d, i, j, k) => (Math.hypot(a - p[0], b - p[1], d - p[2]) > r ? null : mix('#4a2f1c', '#6e4a2c', hash3(i, j, k, 4), 1) | SOFT));
+    if (t.leaves) for (let q = 0; q < 5; q++) { // coconuts
+      const [x, z] = round(q * 1.3 + rnd(3), t.trunk * 0.4 + 0.8 * v), r = Math.max(0.1, 1.1 * v), p: P3 = [c[0] + x, top - r, c[2] + z];
+      fill([p[0] - r, p[1] - r, p[2] - r], [p[0] + r, p[1] + r, p[2] + r], (a, b, d, i, j, k) => (Math.hypot(a - p[0], b - p[1], d - p[2]) > r ? null : mix('#3d2a1c', '#5c422c', hash3(i, j, k, 4), 1) | SOFT));
     }
-  } else {
-    const oak = t.type === 'oak', n = oak ? 15 : 17, ends: P3[] = [];
-    const size = 0.75 + 0.35 * t.leaves;
-    for (let q = 0; q < n; q++) {
-      const s = (q + 0.5) / n, a = q * 2.4 + rnd(q, 1) * 1.1;
-      let p: P3, r: number, tall: number;
-      if (oak) {
-        // clumps all over a ball
-        const up = 1 - 1.75 * s, out = Math.sqrt(Math.max(0, 1 - up * up)) * 0.63 * (0.88 + 0.24 * rnd(q, 2)), [x, z] = round(a, out * half);
-        const y = low + crown * (0.5 + 0.31 * up * (0.9 + 0.2 * rnd(q, 3))), c = stem(y);
-        r = half * 0.44 * (0.85 + 0.35 * rnd(q, 4)) * size;
-        tall = Math.min(crown * 0.24, r * 0.9) * (0.9 + 0.2 * rnd(q, 5));
-        p = [c[0] + x, Math.min(y, t.h - tall * 0.9), c[2] + z];
-      } else {
-        // small ones around the trunk, most of them in the middle
-        const y = low + crown * (0.1 + 0.82 * s), out = 0.68 * Math.sin(Math.PI * (0.16 + 0.78 * s)) ** 0.8 * (0.75 + 0.35 * rnd(q, 2)), [x, z] = round(a, out * half), c = stem(y);
-        r = half * 0.42 * (0.8 + 0.4 * rnd(q, 4)) * size * (1.1 - 0.35 * s);
-        tall = Math.min(crown * 0.16, r * 1.15);
-        p = [c[0] + x, Math.min(y, t.h - tall * 0.9), c[2] + z];
-      }
-      ends.push(p);
-      if (t.leaves) clump(p, Math.max(r, 1.6 * v), Math.max(tall, 1.6 * v), q);
-    }
-    if (t.leaves && oak) {
-      const c = stem(low + crown * 0.52);
-      clump(c, half * 0.6 * size, crown * 0.34, 99);
-    }
-    const top = oak ? low + crown * 0.62 : t.h - 0.08 * crown;
-    ends.forEach((p, q) => {
-      const from = oak ? Math.max(low * 0.8, Math.min(top, p[1] - 0.55 * Math.hypot(p[0], p[2]) - 0.1 * crown)) : Math.max(low * 0.9, Math.min(top, p[1] - 0.8 * Math.hypot(p[0], p[2])));
-      const a = stem(from), mid = lerp(a, p, 0.5), r = t.trunk * (oak ? 0.21 : 0.15) * (0.8 + 0.4 * rnd(q, 7));
-      mid[1] += 0.05 * crown;
-      wood(a, mid, r, r * 0.7, true);
-      wood(mid, p, r * 0.7, r * 0.3, true);
-      if (t.leaves < 0.3) for (let e = 0; e < 3; e++) { // twigs show then
-        const [x, z] = round(rnd(q * 3 + e, 9) * 6.28, half * 0.3);
-        wood(lerp(mid, p, 0.3 + 0.35 * e), [p[0] + x, p[1] + crown * 0.1 * rnd(q, e), p[2] + z], r * 0.3, 0, true);
-      }
-    });
-    stand(top, oak ? 0.5 : 0.25);
+    return dense(cells, v);
   }
+
+  const kind = t.type, g = GROWTH[kind], twigs: P3[][] = [], most = t.h - v;
+  /** A branch with all that grows on it. */
+  const branch = (from: P3, way: THREE.Vector3, len: number, r: number, level: number) => {
+    const n = Math.max(2, Math.ceil(len / (3 * v))), roof = most - 0.16 * crown * roll(), d = way.clone(), pts: P3[] = [from], ways = [d.clone()], own: P3[] = [], crook = (g.crook * (0.4 + 1.2 * t.bend)) / Math.sqrt(n);
+    for (let i = 0; i < n; i++) {
+      const s = i / n, a = pts[i];
+      d.x += crook * (roll() - 0.5) * 2;
+      d.z += crook * (roll() - 0.5) * 2;
+      d.y += crook * (roll() - 0.5) * 1.4 + (kind === 'oak' ? 0.3 : kind === 'pine' ? (level > 1 ? -0.3 : s < 0.6 ? -0.45 : 0.9) : level > 1 ? -1.9 : -0.35) / n;
+      d.normalize();
+      const b: P3 = [a[0] + (d.x * len) / n, a[1] + ((d.y * len) / n) * (d.y > 0 ? Math.min(1, Math.max(0, roof - a[1]) / (0.1 * crown)) : 1), a[2] + (d.z * len) / n], ra = r * (1 - 0.8 * s), rb = r * (1 - 0.8 * (s + 1 / n));
+      if (ra > 0.7 * v) wood(a, b, ra, rb, true);
+      const bare = level < t.forks && s < 0.55;
+      line(a, b, (_u, x, y, z) => {
+        if (!bare && (level > 1 || s > 0.3)) own.push([x, y, z]);
+        return ra > 0.7 * v ? bark((x + 0.5) * v, (y + 0.5) * v, (z + 0.5) * v, a, x, y, z) : twigWood(x, y, z);
+      });
+      pts.push(b);
+      ways.push(d.clone());
+    }
+    if (own.length) twigs.push(own);
+    if (level >= t.forks || len < 4 * v) return;
+    const count = Math.max(2, Math.round(Math.min(len, 3) * g.per * (0.45 + 1.1 * t.branches) * (level > 1 ? 0.9 : 1)));
+    for (let c = 0; c < count; c++) {
+      const s = 0.22 + (0.74 * (c + roll())) / count, i = Math.min(n - 1, Math.floor(s * n)), w = ways[i + 1], turn = kind === 'pine' ? (c & 1 ? 1 : -1) * Math.PI / 2 + 0.3 * (roll() - 0.5) : c * 2.4 + roll();
+      // sideways from this branch; those of a pine lie in one plane
+      const flat = new THREE.Vector3().crossVectors(w, UP);
+      if (flat.lengthSq() < 0.01) flat.set(1, 0, 0);
+      const out = flat.normalize().applyAxisAngle(w, kind === 'pine' ? (turn > 0 ? 0 : Math.PI) + 0.25 * (roll() - 0.5) : turn), open = g.open * (0.8 + 0.4 * roll());
+      const dir = w.clone().multiplyScalar(Math.cos(open)).addScaledVector(out, Math.sin(open)).normalize();
+      branch(lerp(pts[i], pts[i + 1], s * n - i), dir, len * (0.62 - 0.36 * s) * (0.8 + 0.4 * roll()), r * (1 - 0.75 * s) * 0.6, level + 1);
+    }
+  };
+  const [few, many] = g.limbs, size = Math.min(1.4, Math.max(0.6, crown / 5)), n = Math.max(3, Math.round((few + (many - few) * t.branches) * (kind === 'oak' ? 1 : size)));
+  for (let q = 0; q < n; q++) {
+    const s = (q + 0.5 * roll()) / n, y = low + crown * (kind === 'oak' ? 0.68 * s : 0.95 * s), high = Math.min(1, Math.max(0, (y - low) / crown));
+    // the higher, the steeper
+    const up = kind === 'oak' ? rise + (1.35 - rise) * s ** 1.7 : kind === 'birch' ? rise + (1.3 - rise) * high ** 2.2 : rise + (0.8 - rise) * high ** 4, el = Math.max(-1.2, Math.min(1.5, up + 0.25 * (roll() - 0.5)));
+    const wide = kind === 'oak' ? 0.86 + 0.2 * Math.sin(Math.PI * s) : kind === 'birch' ? Math.sin(Math.PI * (0.22 + 0.7 * high)) ** 0.8 : (1 - high) ** 0.85 + 0.05;
+    const len = Math.min((half * wide * (0.85 + 0.25 * roll())) / Math.max(0.35, Math.cos(el)), ((t.h - y) / Math.max(0.12, Math.sin(el))) * 0.97), [x, z] = round(q * 2.4 + 0.5 * roll(), Math.cos(el));
+    branch(stem(y), new THREE.Vector3(x, Math.sin(el), z), Math.max(2 * v, len), t.trunk * g.thick * (1 - 0.6 * high), 1);
+  }
+  const top = low + crown * g.top;
+  stand(top, g.thin);
+  if (kind === 'pine') twigs.push(Array.from({ length: 6 }, (_, i) => cell(stem(top - i * v))));
+  if (kind === 'oak') for (let q = 0; q < 6; q++) { // its roots
+    const a = q * 1.05 + 0.6 * roll(), r = t.trunk / 2, [x, z] = round(a, r * (2 + 0.9 * roll()));
+    wood([0, r * 0.9, 0], [x, -0.05, z], r * 0.5, r * 0.18, false);
+  }
+  if (t.leaves) foliage(twigs, Math.min(17000, (g.leaves * 1.5 * t.leaves ** 1.2 * Math.PI * half * crown) / (v * v)), g.reach, kind === 'oak' ? 0.4 : kind === 'birch' ? 0.62 : 0.3);
   return dense(cells, v);
 }
 
@@ -240,16 +278,28 @@ function dense(cells: Map<number, number>, v: number): TreeShape {
 /** Trees between the camera and the player are drawn with a hole in them, like `cut` does it for tunnels. */
 export const treeCut = { at: cut.at, y: { value: 0 }, r: { value: 0 } };
 
-/** Everything of a tree leans with the wind, more the higher it is: `aSway` says how much. */
+/** How strongly all trees answer to the wind. */
+const wind = { value: 1 };
+onConfig(() => (wind.value = CONFIG.objects.tree.wind / 100));
+
+/**
+ * Trees in the wind. `aSway.x` says how high up a vertex is: the whole tree leans and rocks.
+ * `aSway.y` says how far out on the branches: these go up and down on their own, and the leaves flutter.
+ */
 function swaying<T extends THREE.Material>(mat: T): T {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase });
-    s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
-      vec2 root = modelMatrix[3].xz, dir = uBreeze.xy;
-      float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x));
+    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uTree: wind });
+    s.vertexShader = `uniform vec4 uBreeze; uniform float uGust, uTree; attribute vec2 aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec2 root = modelMatrix[3].xz, dir = uBreeze.xy, across = vec2(-dir.y, dir.x), sway = aSway * uTree;
+      float down = dot(root, dir), side = dot(root, across);
       float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.4 * sin(down * 1.3 + side * 1.9 - uGust * 2.2);
-      transformed.xz += aSway * (dir * (uBreeze.z * 0.25 + uBreeze.w * 0.55 * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.22 * sin(side + down * 0.7 - uGust * 1.6));
-      transformed += aSway * uBreeze.w * 0.09 * sin(position.yzx * 2.7 - uGust * 5.0);`);
+      transformed.xz += sway.x * (dir * (uBreeze.z * 0.45 + uBreeze.w * 0.95 * wave) + across * uBreeze.w * 0.4 * sin(side + down * 0.7 - uGust * 1.6));
+      // gusts run through the crown
+      vec2 at = position.xz + root;
+      float gust = dot(at, dir) * 1.1 + dot(at, across) * 0.7 + position.y * 0.5, bough = sin(gust - uGust * 1.4) + 0.5 * sin(gust * 2.3 - uGust * 3.0);
+      transformed.y += sway.y * uBreeze.w * 0.42 * bough;
+      transformed.xz += sway.y * dir * (uBreeze.z * 0.12 + uBreeze.w * 0.4 * sin(gust * 1.3 - uGust * 2.0));
+      transformed += sway.y * uBreeze.w * 0.14 * sin(position.yzx * 5.0 - uGust * 7.0);`);
   };
   mat.customProgramCacheKey = () => 'tree-shadow';
   return mat;
@@ -259,8 +309,12 @@ export const treeShadow = swaying(new THREE.MeshDepthMaterial({ depthPacking: TH
 
 /** Tells the vertices of a tree how much they move. */
 export function addSway(geo: THREE.BufferGeometry, s: TreeShape, sway: number): THREE.BufferGeometry {
-  const p = geo.getAttribute('position'), out = new Float32Array(p.count), tall = s.ny * s.voxel - s.y;
-  for (let i = 0; i < p.count; i++) out[i] = sway * Math.max(0, (p.getY(i) - s.y) / tall) ** 1.6 * Math.min(2, tall / 4);
-  geo.setAttribute('aSway', new THREE.BufferAttribute(out, 1));
+  const p = geo.getAttribute('position'), out = new Float32Array(p.count * 2), tall = s.ny * s.voxel - s.y, wide = (Math.max(s.nx, s.nz) * s.voxel) / 2, big = Math.min(2, tall / 4);
+  for (let i = 0; i < p.count; i++) {
+    const h = Math.max(0, (p.getY(i) - s.y) / tall);
+    out[i * 2] = sway * h ** 1.6 * big;
+    out[i * 2 + 1] = sway * h ** 0.5 * Math.min(1, Math.hypot(p.getX(i) - s.x, p.getZ(i) - s.z) / wide) ** 1.3 * big;
+  }
+  geo.setAttribute('aSway', new THREE.BufferAttribute(out, 2));
   return geo;
 }

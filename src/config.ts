@@ -18,7 +18,7 @@ export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
-  objects: Record<ObjectType, { hp: number }>;
+  objects: Record<ObjectType, { hp: number }> & { tree: { wind: number } };
   characters: Record<RoleKey, RoleConfig>;
 }
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
@@ -33,7 +33,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('magazine', 'Magazine', c.magazine, 1, 200, 1, 'bullets'),
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
-const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = ''): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit)] });
+const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
@@ -66,7 +66,7 @@ export const SECTIONS: SectionDef[] = [
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
     hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
-    hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and wood break bit by bit. What is no longer held by the trunk falls'),
+    hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and wood break bit by bit. What is no longer held by the trunk falls', [num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
   ] },
   { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
     role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6 }, 'All-rounder'),

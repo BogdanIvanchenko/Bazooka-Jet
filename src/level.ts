@@ -4,6 +4,7 @@ import { VoxelTarget, type RemovedVoxel } from './voxel';
 import { VoxelWall, type WallMaterials } from './wall';
 import { glowMaterial, glowUniforms, type GlowPanel } from './glow';
 import { paintedShape } from './shapes';
+import { turfTexture } from './ground';
 import { applyPaint } from './paint';
 import { Flow } from './flow';
 import { Banks, Spray } from './foam';
@@ -190,6 +191,26 @@ export class Level {
     } })), this.flow);
   }
 
+  /** Hands the grass on the ground to its shader. */
+  private layTurf(t: Terrain) {
+    const u = this.floor.uniforms, g = t.def.ground;
+    t.grow();
+    u.uTops.value?.dispose();
+    u.uTops.value = null;
+    u.uTurfK.value.set(t.turf && g ? g.turf : 0, g?.turfTop ?? 0, g?.turfFade ?? 1);
+    if (!t.turf) return;
+    if (u.uTurf.value?.image.data !== t.turf.paint) {
+      u.uTurf.value?.dispose();
+      const p = new THREE.DataTexture(t.turf.paint, t.n, t.n);
+      p.colorSpace = THREE.SRGBColorSpace;
+      p.needsUpdate = true;
+      u.uTurf.value = p;
+    }
+    const tops = new THREE.DataTexture(t.turf.tops, t.n, t.n, THREE.RGFormat, THREE.HalfFloatType);
+    tops.needsUpdate = true;
+    u.uTops.value = tops;
+  }
+
   /** Rebuilds the ground and outer walls. The editor uses this alone, on a level without objects. */
   setTerrain(def: TerrainDef, sculpt = Sculpt.decode(def.sculpt), openTunnels = false) {
     for (const o of this.outer.children) (o as THREE.Mesh).geometry.dispose();
@@ -213,7 +234,8 @@ export class Level {
       own.needsUpdate = true;
       this.floor.uniforms.uOwn.value = own;
     }
-    applyPaint(this.floor.uniforms, def.ground ?? undefined);
+    this.layTurf(t);
+    applyPaint(this.floor.uniforms, def.ground ? (def.ground.turf ? turfTexture(def.ground) : def.ground) : undefined); // for what is around the arena
     this.floor.uniforms.uPlain.value = Number(!!def.ground);
     this.view = openTunnels ? t.opened() : t;
     this.ground.sync(this.view, !this.data.border);

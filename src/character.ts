@@ -10,7 +10,8 @@ export interface Pose {
   air: boolean;
   sprint: boolean;
   slide: boolean;
-  crouch: boolean;
+  low: number; // 1 crouches, 2 crawls
+  slope: number; // of the ground it lies on, radians
 }
 
 const { clamp, lerp: mix } = THREE.MathUtils;
@@ -67,6 +68,15 @@ const KNEEL: Posture = { hips: 0.48, back: -0.06, lean: 0.2, wide: 0.02, feet: [
 const JUMP: Posture = { hips: 0.94, back: 0, lean: 0.2, wide: 0.01, feet: [[0.24, 0.5, 0.25], [-0.3, 0.38, 0.95]] };
 const SLIDE: Posture = { hips: 0.2, back: -0.12, lean: -0.6, wide: 0.02, feet: [[0.7, 0.13, -1.05], [0.2, ANKLE, -0.05]] };
 
+/** Lying on the ground: the legs are drawn up one after the other, and the hips turn with them. */
+function crawl(u: number, m: number): Posture {
+  const leg = (k: number): Foot => {
+    const s = 0.5 + 0.5 * Math.sin(TURN * (u + k));
+    return [-1.12 + 0.34 * s * m, ANKLE - 0.035 + 0.02 * s * m, 1.75];
+  };
+  return { hips: 0.15, back: -0.3, lean: 1.2, wide: 0.07 + 0.05 * m, feet: [leg(0), leg(0.5)] };
+}
+
 /** Where the weapons are held, measured from the chest joint, and where the left hand is on them. `turn` is how far the left shoulder comes forward. */
 const HOLD = [
   { at: new THREE.Vector3(-0.115, 0.3, 0.2), left: new THREE.Vector3(0.01, 0, 0.27), tip: 0.64, turn: 0.42 },
@@ -94,6 +104,8 @@ export class Character {
   private moveK = 0;
   private crouchK = 0;
   private slideK = 0;
+  private crawlK = 0;
+  private tilt = 0; // of a lying body
   private airK = 0;
   private landed = 0; // knees give way after a jump
   private flying = 0; // seconds in the air
@@ -135,13 +147,6 @@ export class Character {
     const { chest, head } = this.bones;
     this.gear = [[], [mesh(GEAR.vest(), dark, chest), mesh(GEAR.helmet(), dark, head)], [mesh(GEAR.goggles(), steel, head), mesh(GEAR.pack(), dark, chest)]];
     this.setRole(0);
-
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.52, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6, depthWrite: false }),
-    );
-    ring.position.y = 0.02;
-    this.root.add(ring);
     this.pose(STAND);
   }
 
@@ -184,7 +189,7 @@ export class Character {
 
   /** Front end of the barrel, seen from the character. */
   private tip(): THREE.Vector3 {
-    return new THREE.Vector3(0, 0.05, HOLD[this.weapon].tip).applyQuaternion(this.gun.quaternion).add(this.gun.position).add(this.body.position);
+    return new THREE.Vector3(0, 0.05, HOLD[this.weapon].tip).applyQuaternion(this.gun.quaternion).add(this.gun.position).applyQuaternion(this.body.quaternion).add(this.body.position);
   }
 
   /** World position of the current gun's muzzle. */
@@ -207,7 +212,9 @@ export class Character {
     }
     const v = this.speed.length(), g = gaitAt(v);
     this.moveK = ease(this.moveK, p.moving && v > 0.3 ? 1 : 0, 12);
-    this.crouchK = ease(this.crouchK, p.crouch && !p.slide ? 1 : 0, 12);
+    this.crouchK = ease(this.crouchK, p.low === 1 && !p.slide ? 1 : 0, 12);
+    this.crawlK = ease(this.crawlK, p.low === 2 && !p.slide ? 1 : 0, 7);
+    this.tilt = ease(this.tilt, p.slope, 8);
     this.slideK = ease(this.slideK, p.slide ? 1 : 0, 16);
     if (p.air) this.flying += dt;
     else {
@@ -224,7 +231,7 @@ export class Character {
     // the hips turn the way it goes, or away from it to walk backwards
     let turn = Math.atan2(this.way.x, this.way.y);
     if (Math.abs(turn) > 1.75) turn -= Math.sign(turn) * Math.PI;
-    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (1 - this.slideK), 10);
+    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (1 - this.slideK) * (1 - this.crawlK), 10);
     if (ground) this.phase = (this.phase + dt / g.time) % 1;
 
     const k = this.crouchK, u = this.phase;
@@ -237,30 +244,34 @@ export class Character {
     let q = blend(blend(STAND, KNEEL, k), steps, this.moveK);
     q = blend(q, JUMP, this.airK * (1 - 0.35 * smooth((this.flying - 0.45) / 0.3)));
     q = blend(q, SLIDE, this.slideK);
+    q = blend(q, crawl(u, this.moveK), this.crawlK);
     this.stepOffset *= Math.exp(-14 * dt);
     this.kick = Math.max(0, this.kick - dt * 12);
-    const dip = this.landed * (1 - this.slideK) * (1 - k);
+    const dip = this.landed * (1 - this.slideK) * (1 - k) * (1 - this.crawlK);
     this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 }, u, breath);
     this.body.position.y = this.stepOffset;
+    this.body.rotation.x = -this.tilt * this.crawlK;
   }
 
   /** Puts all bones and the weapon where this posture has them. */
   private pose(q: Posture, u = 0, breath = 0) {
-    const b = this.bones, m = this.moveK * (1 - this.airK) * (1 - this.slideK), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
+    const b = this.bones, lie = this.crawlK, m = this.moveK * (1 - this.airK) * (1 - this.slideK) * (1 - lie), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
     const { x: wx, y: wz } = this.way, side = wx * this.moveK, ahead = mix(1, wz, this.moveK);
     const swing = m * mix(0.08, 0.17, run) * Math.cos(TURN * (u - 0.02)); // hips and shoulders turn against each other
     b.hips.position.set(0, q.hips, q.back);
-    b.hips.quaternion.setFromEuler(new THREE.Euler(q.lean * 0.3, this.hipTurn - swing * wz, m * 0.04 * Math.sin(TURN * u), 'YXZ'));
+    b.hips.quaternion.setFromEuler(new THREE.Euler(q.lean * mix(0.3, 1.2, lie), this.hipTurn - swing * wz + 0.16 * crawls, m * 0.04 * Math.sin(TURN * u), 'YXZ'));
     const from = (o: THREE.Object3D, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(o.quaternion).add(o.position);
     b.chest.position.copy(from(b.hips, 0, REST.chest[1] - REST.hips[1], 0));
-    const lean = q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean;
-    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn + this.hipTurn * 0.25 + swing * 0.8, -Math.max(0, q.lean) * side * 0.6, 'YXZ'));
+    const lean = mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
+    b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) + this.hipTurn * 0.25 + swing * 0.8 - 0.14 * crawls, -Math.max(0, q.lean) * side * 0.6 * (1 - lie), 'YXZ'));
     b.head.position.copy(from(b.chest, 0, REST.head[1] - REST.chest[1], 0));
     b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + lean * 0.15, -hold.turn * 0.15, 0, 'YXZ'));
 
     // the weapon points straight ahead, whatever the body does
     const bob = m * mix(0.006, 0.014, run) * Math.cos(2 * TURN * u) + breath * 0.003;
     this.gun.position.copy(hold.at).applyEuler(new THREE.Euler(lean, 0, 0)).add(b.chest.position);
+    // lying, it is held in front of the face
+    if (lie > 0.001) this.gun.position.lerp(new THREE.Vector3(-0.07 + 0.03 * crawls, 0.3, b.chest.position.z + (this.weapon ? 0.72 : 0.5) + 0.03 * Math.abs(crawls)), lie);
     this.gun.position.y += bob;
     this.gun.position.z -= this.kick * (this.weapon ? 0.05 : 0.035);
     this.gun.rotation.set(-this.kick * (this.weapon ? 0.12 : 0.03), 0, 0);
@@ -270,7 +281,7 @@ export class Character {
       const fore = i ? b.foreR : b.foreL, [x, y, z] = REST[i ? 'armR' : 'armL'];
       arm.position.copy(from(b.chest, x, y - REST.chest[1], z));
       const hand = (i ? GRIP : hold.left).clone().applyMatrix4(this.gun.matrix);
-      const [one, two] = bend(arm.position, hand, LENGTH.arm, LENGTH.fore, new THREE.Vector3(i ? -0.7 : 0.45, -1, 0));
+      const [one, two] = bend(arm.position, hand, LENGTH.arm, LENGTH.fore, new THREE.Vector3(i ? -0.7 : 0.45 + 0.35 * lie, -1 + 0.6 * lie, 0));
       arm.quaternion.setFromUnitVectors(ARM_WAY[i].arm, one);
       fore.position.copy(arm.position).addScaledVector(one, LENGTH.arm);
       fore.quaternion.setFromUnitVectors(ARM_WAY[i].fore, two);
@@ -283,7 +294,7 @@ export class Character {
       const [along, up, toes] = q.feet[i], out = (i ? -1 : 1) * (REST.thighL[0] + q.wide);
       thigh.position.copy(from(b.hips, i ? -REST.thighL[0] : REST.thighL[0], 0, 0));
       const to = new THREE.Vector3(out * cos + ax * along, up, -out * sin + az * along);
-      const knee = new THREE.Vector3(sin + (i ? -1 : 1) * 0.12 * cos, 0, cos - (i ? -1 : 1) * 0.12 * sin);
+      const knee = new THREE.Vector3(sin * (1 - lie) + (i ? -1 : 1) * mix(0.12, 1, lie) * cos, 0, cos * (1 - lie) - (i ? -1 : 1) * mix(0.12, 1, lie) * sin);
       const [one, two] = bend(thigh.position, to, LENGTH.thigh, LENGTH.shin, knee);
       aim(thigh, one, hinge);
       shin.position.copy(thigh.position).addScaledVector(one, LENGTH.thigh);

@@ -128,7 +128,7 @@ export class TreePiece extends VoxelPiece {
 const trees = new Map<string, { shape: TreeShape; geo: THREE.BufferGeometry }>();
 /** The model of a tree, made once. */
 export function treeModel(t: TreeLook) {
-  const { type, h, w, trunk, bare, leaves, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn } = t, key = [type, h, w, trunk, bare, leaves, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
+  const { type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn } = t, key = [type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
   let m = trees.get(key);
   if (m) trees.delete(key); // to the end: it was used last
   else {
@@ -282,18 +282,20 @@ export class Scenery {
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), at = new THREE.Vector3(), size = new THREE.Vector3(), a = new THREE.Color(), b = new THREE.Color();
     for (const list of fields.values()) {
       list.sort((a, b) => hash3(a.s.id, 2, 2) - hash3(b.s.id, 2, 2)); // mixed up, see field()
-      const mesh = this.motion.field(list.length), sway = new Float32Array(list.length);
+      const mesh = this.motion.field(list.length), sway = new Float32Array(list.length), thick = new Float32Array(list.length);
       list.forEach(({ p, s, y, patch }, i) => {
         const wide = 0.6 + 0.8 * Math.min(1.5, s.size);
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
         sway[i] = p.sway;
+        thick[i] = p.thick / wide;
         this.reach = Math.max(this.reach, p.reach);
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);
         else this.tufts.set(k, [t]);
       });
       mesh.geometry.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
+      mesh.geometry.setAttribute('aThick', new THREE.InstancedBufferAttribute(thick, 1));
       mesh.computeBoundingSphere();
       mesh.boundingSphere!.radius += 1; // it leans out of it
       this.fields.push(mesh);

@@ -10,7 +10,8 @@ export const MOVE = {
   jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
   gravity: 24,
   crouchMul: 0.45, // of the walking speed
-  crouchTall: 1.05, // m of room a crouching body needs
+  crawlMul: 0.22,
+  tall: [BODY, 1.05, 0.55], // m of room a standing, crouching and crawling body needs
   landWindow: 0.35, // s after landing in which Shift slides instead of sprinting
   slideTime: 0.6,
   slideSpeed: 15, // m/s at the start of a slide …
@@ -45,10 +46,12 @@ export class Motor {
   private slideBuffer = 0;
   /** Metres the last update moved the player straight up or down by walking over steps. */
   stepped = 0;
-  /** Crouches, or has to because there is no room to stand up. */
-  crouching = false;
+  /** 1 crouches, 2 crawls, or has to because there is no room to get up. */
+  low = 0;
   /** Wants to crouch: Ctrl is held. */
   crouch = false;
+  /** Wants to crawl. */
+  crawl = false;
 
   constructor(private level: Level) {}
 
@@ -62,19 +65,20 @@ export class Motor {
   }
 
   private get tall() {
-    return this.crouching ? MOVE.crouchTall : BODY;
+    return MOVE.tall[this.low];
   }
 
-  /** Is there something right above a crouching body? */
-  private roofed(pos: THREE.Vector3): boolean {
-    const r = PLAYER_RADIUS * 0.6;
-    return this.level.blocked(pos.x, pos.z, r, pos.y) && !this.level.blocked(pos.x, pos.z, r, pos.y, this.tall);
+  /** How low a crouching or crawling body has to stay, because of what is right above it. */
+  private lowest(pos: THREE.Vector3): number {
+    const r = PLAYER_RADIUS * 0.6, fits = MOVE.tall.findIndex((tall) => !this.level.blocked(pos.x, pos.z, r, pos.y, tall));
+    return this.low && fits > 0 ? Math.min(fits, this.low) : 0;
   }
 
   /** Stands up to jump or slide. False if there is no room. */
   private standUp(pos: THREE.Vector3): boolean {
-    if (this.crouching && this.roofed(pos)) return false;
-    this.crouching = false;
+    if (this.lowest(pos)) return false;
+    this.low = 0;
+    this.crawl = false;
     return true;
   }
 
@@ -83,7 +87,8 @@ export class Motor {
     this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
     this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
     this.grounded = true;
-    this.crouch = this.crouching = false;
+    this.crouch = this.crawl = false;
+    this.low = 0;
   }
 
   get sliding() {
@@ -95,7 +100,9 @@ export class Motor {
 
   /** From a hole that was shot into the ground, as high as its rim if need be. */
   jump(pos: THREE.Vector3) {
-    if (!this.grounded || this.sliding || !this.standUp(pos)) return;
+    if (!this.grounded || this.sliding) return;
+    const lay = this.low === 2; // then this only gets it up
+    if (!this.standUp(pos) || lay) return;
     const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
     this.vy = Math.max(MOVE.jumpSpeed, deep ? Math.sqrt(2 * MOVE.gravity * (deep + 0.45)) : 0);
     this.grounded = false;
@@ -110,7 +117,8 @@ export class Motor {
   }
 
   private startSlide(dir: THREE.Vector2) {
-    this.crouching = false;
+    this.low = 0;
+    this.crawl = false;
     this.slideDir.copy(dir).normalize();
     this.slideLeft = MOVE.slideTime;
     this.slideMul = 1;
@@ -129,7 +137,8 @@ export class Motor {
    */
   update(dt: number, pos: THREE.Vector3, move: THREE.Vector2, facing: THREE.Vector2, onRam: (h: RamHit) => void) {
     const r = PLAYER_RADIUS;
-    this.crouching = (this.crouch && this.grounded && !this.sliding) || (this.crouching && this.roofed(pos));
+    this.low = Math.max(this.grounded && !this.sliding ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
+    if (this.low === 2) this.sprintLeft = 0;
     this.landWindow = Math.max(0, this.landWindow - dt);
     this.slideBuffer = Math.max(0, this.slideBuffer - dt);
     this.ramCd = Math.max(0, this.ramCd - dt);
@@ -147,7 +156,7 @@ export class Motor {
       vx = this.slideDir.x * sp;
       vz = this.slideDir.y * sp;
     } else if (move.lengthSq() > 0) {
-      const sp = this.speed * (this.crouching ? MOVE.crouchMul : this.sprinting ? MOVE.sprintMul : 1);
+      const sp = this.speed * (this.low === 2 ? MOVE.crawlMul : this.low ? MOVE.crouchMul : this.sprinting ? MOVE.sprintMul : 1);
       vx = move.x * sp;
       vz = move.y * sp;
     }

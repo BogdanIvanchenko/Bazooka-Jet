@@ -4,7 +4,7 @@ import { decodeAir, decodeCalm } from './bake';
 import { addBridges } from './bridges';
 import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
-import { GROUNDS, layGround } from './ground';
+import { GROUNDS, layGround, layTurf } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { layPaths } from './paths';
@@ -52,6 +52,8 @@ export class Terrain {
   paint: Uint8Array<ArrayBuffer> | null = null;
   /** How much of that comes from the textures of areas, if any have one. */
   own: Uint8Array<ArrayBuffer> | null = null;
+  /** Grass on the ground, see layTurf(), and for every column the height of the ground there or beside it, whatever is lower, and that under a bridge. */
+  turf: { paint: Uint8Array<ArrayBuffer>; tops: Uint16Array<ArrayBuffer> } | null = null;
   private readonly caves = new Map<number, Gaps>();
   /** Columns with a bridge over them. */
   private readonly bridged = new Set<number>();
@@ -139,6 +141,38 @@ export class Terrain {
     for (const [i, gaps] of all) this.setColumn(i, this.h[i], gaps);
     if (def.rounds?.length) this.round(def.rounds);
     this.dropLoose();
+  }
+
+  /** Lets grass grow on the ground as it is now. */
+  grow() {
+    const g = this.def.ground, tops = new Uint16Array(this.h.length * 2);
+    if (!g?.turf) return;
+    let last = NaN, half = 0;
+    const { h, n } = this, none = THREE.DataUtils.toHalfFloat(-1000);
+    for (let z = 0, i = 0; z < n; z++)
+      for (let x = 0; x < n; x++, i++) {
+        // so that it also grows down the sides of steps
+        const v = Math.min(h[i], x ? h[i - 1] : 99, x < n - 1 ? h[i + 1] : 99, z ? h[i - n] : 99, z < n - 1 ? h[i + n] : 99);
+        if (v !== last) half = THREE.DataUtils.toHalfFloat((last = v));
+        tops[2 * i] = half;
+        tops[2 * i + 1] = none;
+      }
+    for (const i of this.bridged) {
+      const c = this.caves.get(i);
+      if (c) tops[2 * i + 1] = THREE.DataUtils.toHalfFloat(c[c.length - 2]);
+    }
+    this.turf = { paint: layTurf(g, this.half, this.def.res, this.n), tops };
+  }
+
+  /** Colour of the grass in a voxel at height y, or -1. The shader of the ground does the same. */
+  private turfAt(i: number, y: number): number {
+    const g = this.def.ground, t = this.turf;
+    if (!g || !t || !t.paint[4 * i + 3] || y < -Math.max(g.turf, 0.6 * this.cell) || (this.own && this.own[i] > 127)) return -1;
+    const thick = Math.max(g.turf, 0.6 * this.cell);
+    const [deep, under] = [0, 1].map((k) => THREE.DataUtils.fromHalfFloat(t.tops[2 * i + k]) - y);
+    if (deep >= thick && !(under > 0 && under < thick)) return -1;
+    if (g.turfTop - g.turfFade * (1 - t.paint[4 * i + 3] / 255) ** 2 - y < 0.1 * g.turfFade) return -1;
+    return (t.paint[4 * i] << 16) | (t.paint[4 * i + 1] << 8) | t.paint[4 * i + 2];
   }
 
   /**
@@ -508,7 +542,7 @@ export class Terrain {
     for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - 1); y -= c) {
       if (!gone(y)) continue;
       const shade = 0.8 + 0.4 * Math.random();
-      const deep = y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : -1;
+      const deep = y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : this.turfAt(i, y);
       const p = this.paint, own = deep >= 0 ? [deep >> 16, (deep >> 8) & 255, deep & 255] : p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
       const [R, G, B] = own ?? (y > base - c ? [74, 77, 83] : [96, 84, 70]);
       for (let e = 0; e < 2; e++)
@@ -1076,7 +1110,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1090,6 +1124,7 @@ export function groundMaterial(map: THREE.Texture) {
       .replace('#include <common>', `#include <common>
         varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
+        uniform sampler2D uTurf, uTops; uniform vec3 uTurfK; // grass: how deep, up to where, over how much it fades
         uniform sampler2D uOwn; uniform vec3 uRock[${ROCK.colors.length}];
         float gridLine(vec2 p) {
           vec2 d = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), 1e-5);
@@ -1118,6 +1153,17 @@ export function groundMaterial(map: THREE.Texture) {
             p.rgb *= 0.88;
           }
           diffuseColor.rgb = mix(diffuseColor.rgb, p.rgb, p.a);
+          float y = (c.y + 0.5) * uCell;
+          if (uTurfK.x > 0.0 && y > -max(uTurfK.x, 0.6 * uCell) && y < uTurfK.y) {
+            ivec2 at = clamp(ivec2(c.xz), ivec2(0), last);
+            vec4 t = texelFetch(uTurf, at, 0);
+            vec2 deep = texelFetch(uTops, at, 0).rg - y;
+            float thick = max(uTurfK.x, 0.6 * uCell);
+            if (t.a > 0.0 && (deep.x < thick || (deep.y > 0.0 && deep.y < thick))) {
+              float k = clamp((uTurfK.y - uTurfK.z * (1.0 - t.a) * (1.0 - t.a) - y) / (0.2 * uTurfK.z), 0.0, 1.0) * (1.0 - texelFetch(uOwn, at, 0).r);
+              diffuseColor.rgb = mix(diffuseColor.rgb, t.rgb * (vN.y < 0.5 ? 0.88 : 1.0), k);
+            }
+          }
         }
         if (vP.y < ${(-ROCK_DEPTH + 0.01).toFixed(2)}) {
           // deep down it is rock

@@ -11,7 +11,7 @@ import { PATH, type PathDef } from './paths';
 import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
-import { TREE, TREE_TYPES, type TreeDef, type TreeType } from './tree';
+import { TREE, TREE_TYPES, defaultTree, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
 export const LEVEL_VERSION = 1;
@@ -348,9 +348,12 @@ export function parseLevel(raw: unknown): LevelData {
   const material = (v: unknown): { ground?: GroundDef } => {
     if (!v) return {};
     const at = 'terrain.ground', g = obj(v, at), from = GROUNDS.Soil;
+    // older levels: soil gets its grass, other materials stay as they were
+    if (g.turf === undefined && JSON.stringify(g.colors) !== JSON.stringify(from.colors)) g.turf = 0;
     return {
       ground: {
         ...texture(g, at).tex!, stoneColor: hex(g.stoneColor ?? from.stoneColor, `${at}.stoneColor`), poolColor: hex(g.poolColor ?? from.poolColor, `${at}.poolColor`),
+        turfColor: hex(g.turfColor ?? from.turfColor, `${at}.turfColor`), turfColor2: hex(g.turfColor2 ?? from.turfColor2, `${at}.turfColor2`),
         ...(Object.fromEntries(Object.entries(GROUND).map(([k, [lo, hi]]) => [k, num(g[k] ?? from[k as GroundNumber], `${at}.${k}`, lo, hi)])) as Record<GroundNumber, number>),
       },
     };
@@ -534,7 +537,7 @@ export function parseLevel(raw: unknown): LevelData {
       const share = (k: string) => num(t[k], `${at}.${k}`, 0, 1);
       return {
         type: t.type as TreeType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), h: num(t.h, `${at}.h`, ...TREE.h), w: num(t.w, `${at}.w`, ...TREE.w), trunk: num(t.trunk, `${at}.trunk`, ...TREE.trunk), bare: num(t.bare, `${at}.bare`, ...TREE.bare),
-        leaves: share('leaves'), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
+        leaves: share('leaves'), branches: num(t.branches ?? 0.5, `${at}.branches`, 0, 1), forks: Math.round(num(t.forks ?? defaultTree(t.type as TreeType).forks, `${at}.forks`, ...TREE.forks)), rise: num(t.rise ?? defaultTree(t.type as TreeType).rise, `${at}.rise`, ...TREE.rise), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
         leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
       };
     }),
@@ -542,9 +545,9 @@ export function parseLevel(raw: unknown): LevelData {
       if (p.kind !== 'rock' && p.kind !== 'grass') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
       const k = p.kind;
       return {
-        kind: k, strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
-        r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, PATCH[`${k}Density`][0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
-        vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
+        kind: k, ...(p.nodes === true && { nodes: true as const }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
+        r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, k === 'grass' ? 0.1 : PATCH.rockDensity[0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
+        thick: num(p.thick ?? 0.03, `${at}.thick`, ...PATCH.thick), vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
         push: num(p.push ?? REACT.push, `${at}.push`, 0, 1), reach: num(p.reach ?? REACT.reach, `${at}.reach`, ...PATCH.reach), wobble: num(p.wobble ?? REACT.wobble, `${at}.wobble`, 0, 1), pace: num(p.pace ?? REACT.pace, `${at}.pace`, ...PATCH.pace), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
         cuts: few(p.cuts ?? [], `${at}.cuts`, SCENERY.cuts).map((c, i): [number, number, number] => {
           const what = `${at}.cuts[${i}]`;
@@ -555,7 +558,7 @@ export function parseLevel(raw: unknown): LevelData {
     }),
     lines: list(l.lines ?? [], 'lines', (w, at): LineDef => {
       if (w.design !== 0 && w.design !== 1 && w.design !== 2) throw new Error(`${at}.design must be 0, 1 or 2`);
-      return { design: w.design, points: points(w.points, `${at}.points`, 2, SCENERY.linePoints) };
+      return { design: w.design, points: points(w.points, `${at}.points`, 2, SCENERY.linePoints), ...(w.from !== undefined && { from: num(w.from, `${at}.from`, 0, 5000) }) };
     }),
     designs,
     spawns: list(l.spawns, 'spawns', (s, at) => ({ x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), ...height(s.y, at) })),

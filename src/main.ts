@@ -12,6 +12,7 @@ import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, ty
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
 import { Character } from './character';
+import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { Motor, MOVE, type RamHit } from './motor';
 import { Dashes } from './dashes';
@@ -265,7 +266,7 @@ interface Remote {
   yaw: number;
   moving: boolean;
   a: number;
-  crouch: boolean;
+  low: number; // 1 crouches, 2 crawls
 }
 const remotes = new Map<number, Remote>();
 const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -276,7 +277,7 @@ function addRemote(id: number, color: number) {
   const at = level.spawnPoint(id);
   ch.root.position.copy(at);
   scene.add(ch.root);
-  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, crouch: false });
+  remotes.set(id, { ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0 });
 }
 
 function clearRemotes() {
@@ -347,7 +348,7 @@ net.onMessage = (m: NetMsg) => {
     case 'state': {
       const r = remotes.get(m.from);
       if (!r) break;
-      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, crouch: !!m.k });
+      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0 });
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
       if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
       r.ch.torch = typeof m.f === 'number' ? m.f : null;
@@ -421,9 +422,9 @@ function setMode(m: Mode) {
   editBtn.textContent = m === 'test' ? 'Back to editor (F2)' : 'Level editor (F2)';
   // drop held input so nothing keeps firing or walking after the switch
   keys.clear();
-  firing = jumpRequest = shiftRequest = nadeAiming = nadeRelease = false;
+  firing = jumpRequest = shiftRequest = crawlRequest = nadeAiming = nadeRelease = false;
   muzzleLight.intensity = 0;
-  for (const o of [cross, aimLine, player.root]) o.visible = !edit;
+  for (const o of [cross, aimLine.mesh, player.root]) o.visible = !edit;
   reloadRing.visible = nadeArc.mesh.visible = nadeRing.mesh.visible = false;
   if (!edit) renderer.domElement.style.cursor = '';
 }
@@ -500,6 +501,7 @@ const keys = new Set<string>();
 const mouse = new THREE.Vector2(0, 0);
 let firing = false;
 let jumpRequest = false;
+let crawlRequest = false;
 let shiftRequest = false;
 let nadeAiming = false; // RMB / G held: show the arc
 let nadeRelease = false; // released: throw
@@ -550,6 +552,8 @@ addEventListener('keydown', (e) => {
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shiftRequest = true;
   if (e.code === 'KeyR') guns[slot].reload();
   if (e.code === 'KeyG') nadeAiming = true;
+  if (e.code === 'KeyX') crawlRequest = true;
+  if (e.code === 'ControlLeft') motor.crawl = false;
   if (e.code === 'KeyF') toggleTorch();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyZ') rules.live = !rules.live;
@@ -569,7 +573,7 @@ fullBtn.addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) return await document.exitFullscreen();
     await document.documentElement.requestFullscreen();
-    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyZ', 'KeyN', 'KeyT', 'Digit1', 'Digit2']);
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'Digit1', 'Digit2']);
   } catch { /* the browser doesn't allow it: all goes on as before */ }
 });
 document.addEventListener('fullscreenchange', () => {
@@ -620,35 +624,33 @@ addEventListener('wheel', (e) => {
   wheelAcc = 0;
 }, { passive: false });
 
-// ---------- crosshair "X" + aim line ----------
-function crossTexture(): THREE.Texture {
+// ---------- crosshair + aim line ----------
+const GUIDE = 0.05 / 3; // metres: thickness of the aim line and the grenade's dashes
+const DOT = 0.05; // of the crosshair, across
+function dotTexture(): THREE.Texture {
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  c.width = c.height = 64;
   const g = c.getContext('2d')!;
-  g.lineCap = 'round';
-  const draw = (w: number, style: string) => {
-    g.strokeStyle = style;
-    g.lineWidth = w;
+  const disc = (r: number, style: string) => {
+    g.fillStyle = style;
     g.beginPath();
-    g.moveTo(28, 28); g.lineTo(100, 100);
-    g.moveTo(100, 28); g.lineTo(28, 100);
-    g.stroke();
+    g.arc(32, 32, r, 0, Math.PI * 2);
+    g.fill();
   };
-  draw(22, 'rgba(0,0,0,0.6)');
-  draw(10, '#ffffff');
+  disc(30, 'rgba(0,0,0,0.45)'); // a thin edge, so that it shows on bright ground too
+  disc(20, '#ffffff');
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const crossMat = new THREE.SpriteMaterial({ map: crossTexture(), depthTest: false, depthWrite: false, transparent: true });
+const crossMat = new THREE.SpriteMaterial({ map: dotTexture(), depthTest: false, depthWrite: false, transparent: true });
 const cross = new THREE.Sprite(crossMat);
-cross.scale.setScalar(0.75);
+cross.scale.setScalar(DOT * (64 / 40));
 cross.renderOrder = 1000;
 scene.add(cross);
 
 /**
- * Reload ring shown beside the X while a reload runs. Same canvas size, sprite
- * scale and outline as the X, so both read as one 94 px-wide mark.
+ * Reload ring shown around the crosshair while a reload runs.
  */
 const reloadCanvas = document.createElement('canvas');
 reloadCanvas.width = reloadCanvas.height = 128;
@@ -656,7 +658,7 @@ const reloadTex = new THREE.CanvasTexture(reloadCanvas);
 reloadTex.colorSpace = THREE.SRGBColorSpace;
 const reloadMat = new THREE.SpriteMaterial({ map: reloadTex, depthTest: false, depthWrite: false, transparent: true, color: 0xffa030 });
 const reloadRing = new THREE.Sprite(reloadMat);
-reloadRing.scale.setScalar(0.75);
+reloadRing.scale.setScalar(0.6);
 reloadRing.renderOrder = 1000;
 reloadRing.visible = false;
 scene.add(reloadRing);
@@ -667,7 +669,7 @@ function drawReloadRing(k: number) {
   if (step === reloadDrawn) return;
   reloadDrawn = step;
   const g = reloadCanvas.getContext('2d')!;
-  const R = 36; // ring centre-line; with the 22 px outline it spans 17..111 px like the X
+  const R = 36; // ring centre-line; with the 22 px outline it spans 17..111 px
   g.clearRect(0, 0, 128, 128);
   g.lineCap = 'round';
   const arc = (from: number, to: number, w: number, style: string) => {
@@ -682,32 +684,28 @@ function drawReloadRing(k: number) {
   if (step > 0) arc(-Math.PI / 2, -Math.PI / 2 + (step / 64) * Math.PI * 2, 10, '#ffffff'); // fills clockwise from 12 o'clock
   reloadTex.needsUpdate = true;
 }
-const camRight = new THREE.Vector3();
 
-const lineGeo = new THREE.BufferGeometry();
-lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3).setUsage(THREE.DynamicDrawUsage));
-lineGeo.setIndex([0, 1, 2, 2, 1, 3]);
-const aimLine = new THREE.Mesh(
-  lineGeo,
-  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
-);
-aimLine.frustumCulled = false;
-aimLine.renderOrder = 999;
-scene.add(aimLine);
+const FADE = { line: 13, ring: 18 }; // metres from the character where the guides have faded
+const aimLine = new Dashes(160, 0xffffff, 0.6, GUIDE, 1, 0);
+aimLine.mesh.renderOrder = 999;
 
-function setAimLine(a: THREE.Vector3, b: THREE.Vector3) {
-  const dir = b.clone().sub(a);
-  const side = dir.clone().cross(camera.position.clone().sub(a)).normalize().multiplyScalar(0.025);
-  const arr = lineGeo.attributes.position.array as Float32Array;
-  arr.set([a.x - side.x, a.y - side.y, a.z - side.z, a.x + side.x, a.y + side.y, a.z + side.z,
-           b.x - side.x, b.y - side.y, b.z - side.z, b.x + side.x, b.y + side.y, b.z + side.z]);
-  lineGeo.attributes.position.needsUpdate = true;
+// grenade preview: dashed arc + dashed blast-radius ring on the ground where it goes off
+const nadeArc = new Dashes(160, 0xffffff, 0.95, GUIDE, 0.16, 0.12);
+const nadeRing = new Dashes(160, 0xffa040, 0.95, GUIDE, 0.2, 0.14);
+scene.add(aimLine.mesh, nadeArc.mesh, nadeRing.mesh);
+/** The edge of a blast around `c`, laid over the ground. */
+function blastRing(c: THREE.Vector3, out: THREE.Vector3[]) {
+  const n = 128, R = GRENADE.radius, { terrain } = level, inside = terrain.ceiling(c.x, c.z, 0.1, c.y + 0.1) < Infinity, water = level.data.water?.level ?? -Infinity;
+  const at = Array.from({ length: n }, (_, i): Pt => [c.x + Math.cos((i / n) * Math.PI * 2) * R, c.z + Math.sin((i / n) * Math.PI * 2) * R]);
+  const y = at.map(([x, z]) => Math.max(water, Math.min(terrain.under(x, z, c.y + 0.3), inside ? c.y + R : Infinity)));
+  out.length = 0;
+  // the steps between voxels are smoothed
+  for (let i = 0; i <= n; i++) {
+    let sum = 0;
+    for (let k = -3; k <= 3; k++) sum += y[(i + k + n) % n] * (4 - Math.abs(k));
+    out.push(new THREE.Vector3(at[i % n][0], sum / 16 + 0.05, at[i % n][1]));
+  }
 }
-
-// grenade preview: dashed arc + dashed blast-radius ring where it goes off
-const nadeArc = new Dashes(160, 0xffffff, 0.85, 0.055, 0.16, 0.12);
-const nadeRing = new Dashes(80, 0xffa040, 0.7, 0.06, 0.26, 0.18);
-scene.add(nadeArc.mesh, nadeRing.mesh);
 const arcPts: THREE.Vector3[] = [];
 const ringPts: THREE.Vector3[] = [];
 
@@ -770,19 +768,25 @@ function aimPoint(): THREE.Vector3 {
     }
   }
   const p = origin.clone().addScaledVector(direction, best);
-  // the X sits on the floor inside a damaged target's footprint: still aiming at it
+  // the crosshair sits on the floor inside a damaged target's footprint: still aiming at it
   if (!aimTarget) aimTarget = level.targets.find((t) => t.alive && t.box.distanceToPoint(p) < 0.3) ?? null;
   return p;
 }
 
-/** How far past the X a round may fly: through the aimed target, else nowhere. */
+/** How steep the ground is along a lying character, radians; uphill is positive. */
+function slopeAt(ch: Character) {
+  const { x, y, z } = ch.root.position, sx = Math.sin(ch.yaw) * 0.7, sz = Math.cos(ch.yaw) * 0.7, h = (k: number) => THREE.MathUtils.clamp(level.groundAt(x + sx * k, z + sz * k, 0.15, y + 0.3) - y, -0.7, 0.7);
+  return Math.atan2(h(1) - h(-1), 1.4);
+}
+
+/** How far past the crosshair a round may fly: through the aimed target, else nowhere. */
 function rangeExtra(): number {
   if (!aimTarget) return 0;
   const s = aimTarget.box.getSize(new THREE.Vector3());
   return Math.hypot(s.x, s.z);
 }
 
-/** Where a grenade thrown now would be aimed: the X, clamped to max range. */
+/** Where a grenade thrown now would be aimed: the crosshair, clamped to max range. */
 function nadeThrow(pos: THREE.Vector3) {
   const to = aim.clone();
   const flat = new THREE.Vector2(to.x - pos.x, to.z - pos.z);
@@ -791,7 +795,7 @@ function nadeThrow(pos: THREE.Vector3) {
     to.set(pos.x + flat.x, -Infinity, pos.z + flat.y);
   }
   to.y = Math.max(to.y, level.terrain.under(to.x, to.z, Number.isFinite(to.y) ? to.y : pos.y + 1) + 0.12);
-  const from = muzzle.clone().setY(pos.y + (motor.crouching ? 0.95 : 1.4));
+  const from = muzzle.clone().setY(pos.y + [1.4, 0.95, 0.5][motor.low]);
   return { from, to, T: nadeFlightTime(flat.length()) };
 }
 
@@ -950,9 +954,10 @@ function frame() {
   if (mv.lengthSq() > 0) mv.normalize();
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
+  if (crawlRequest) motor.crawl = !motor.crawl;
   if (jumpRequest) motor.jump(pos);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
-  jumpRequest = shiftRequest = false;
+  jumpRequest = shiftRequest = crawlRequest = false;
   const falling = motor.vy;
   motor.update(dt, pos, mv, facing, onRam);
   const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
@@ -971,7 +976,7 @@ function frame() {
   aim = aimPoint();
   level.scenery.hidden = null;
   player.yaw = motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(aim.x - pos.x, aim.z - pos.z);
-  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, crouch: motor.crouching });
+  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   // the flashlight stays on this side of a wall right in front
   const chest = new THREE.Vector3(pos.x, muzzle.y, pos.z), ahead = aim.clone().sub(chest).normalize();
@@ -1004,17 +1009,13 @@ function frame() {
   if (showArc) {
     const { from, to, T } = nadeThrow(pos);
     const end = predictNade(level, from, to, T, arcPts);
-    nadeArc.set(arcPts, camera.position);
-    ringPts.length = 0;
-    for (let i = 0; i <= 64; i++) {
-      const a = (i / 64) * Math.PI * 2;
-      ringPts.push(new THREE.Vector3(end.x + Math.cos(a) * GRENADE.radius, Math.max(end.y, level.data.water?.level ?? -Infinity) + 0.03, end.z + Math.sin(a) * GRENADE.radius));
-    }
-    nadeRing.set(ringPts, null);
+    nadeArc.set(arcPts, camera.position, { from: muzzle, far: FADE.line, least: 0 });
+    blastRing(end, ringPts);
+    nadeRing.set(ringPts, camera.position, { from: muzzle, far: FADE.ring, least: 0.45 });
     const ready = nadeCooldown <= 0;
     nadeArc.material.color.set(ready ? 0xffffff : 0xff5a3c);
-    nadeArc.material.opacity = ready ? 0.85 : 0.4;
-    nadeRing.material.opacity = ready ? 0.7 : 0.25;
+    nadeArc.material.opacity = ready ? 0.95 : 0.5;
+    nadeRing.material.opacity = ready ? 0.95 : 0.4;
   }
   if (nadeRelease && nadeCooldown <= 0) {
     const { from, to, T } = nadeThrow(pos);
@@ -1056,7 +1057,7 @@ function frame() {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     r.ch.yaw += dy * k;
     wade(p, r.moving, dt);
-    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, crouch: r.crouch });
+    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake
@@ -1076,26 +1077,26 @@ function frame() {
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
-  // crosshair X on the aim point, joined to the gun by a faint line (the bullet range)
+  // crosshair on the aim point, joined to the gun by a faint line (the bullet range)
+  Dashes.pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
   cross.position.copy(aim);
+  cross.scale.setScalar(Math.max(DOT, camera.position.distanceTo(aim) * Dashes.pixel * 3) * (64 / 40));
   crossMat.color.set(gun.reloading ? 0xffa030 : 0xffffff);
   reloadRing.visible = gun.reloading;
   if (gun.reloading) {
     drawReloadRing(1 - gun.reloadLeft / gun.spec.reloadTime);
-    // to the right of the X on screen, one crosshair-width plus a small gap away
-    camRight.setFromMatrixColumn(camera.matrixWorld, 0);
-    reloadRing.position.copy(aim).addScaledVector(camRight, 0.75 * 1.1);
+    reloadRing.position.copy(aim);
   }
-  aimLine.visible = !showArc;
+  aimLine.mesh.visible = !showArc;
   const far = aim.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
   crossMat.opacity = inRange ? 1 : 0.4; // out of range
-  setAimLine(muzzle, inRange ? aim : far.setLength(gun.spec.range).add(muzzle));
+  aimLine.set([muzzle, inRange ? aim : far.setLength(gun.spec.range).add(muzzle)], camera.position, { from: muzzle, far: FADE.line, least: 0 });
 
   netTimer += dt;
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.crouching && { k: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

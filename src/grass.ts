@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { cutaway } from './cutaway';
 import type { Beam } from './light';
 import type { PatchDef } from './scatter';
+import { hash3 } from './voxel';
 
 /** One tuft: where it stands, and its number in its mesh. */
 export interface Tuft {
@@ -40,51 +41,42 @@ const BODY = 1.6;
 const STEP = 1 / 60; // seconds
 const LOW = 0.6; // height of the shadow blades at most, metres: else tall grass would swallow a flashlight, which is held at 1.3 m
 const SHADE = [8, 13]; // metres from a flashlight: where the shadows of grass get fewer, and where they end
-const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]]; // x, z, height
-const WIDE = 0.035;
+const BLADES = 9;
+const TALL = [0, 0.38, 0.72, 1], TAPER = [1, 0.85, 0.52, 0]; // along a blade: height and width
 
 /**
- * Four blades of grass, 1 m high. The first `shade` indices are flat blades that only shadow maps
- * get, as there are many and nobody sees their shape; the others are what is seen.
+ * A tuft of grass, 1 m high: narrow blades that bend outwards and end in a point. The first `shade`
+ * indices are a few wider blades that only shadow maps get, as there are many and nobody sees their
+ * shape; the others are what is seen. `aWide` is the way from the middle of a blade to its side.
  */
 function tuft(): { geo: THREE.BufferGeometry; shade: number } {
-  const pos: number[] = [], nor: number[] = [], col: number[] = [], ind: number[] = [];
-  BLADES.forEach(([x, z, h], b) => {
-    const v = pos.length / 3, dx = Math.cos(b * 0.8) * WIDE, dz = Math.sin(b * 0.8) * WIDE;
-    for (const [y, w] of [[0, 1], [h * 0.55, 1], [h, 0.7]])
-      for (const s of [-1, 1]) {
-        pos.push(x + s * w * dx, y, z + s * w * dz);
-        nor.push(0, 1, 0);
-        col.push(1, 1, 1);
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], wide: number[] = [], ind: number[] = [];
+  const blade = (b: number, thick: number, steps: number[]) => {
+    const r = (k: number) => hash3(b, k, 3, 41), a = b * 2.4 + r(1), away = 0.02 + 0.1 * r(2), h = b ? 0.5 + 0.45 * r(3) : 1, over = (0.12 + 0.3 * r(4)) * h, face = a + Math.PI / 2 + 1.2 * (r(5) - 0.5);
+    const cx = Math.cos(a), cz = Math.sin(a), shade = 0.85 + 0.3 * r(6), v = pos.length / 3;
+    steps.forEach((k, i) => {
+      const y = TALL[k], out = away + over * y * y, last = TAPER[k] === 0;
+      for (const s of last ? [0] : [-1, 1]) {
+        pos.push(cx * out, h * y * (1 - 0.12 * over * y), cz * out);
+        wide.push((s * TAPER[k] * Math.cos(face) * thick) / 2, (s * TAPER[k] * Math.sin(face) * thick) / 2);
+        nor.push(cx * 0.35, 0.9, cz * 0.35); // mostly lit like the ground
+        const c = (0.32 + 0.78 * y ** 0.8) * shade;
+        col.push(c, c, c * (1 - 0.12 * y));
       }
-    for (const k of [v, v + 2]) ind.push(k, k + 1, k + 3, k, k + 3, k + 2);
-  });
+      if (!i) return;
+      const q = v + 2 * (i - 1);
+      ind.push(q, q + 1, q + 2);
+      if (!last) ind.push(q + 1, q + 3, q + 2);
+    });
+  };
+  for (let b = 0; b < 4; b++) blade(b, 2, [0, 2, 3]);
   const shade = ind.length;
-  BLADES.forEach(([x, z, h], b) => {
-    // two boxes on top of each other, the upper one moved a little
-    for (const [y0, y1, off, w] of [[0, h * 0.55, 0, WIDE], [h * 0.55, h, 0.03, WIDE * 0.75]]) {
-      const ox = x + off * Math.cos(b * 2), oz = z + off * Math.sin(b * 2);
-      const face = (p: number[][], n: number[]) => {
-        const v = pos.length / 3;
-        for (const [a, y, c] of p) {
-          pos.push(ox + a * w, y, oz + c * w);
-          nor.push(n[0] * 0.5, 0.86, n[2] * 0.5); // mostly lit like the ground
-          const k = 0.45 + 0.65 * y;
-          col.push(k, k, k);
-        }
-        ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
-      };
-      face([[1, y0, 1], [1, y0, -1], [1, y1, -1], [1, y1, 1]], [1, 0, 0]);
-      face([[-1, y0, -1], [-1, y0, 1], [-1, y1, 1], [-1, y1, -1]], [-1, 0, 0]);
-      face([[-1, y0, 1], [1, y0, 1], [1, y1, 1], [-1, y1, 1]], [0, 0, 1]);
-      face([[1, y0, -1], [-1, y0, -1], [-1, y1, -1], [1, y1, -1]], [0, 0, -1]);
-      face([[-1, y1, 1], [1, y1, 1], [1, y1, -1], [-1, y1, -1]], [0, 1, 0]);
-    }
-  });
+  for (let b = 0; b < BLADES; b++) blade(b, 1, [0, 1, 2, 3]);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setAttribute('aWide', new THREE.Float32BufferAttribute(wide, 2));
   geo.setIndex(ind);
   geo.setDrawRange(shade, Infinity);
   return { geo, shade };
@@ -96,8 +88,8 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
  * by itself, as grass is only for the eye.
  */
 export class GrassMotion {
-  readonly mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
-  private readonly depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  readonly mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  private readonly depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   private readonly tuft = tuft();
   private beam: Beam | null = null;
   private readonly air = CALM.clone();
@@ -107,7 +99,8 @@ export class GrassMotion {
   constructor() {
     this.mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase });
-      s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway; attribute vec2 aPush;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+      s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway, aThick; attribute vec2 aPush, aWide;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+        transformed.xz += aWide * aThick;
         vec2 root = instanceMatrix[3].xz, dir = uBreeze.xy;
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
         float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
@@ -118,6 +111,8 @@ export class GrassMotion {
         transformed.x += dot(off, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);
         transformed.z += dot(off, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
         transformed.y *= cos(angle);`);
+      // both sides of a blade are lit alike
+      s.fragmentShader = s.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0'));
     };
     const bend = this.mat.onBeforeCompile;
     this.depthMat.onBeforeCompile = (s, r) => {

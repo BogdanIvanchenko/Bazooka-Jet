@@ -16,7 +16,7 @@ import { bridgeAt, nearBridge, type BridgeDef } from '../bridges';
 import { bake, decodeAir } from '../bake';
 import { curvePoints } from '../curve';
 import { PATH, pathOutline, type PathDef } from '../paths';
-import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchSpots, type DesignDef, type LineDef, type PatchDef } from '../scatter';
+import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchSpots, strokeCurve, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
 import { GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode, type FlatStroke, type SculptDef } from '../sculpt';
@@ -143,13 +143,16 @@ const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: R
 
 const PATH_TOOL = { tool: 'path' as const, label: 'Path', key: '', icon: '<path d="M6 40C10 26 40 30 38 18 37 10 24 12 26 4h12c0 6 14 4 15 14 1 14-26 12-27 22z"/>' };
 /** Brushes that put things on the ground. */
-type ScatterTool = 'rock' | 'grass' | 'line';
-const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'drawWall'; label: string; key: string; icon: string }[] = [
+type ScatterTool = 'rock' | 'grass' | 'line' | 'erase';
+const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'drawWall' | 'eraser'; label: string; key: string; icon: string }[] = [
   { tool: 'scatterRock', label: 'Rocks', key: '', icon: '<path d="M4 38l4-12 10-4 8 6 2 10zM30 38l4-20 12-6 10 10 2 16z"/>' },
   { tool: 'scatterGrass', label: 'Grass', key: '', icon: '<path d="M8 40 4 20l9 14 1-24 7 24 8-20-1 22 9-26 1 24 10-16-5 22z"/>' },
   { tool: 'drawWall', label: 'Walls', key: '', icon: '<path d="M4 10h54v28H4z"/><path class="solid" d="M4 19h54M4 29h54M20 10v9m20-9v9M12 19v10m18-10v10m18-10v10M20 29v9m20-9v9"/>' },
+  { tool: 'eraser', label: 'Erase', key: '', icon: '<path d="M6 28 30 6l20 12-24 22H16z"/><path class="solid" d="M18 17l20 12M10 41h46"/>' },
 ];
-const SCATTER: Partial<Record<string, ScatterTool>> = { scatterRock: 'rock', scatterGrass: 'grass', drawWall: 'line' };
+/** What the eraser takes away. */
+const ERASE = ['Everything', 'Grass', 'Rocks', 'Walls'];
+const SCATTER: Partial<Record<string, ScatterTool>> = { scatterRock: 'rock', scatterGrass: 'grass', drawWall: 'line', eraser: 'erase' };
 
 type GroundTool = AreaTool | BrushMode | 'hole' | SpanTool | ZoneTool | 'path' | (typeof SCATTER_TOOLS)[number]['tool'];
 const GROUND_TOOLS = [...ZONE_TOOLS, ...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS, PATH_TOOL, ...SCATTER_TOOLS];
@@ -184,7 +187,9 @@ type Drag =
   /** Drawing a path or wall. `on` is the one that was pressed on: without moving the mouse, that only selects it. */
   | { mode: 'stroke'; kind: 'path' | 'line'; raw: Pt[]; y: number; view: Terrain; def: PathDef | null; on: PathDef | LineDef | null; add: boolean }
   /** Moving a point of a path or wall; `mid`: it is a new one, once the mouse moves. */
-  | { mode: 'point'; def: PathDef | LineDef; i: number; mid: boolean; view: Terrain }
+  | { mode: 'point'; pts: Pt[]; i: number; mid: boolean; view: Terrain }
+  /** Rubbing things out. `last` is where that was done last. */
+  | { mode: 'erase'; last: Pt; did: boolean }
   /** Painting rocks or grass, or erasing them. */
   | { mode: 'paint'; kind: PatchDef['kind']; stroke: Pt[] | null; last: Pt }
   | { mode: 'box'; add: boolean }
@@ -229,6 +234,9 @@ export class Editor {
   private design = 0; // of the next wall
   private editDesign: number | null = null; // the one whose settings are shown
   private erasing = false;
+  private eraseSize = 1.5; // diameter, metres
+  private eraseWhat = 0; // see ERASE
+  private dotRefs: { pts: Pt[]; i: number; mid: boolean }[] = []; // what the dots stand for
   private readonly arrows = new Arrows();
   private readonly dots = new Dots();
   private loose = new Set<BridgeDef>(); // that touch no ground, so they fell
@@ -938,11 +946,12 @@ export class Editor {
       return;
     }
     if (dot !== null) {
-      const def = this.curved!, i = dot >> 1;
-      if (e.shiftKey && !(dot & 1)) {
-        if (def.points.length > 2) def.points.splice(i, 1);
+      const { pts, i, mid } = this.dotRefs[dot], d = this.drawn[0];
+      if (e.shiftKey && !mid) {
+        if (pts.length > 2 || (d.kind === 'patch' && (pts.length > 1 || d.def.strokes.length > 1))) pts.splice(i, 1);
+        if (d.kind === 'patch') d.def.strokes = d.def.strokes.filter((s) => s.length);
         this.commit();
-      } else this.drag = { mode: 'point', def, i: dot & 1 ? i + 1 : i, mid: !!(dot & 1), view: this.host.level.view };
+      } else this.drag = { mode: 'point', pts, i, mid, view: this.host.level.view };
       return;
     }
     const handle = this.pickHandle();
@@ -957,6 +966,11 @@ export class Editor {
       if (kind === 'path' || kind === 'line') {
         const on = kind === 'path' ? this.pathAt(p) : this.pieceAt()?.line;
         this.drag = { mode: 'stroke', kind, raw: [[p.x, p.z]], y: p.y, view: this.host.level.view, def: null, on: on ?? null, add: e.shiftKey };
+        return;
+      }
+      if (kind === 'erase') {
+        const q = this.inArena(p);
+        this.drag = { mode: 'erase', last: q, did: this.wipe(q) };
         return;
       }
       if (kind) {
@@ -1047,6 +1061,8 @@ export class Editor {
       this.pointTo(d);
     } else if (d.mode === 'paint') {
       this.paintTo(d);
+    } else if (d.mode === 'erase') {
+      this.eraseTo(d);
     } else if (d.mode === 'sculpt') {
       return; // done every frame, see sculptMore
     } else if (d.mode === 'move') {
@@ -1091,7 +1107,11 @@ export class Editor {
       this.dropRounds();
       this.commit();
       if (this.loose.has(d.def)) this.toast('It touches no ground there, so it would fall. Move an end back to a hill.', true);
+    } else if (d.mode === 'erase') {
+      this.patches = this.patches.filter((p) => !p.cuts.length || patchSpots(p, this.set.arena / 2).length);
+      if (d.did) this.commit();
     } else if (d.mode === 'point' || d.mode === 'paint') {
+      if (d.mode === 'paint' && d.stroke && this.drawn[0]?.kind === 'patch') this.tidy(this.drawn[0].def);
       if (d.mode === 'paint' && !d.stroke) { // patches that were erased completely are gone
         this.patches = this.patches.filter((p) => !p.cuts.length || patchSpots(p, this.set.arena / 2).length);
         this.drawn = this.drawn.filter((q) => q.kind !== 'patch' || this.patches.includes(q.def));
@@ -1362,16 +1382,24 @@ export class Editor {
 
   // ---------- paths, painted things and drawn walls ----------
 
-  /** The one path or wall whose points can be moved. */
-  private get curved(): PathDef | LineDef | null {
-    const d = this.drawn.length === 1 ? this.drawn[0] : null;
-    return d && d.kind !== 'patch' && !this.preset ? d.def : null;
+  /** The curves whose points can be moved: a path, a wall, or the strokes of a patch. */
+  private get curves(): Pt[][] {
+    const d = this.drawn.length === 1 && !this.preset ? this.drawn[0] : null;
+    return !d ? [] : d.kind !== 'patch' ? [d.def.points] : this.groundTool ? [] : d.def.strokes; // while painting they would be in the way
+  }
+
+  /** Brings the strokes of a patch down to a few points each; only the last one if that was done before. */
+  private tidy(def: PatchDef) {
+    const few = (s: Pt[]) => (s.length > 2 ? roundPts(curvePoints(s, 40, Math.min(0.4, def.r * 0.25))) : s), last = def.strokes.length - 1;
+    def.strokes = def.strokes.map((s, i) => (def.nodes && i < last ? s : few(s)));
+    def.nodes = true;
   }
 
   private selectDrawn(d: Drawn | null, add = false) {
     const old = add && d && this.drawn[0]?.kind === d.kind ? this.drawn : [];
     this.select([]);
     this.drawn = !d ? [] : old.some((q) => q.def === d.def) ? old.filter((q) => q.def !== d.def) : [...old, d];
+    if (d?.kind === 'patch' && !d.def.nodes) this.tidy(d.def); // from an older level
     this.buildProps();
   }
 
@@ -1474,7 +1502,7 @@ export class Editor {
     if (this.mouse.distanceTo(this.downAt) < 4 && d.mid) return;
     const p = this.surfacePoint(d.view);
     if (!p) return;
-    const q = this.inArena(p), { points } = d.def;
+    const q = this.inArena(p), points = d.pts;
     if ([points[d.i - 1], points[d.mid ? d.i : d.i + 1]].some((o) => o && Math.hypot(o[0] - q[0], o[1] - q[1]) < 0.2)) return;
     if (d.mid) {
       if (points.length >= PATH.points) return;
@@ -1498,7 +1526,7 @@ export class Editor {
         this.toast(`A level can hold ${SCENERY.patches} patches`, true);
         return;
       }
-      def = { ...this.nextPatch[kind], strokes: [], cuts: [], seed: Math.floor(Math.random() * 1e6) };
+      def = { ...this.nextPatch[kind], strokes: [], nodes: true, cuts: [], seed: Math.floor(Math.random() * 1e6) };
       this.patches = [...this.patches, def];
       this.selectDrawn({ kind: 'patch', def });
     }
@@ -1526,12 +1554,88 @@ export class Editor {
     if (def.cuts.length) def.cuts = def.cuts.filter((c) => Math.hypot(c[0] - x, c[1] - z) > def.r);
   }
 
-  private erase(kind: PatchDef['kind'], [x, z]: Pt) {
-    const r = this.nextPatch[kind].r;
+  /** Rubs out what is around a place. False if there is nothing. */
+  private wipe(q: Pt): boolean {
+    const r = this.eraseSize / 2, what = this.eraseWhat;
+    let did = false;
+    if (what === 0 || what === 1) did = this.erase('grass', q, r) || did;
+    if (what === 0 || what === 2) did = this.erase('rock', q, r) || did;
+    if (what === 0 || what === 3) did = [this.cutLines(q, r), this.cutWalls(q, r)].some(Boolean) || did;
+    return did;
+  }
+
+  private eraseTo(d: Extract<Drag, { mode: 'erase' }>) {
+    const p = this.surfacePoint();
+    if (!p) return;
+    const q = this.inArena(p), far = Math.hypot(q[0] - d.last[0], q[1] - d.last[1]), step = Math.max(0.1, this.eraseSize / 6);
+    if (far < step) return;
+    const n = Math.ceil(far / step);
+    for (let i = 1; i <= n; i++) d.did = this.wipe([round3(d.last[0] + ((q[0] - d.last[0]) * i) / n), round3(d.last[1] + ((q[1] - d.last[1]) * i) / n)]) || d.did;
+    d.last = q;
+  }
+
+  /** Cuts drawn walls: what is left on both sides become walls of their own. */
+  private cutLines([x, z]: Pt, r: number): boolean {
+    let did = false;
+    const out: LineDef[] = [], step = 0.05;
+    this.lines.forEach((l, at) => {
+      const t = this.designs[l.design].t / 2, pts = lineCurve(l, step), away = pts.map((p) => Math.hypot(p[0] - x, p[1] - z));
+      if (Math.min(...away) >= r) {
+        out.push(l);
+        return;
+      }
+      const runs: [number, number][] = [];
+      away.forEach((d, i) => {
+        if (d < r + t) return;
+        const last = runs[runs.length - 1];
+        if (last && last[1] === i - 1) last[1] = i;
+        else runs.push([i, i]);
+      });
+      const nodes = l.points.map((p) => away.reduce((best, _, i) => (Math.hypot(pts[i][0] - p[0], pts[i][1] - p[1]) < Math.hypot(pts[best][0] - p[0], pts[best][1] - p[1]) ? i : best), 0));
+      const left = runs.filter(([a, b]) => (b - a) * step >= Math.max(0.3, t));
+      if (out.length + left.length + this.lines.length - at - 1 > SCENERY.lines) {
+        out.push(l);
+        return;
+      }
+      did = true;
+      for (const [a, b] of left) {
+        // its old points, new ends, and one next to each new end so that it keeps its shape
+        const near = Math.round(0.4 / step), keep = nodes.filter((i) => i > a + near * 1.5 && i < b - near * 1.5), long = b - a > near * 3;
+        const all = [a, ...(a && long ? [a + near] : []), ...keep, ...(b < pts.length - 1 && long ? [b - near] : []), b], from = round3((l.from ?? 0) + a * step);
+        out.push({ design: l.design, points: roundPts([...new Set(all)].slice(0, SCENERY.linePoints).map((i) => pts[i])), ...(from && { from }) });
+      }
+    });
+    if (did) this.lines = out;
+    return did;
+  }
+
+  /** The same for walls that were placed as objects. Doors stay. */
+  private cutWalls([x, z]: Pt, r: number): boolean {
+    let did = false;
+    for (const w of this.items.filter((i): i is WallItem => i.kind === 'wall' && !i.door)) {
+      const long = w.sx >= w.sz, [at, to, mid, half, cross, thick] = long ? [x, z, w.x, w.sx / 2, w.z, w.sz / 2] : [z, x, w.z, w.sz / 2, w.x, w.sx / 2];
+      const off = Math.max(0, Math.abs(to - cross) - thick);
+      if (off >= r) continue;
+      const hw = Math.sqrt(r * r - off * off), lo = at - hw, hi = at + hw;
+      if (hi <= mid - half || lo >= mid + half) continue;
+      const left = ([[mid - half, lo], [hi, mid + half]] as Pt[]).filter(([a, b]) => b - a >= LIMITS.sizeMin);
+      if (left.length > 1 && this.items.length >= LIMITS.items) continue;
+      did = true;
+      const parts = left.map(([a, b], i): WallItem => ({ ...structuredClone(w), id: i ? newId() : w.id, [long ? 'x' : 'z']: round3((a + b) / 2), [long ? 'sx' : 'sz']: round3(b - a) }));
+      this.items = this.items.flatMap((i) => (i === w ? parts : [i]));
+    }
+    return did;
+  }
+
+  private erase(kind: PatchDef['kind'], [x, z]: Pt, r = this.nextPatch[kind].r): boolean {
+    let did = false;
     for (const p of this.patches) {
       if (p.kind !== kind || p.cuts.length >= SCENERY.cuts || p.cuts.some((c) => Math.hypot(c[0] - x, c[1] - z) + r <= c[2] + 0.02)) continue;
-      if (p.strokes.some((s) => s.some((q) => Math.hypot(q[0] - x, q[1] - z) < p.r + r))) p.cuts = [...p.cuts, [x, z, r]];
+      if (!p.strokes.some((s) => strokeCurve(p, s).some((q) => Math.hypot(q[0] - x, q[1] - z) < p.r + r))) continue;
+      p.cuts = [...p.cuts, [x, z, r]];
+      did = true;
     }
+    return did;
   }
 
   /** Makes the selected paths, bridges or rocks part of the sculpted ground. */
@@ -1585,6 +1689,7 @@ export class Editor {
     const [lo, hi] = PATCH[`${kind}Density`], [small, big] = PATCH[`${kind}Size`];
     this.rangeField(p, 'Density', rock ? 'Rocks per square metre' : 'Tufts per square metre', now.density, hi, rock ? 0.05 : 0.5, '/m²', (v) => set({ density: v }), live, lo);
     this.rangeField(p, rock ? 'Size' : 'Height', '', now.size, big, 0.05, 'm', (v) => set({ size: v }), live, small);
+    if (!rock) this.rangeField(p, 'Thickness', 'Width of the blades', +(now.thick * 100).toFixed(1), PATCH.thick[1] * 100, 0.5, 'cm', (v) => set({ thick: v / 100 }), live, PATCH.thick[0] * 100);
     this.percentField(p, 'Variation', 'How much their sizes differ', now.vary, (v) => set({ vary: v }));
     this.colorField(p, 'Dark colour', '', now.color, (c) => set({ color: c }));
     this.colorField(p, 'Light colour', '', now.color2, (c) => set({ color2: c }));
@@ -1600,6 +1705,12 @@ export class Editor {
     const { wanted } = this.host.level.scenery, most = rock ? SCENERY.rocks : SCENERY.grass, over = (rock ? wanted.rocks : wanted.grass) - most;
     if (over > 0) p.append(el('div', { className: 'ed-over' }, `A level shows ${most.toLocaleString('en')} ${rock ? 'rocks' : 'tufts'}; ${over.toLocaleString('en')} are left out. Lower the density or erase some.`));
     p.append(el('div', { className: 'dim ed-loose' }, tool ? (live ? 'Painting on adds to this patch, and the settings change all of it.' : 'Hold the mouse and paint on the ground.') : rock ? 'Players can hide behind rocks and shoot them to pieces. They are no targets.' : 'Grass is only for the eye. Shots clear it.'));
+    if (live && !tool) p.append(el('div', { className: 'dim ed-loose' }, 'Drag a dot to move this patch there, or a small one to add a dot. Shift+click removes one.'));
+    p.append(el('div', { className: 'ed-row ed-loose' }, ...(live && tool ? [this.button('Move dots', () => {
+      const d = this.drawn[0];
+      this.setGroundTool(null);
+      this.selectDrawn(d);
+    }, 'Shows the dots of this patch, to change where it grows')] : []), this.eraseButton(rock ? 2 : 1)));
     if (!live) return;
     const row = el('div', { className: 'ed-row ed-loose' }, this.button('Rearrange', () => {
       sel.forEach((q) => (q.seed = Math.floor(Math.random() * 1e6)));
@@ -1609,13 +1720,27 @@ export class Editor {
     p.append(row, el('div', { className: 'ed-row ed-loose' }, this.button('Delete', () => this.remove(), 'Del')));
   }
 
+  private eraseButton(what: number) {
+    return this.button('Erase', () => {
+      this.eraseWhat = what;
+      this.setGroundTool('eraser');
+    }, `Rubs out ${ERASE[what].toLowerCase()}`);
+  }
+
+  private eraseFields(p: HTMLElement) {
+    p.append(el('h3', {}, 'Erase'));
+    this.choiceField(p, 'What', 'What the eraser takes away', ERASE, this.eraseWhat, (i) => (this.eraseWhat = i));
+    this.rangeField(p, 'Size', 'Width of the eraser', this.eraseSize, 12, 0.1, 'm', (v) => (this.eraseSize = v), false, 0.3);
+    p.append(el('div', { className: 'dim ed-loose' }, 'Hold the mouse and rub. A wall that is erased in the middle becomes two separate walls. Doors stay. Painting over erased grass or rocks brings them back.'));
+  }
+
   private lineFields(p: HTMLElement) {
     const sel = this.drawn.flatMap((d) => (d.kind === 'line' ? [d.def] : []));
     p.append(el('h3', {}, sel.length > 1 ? `${sel.length} drawn walls` : sel.length ? 'Drawn wall' : 'Draw a wall'));
     const now = sel[0]?.design ?? this.design;
     this.choiceField(p, 'Design', 'Also in the bar at the bottom', this.designs.map((d) => d.name), now, (i) => this.setDesign(i));
     p.append(el('div', { className: 'dim ed-loose' }, sel.length ? 'Drag a dot to move it, or a small one to add a point. Shift+click removes a point.' : 'Hold the mouse and draw. The wall follows the line and the ground. Click a wall to select it.'));
-    p.append(el('div', { className: 'ed-row ed-loose' }, this.button(`Edit “${this.designs[now].name}”`, () => this.showDesign(now), 'Changes all walls of this design')));
+    p.append(el('div', { className: 'ed-row ed-loose' }, this.button(`Edit “${this.designs[now].name}”`, () => this.showDesign(now), 'Changes all walls of this design'), this.eraseButton(3)));
     const { wanted } = this.host.level.scenery;
     if (wanted.wall > SCENERY.wall) p.append(el('div', { className: 'ed-over' }, `A level holds ${SCENERY.wall} m of drawn walls. The last ones aren’t shown.`));
     if (sel.length) p.append(el('div', { className: 'ed-row ed-loose' }, this.button(sel.length === 1 ? 'Delete' : `Delete ${sel.length}`, () => this.remove(), 'Del')));
@@ -1689,14 +1814,27 @@ export class Editor {
     const one = this.selectedBridges.size === 1 && !this.preset && (!this.groundTool || isSpan(this.groundTool)) && d?.mode !== 'span' ? [...this.selectedBridges][0] : null;
     this.arrows.group.visible = !!one;
     if (one) this.arrows.show([new THREE.Vector3(...one.a), new THREE.Vector3(...one.b)], cam, d?.mode === 'end' ? { at: Number(d.end === 'b'), axis: d.axis } : idle ? this.gripAt() : null);
-    const c = d?.mode === 'stroke' || d?.mode === 'paint' ? null : this.curved;
-    this.dots.group.visible = !!c;
-    if (!c) return;
-    const line = lineCurve({ design: 0, points: c.points }, 0.25), t = this.host.level.view, at = ([x, z]: Pt) => new THREE.Vector3(x, t.at(x, z) + 0.05, z);
+    const curves = d?.mode === 'stroke' || d?.mode === 'paint' ? [] : this.curves;
+    this.dots.group.visible = !!curves.length;
+    if (!curves.length) return;
+    const t = this.host.level.view, at = ([x, z]: Pt) => new THREE.Vector3(x, t.at(x, z) + 0.05, z), spots: THREE.Vector3[] = [];
+    this.dotRefs = [];
+    for (const pts of curves) {
+    const line = lineCurve({ design: 0, points: pts }, 0.25);
     // the small ones are on the curve, halfway between two points
-    const where = c.points.map((p) => line.reduce((best, q, i) => (Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(line[best][0] - p[0], line[best][1] - p[1]) ? i : best), 0));
+    const where = pts.map((p) => line.reduce((best, q, i) => (Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(line[best][0] - p[0], line[best][1] - p[1]) ? i : best), 0));
     where[where.length - 1] = line.length - 1;
-    this.dots.show(c.points.flatMap((p, i) => (i ? [at(line[Math.round((where[i - 1] + where[i]) / 2)]), at(p)] : [at(p)])), cam, d?.mode === 'point' ? (d.mid ? 2 * d.i - 1 : 2 * d.i) : idle ? this.dotAt() : null);
+    pts.forEach((p, i) => {
+      if (i) {
+        spots.push(at(line[Math.round((where[i - 1] + where[i]) / 2)]));
+        this.dotRefs.push({ pts, i, mid: true });
+      }
+      spots.push(at(p));
+      this.dotRefs.push({ pts, i, mid: false });
+    });
+    }
+    const held = d?.mode === 'point' ? this.dotRefs.findIndex((q) => q.pts === d.pts && q.i === d.i && q.mid === d.mid) : idle ? this.dotAt() : null;
+    this.dots.show(spots, this.dotRefs.map((q) => q.mid), cam, held);
   }
 
   /** Puts rocks, grass and drawn walls on the ground again when something changed. */
@@ -2014,11 +2152,11 @@ export class Editor {
       this.loopLine.geometry.dispose();
       this.loopLine.geometry = new THREE.BufferGeometry().setFromPoints((d.kind === 'line' ? lineCurve({ design: 0, points: curvePoints(d.raw, 60) }, 0.2) : d.raw).map(([x, z]) => new THREE.Vector3(x, terrain.at(x, z) + 0.08, z)));
     }
-    const brush = (tool === 'rock' || tool === 'grass') && this.overCanvas && (!d || d.mode === 'paint') ? this.surfacePoint() : null;
-    const spots: [Pt[], number][] = brush ? [[[[brush.x, brush.z]], this.nextPatch[tool as 'rock' | 'grass'].r]] : this.drawn.flatMap((q): [Pt[], number][] => (q.kind === 'patch' ? q.def.strokes.map((s): [Pt[], number] => [s, q.def.r])
+    const brush = (tool === 'rock' || tool === 'grass' || tool === 'erase') && this.overCanvas && (!d || d.mode === 'paint' || d.mode === 'erase') ? this.surfacePoint() : null;
+    const spots: [Pt[], number][] = brush ? [[[[brush.x, brush.z]], tool === 'erase' ? this.eraseSize / 2 : this.nextPatch[tool as 'rock' | 'grass'].r]] : this.drawn.flatMap((q): [Pt[], number][] => (q.kind === 'patch' ? q.def.strokes.map((s): [Pt[], number] => [strokeCurve(q.def, s), q.def.r])
       : [[lineCurve({ design: 0, points: q.def.points }, 0.25), (q.kind === 'path' ? q.def.w : this.designs[q.def.design].t + 0.3) / 2]]));
     if (!spots.length) return false;
-    const erase = !!brush && (this.erasing || (d?.mode === 'paint' ? !d.stroke : this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
+    const erase = !!brush && (tool === 'erase' || this.erasing || (d?.mode === 'paint' ? !d.stroke : this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
     const key = `${erase}/${this.groundKey}/${JSON.stringify(spots)}`;
     if (key !== this.patchKey) {
       this.patchKey = key;
@@ -2472,6 +2610,7 @@ export class Editor {
       return;
     }
     if (this.groundTool === 'path' || drawn?.kind === 'path') return this.pathFields(p);
+    if (scatter === 'erase') return this.eraseFields(p);
     if (scatter === 'line' || drawn?.kind === 'line') return this.lineFields(p);
     if (scatter === 'rock' || scatter === 'grass') return this.patchFields(p, scatter);
     if (drawn?.kind === 'patch') return this.patchFields(p, drawn.def.kind);
@@ -2881,9 +3020,12 @@ export class Editor {
     this.rangeField(p, 'Trunk', 'Its thickness near the ground. Only the trunk stops players', t.trunk, TREE.trunk[1], 0.05, 'm', (trunk) => all({ trunk }), true, TREE.trunk[0]);
     if (!palm) this.percentField(p, 'Bare trunk', 'How much of the height has no leaves', t.bare, (bare) => all({ bare }), TREE.bare[1] * 100);
     this.percentField(p, palm ? 'Fronds' : 'Leaves', '0 is a dead tree', t.leaves, (leaves) => all({ leaves }));
-    this.percentField(p, 'Bend', 'How crooked the trunk is', t.bend, (bend) => all({ bend }));
+    this.percentField(p, palm ? 'Number of fronds' : 'Branches', palm ? '' : 'How many there are', t.branches, (branches) => all({ branches }));
+    this.rangeField(p, palm ? 'Rings' : 'Cascades', palm ? 'Of fronds, one above the other. With three or more, the lowest is dry' : 'How often branches fork: 1 is only the big ones, each step grows smaller ones on those before', t.forks, TREE.forks[1], 1, '', (forks) => all({ forks }), true, TREE.forks[0]);
+    this.rangeField(p, palm ? 'Frond direction' : 'Branch direction', 'Below 0° they hang, 0° is level, above they grow upwards', t.rise, TREE.rise[1], 5, '°', (rise) => all({ rise }), true, TREE.rise[0]);
+    this.percentField(p, 'Bend', 'How crooked the trunk and branches are', t.bend, (bend) => all({ bend }));
     this.percentField(p, 'Sway', 'How much it moves in the wind', t.sway, (sway) => all({ sway }));
-    this.rangeField(p, 'Direction', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
+    this.rangeField(p, 'Turned', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
     this.choiceField(p, 'Voxels', 'Large trees get bigger ones by themselves', TREE.voxels.map((v) => `${+(v * 100).toFixed(1)} cm`), Math.max(0, TREE.voxels.findIndex((v) => v === t.voxel)), (i) => all({ voxel: TREE.voxels[i] }));
     this.colorField(p, 'Leaves, dark', '', t.leaf, (leaf) => all({ leaf }));
     this.colorField(p, 'Leaves, light', '', t.leaf2, (leaf2) => all({ leaf2 }));
@@ -2957,6 +3099,13 @@ export class Editor {
     const change = (v: Partial<GroundDef>) => (set.ground = { ...set.ground!, ...v });
     const share = (label: string, title: string, key: GroundNumber) => this.percentField(p, label, title, g[key], (v) => change({ [key]: v }));
     const metres = (label: string, title: string, key: GroundNumber, step: number) => this.rangeField(p, label, title, g[key], GROUND[key][1], step, 'm', (v) => change({ [key]: v }), true, GROUND[key][0]);
+    metres('Grass depth', 'A layer of grass on top. Below it, and in holes deeper than this under the base line, is the material itself. 0 is no grass', 'turf', 0.05);
+    if (g.turf) {
+      metres('Grass up to', 'None grows higher than this above the base line', 'turfTop', 0.1);
+      metres('Grass fade', 'Over this height it thins out towards the top', 'turfFade', 0.1);
+      this.colorField(p, 'Dark grass', '', g.turfColor, (c) => change({ turfColor: c }));
+      this.colorField(p, 'Light grass', '', g.turfColor2, (c) => change({ turfColor2: c }));
+    }
     metres('Dunes', 'Height of long ripples; 0 is none', 'dunes', 0.05);
     if (g.dunes) metres('Dune width', 'From one to the next', 'duneSize', 0.5);
     share('Stones', 'How many lie around; 0 is none', 'stones');
@@ -3385,7 +3534,7 @@ export class Editor {
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
-      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${SCATTER[a.tool] === 'line' ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${a.tool === 'eraser' ? 'Rub out grass, rocks and walls: ' : SCATTER[a.tool] === 'line' ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
       b.append(el('span', {}, a.label), el('kbd', {}, a.key));
       (SCATTER[a.tool] ? this.scatterTiles : isZone(a.tool) ? this.zoneTiles : area ? this.areaTiles : this.brushTiles).append(b);
