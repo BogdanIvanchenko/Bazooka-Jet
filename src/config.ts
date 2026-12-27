@@ -13,7 +13,7 @@ export interface ItemDef { key: string; label: string; note?: string; fields: Fi
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number }
-export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number }
+export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
@@ -34,7 +34,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
 const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
-const SPRINT = { sprint: 1.75, sprintTime: 2, sprintReload: 3 };
+const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5 };
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
@@ -43,6 +43,7 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
   num('sprint', 'Sprint speed', c.sprint, 1, 2.5, 0.05, '× walking', 'At 2 a sprint is twice as fast as walking. From standing it takes 1.5 s to get there'),
   num('sprintTime', 'Sprint duration', c.sprintTime, 0.5, 30, 0.5, 's', 'How long one press of Shift lasts'),
   num('sprintReload', 'Sprint reload', c.sprintReload, 0, 60, 0.5, 's', 'Rest after a sprint until the next one. At 0 there is none'),
+  num('idle', 'Idle countdown', c.idle, 1, 120, 1, 's', 'After standing still this long, the character looks around, takes aim and checks the magazine, over and over'),
 ] });
 
 export const SECTIONS: SectionDef[] = [
@@ -73,9 +74,9 @@ export const SECTIONS: SectionDef[] = [
     hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and wood break bit by bit. What is no longer held by the trunk falls', [num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
   ] },
   { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
-    role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6, ...SPRINT }, 'All-rounder'),
-    role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5, ...SPRINT }, 'Slow and tough'),
-    role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2, ...SPRINT }, 'Fast and light'),
+    role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6, ...SAME }, 'All-rounder'),
+    role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5, ...SAME }, 'Slow and tough'),
+    role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2, ...SAME }, 'Fast and light'),
   ] },
 ];
 

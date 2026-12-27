@@ -1069,6 +1069,19 @@ setView();
 showLook();
 const clock = new THREE.Clock();
 const camFocus = new THREE.Vector3(0, 0, 18);
+/** The camera sways with the steps: to the side and up, as a share of its distance from above and in metres from behind, and how far it rolls, radians. */
+const SWAY = { above: [0.0035, 0.002, 0.0035], behind: [0.03, 0.02, 0.006], sprint: 1.3, low: [1, 0.5, 0.35] };
+let swaying = 0;
+function sway(moving: boolean, dt: number) {
+  const walks = moving && motor.grounded && !motor.sliding ? Math.min(1, motor.vel.length() / (motor.speed * 0.7)) : 0;
+  swaying = THREE.MathUtils.damp(swaying, motor.low ? (moving ? SWAY.low[motor.low] : 0) : walks * (motor.sprinting ? SWAY.sprint : 1), 6, dt);
+  if (swaying < 0.001) return;
+  const [side, up, roll] = follow.on ? SWAY.behind : SWAY.above, far = follow.on ? 1 : camOffset.length(), a = 2 * Math.PI * player.stride, s = Math.sin(a) * swaying;
+  camera.translateX(side * far * s);
+  camera.translateY(up * far * Math.cos(2 * a) * swaying);
+  camera.rotateZ(-roll * s);
+  camera.updateMatrixWorld();
+}
 const muzzle = new THREE.Vector3();
 let netTimer = 0;
 let aim = new THREE.Vector3(0, 0, -10);
@@ -1113,6 +1126,7 @@ function frame() {
 
   if (follow.on) {
     follow.place(camera, pos, motor.low, !motor.grounded, dt);
+    sway(moving, dt);
     player.root.visible = follow.away > 0.8; // else it would fill the view
   } else player.root.visible = true;
   updateCut(dt, pos);
@@ -1231,6 +1245,7 @@ function frame() {
     fog.near = level.data.camera.dist + 15 + 1.4 * Math.max(0, camFocus.y);
     fog.far = fog.near + 30;
     camera.lookAt(camFocus);
+    sway(moving, dt);
     if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
   }
   camera.updateMatrixWorld();
