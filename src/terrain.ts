@@ -8,6 +8,7 @@ import { GROUNDS, STONES, layGround, layTurf, stoneAt } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { layPaths } from './paths';
+import { RoadBed, roadPaths } from './roads';
 import { softness } from './config';
 import { bounced } from './light';
 import { COAT, noCoat, type Coat } from './coat';
@@ -71,6 +72,8 @@ export class Terrain {
   private relay: ((i: number) => number) | null = null;
   /** Where something else forms the ground after the sculpting: x from–to, z from–to. */
   private busy: number[][] = [];
+  /** The roads on it. The ground is dug out for them. */
+  road: RoadBed | null = null;
   /** Damage, once there is any. */
   private damage: {
     base: Float32Array;
@@ -153,19 +156,20 @@ export class Terrain {
       this.overAir.push(i);
       all.set(i, air.get(at)!.slice());
     }
-    if (def.paths?.length) {
-      const fine = this.laid.slice(), masks = layPaths(def.paths, fine, all, this.half, def.res, this.n, limit);
-      if (!old) def.paths.forEach((p, i) => p.tex && this.layPaint({ ...p.tex, relief: 0 }, masks[i]));
+    if (def.paths?.length || def.roads?.length) {
+      const paths = [...(def.paths ?? []), ...roadPaths(def.roads ?? [])], fine = this.laid.slice(), masks = layPaths(paths, fine, all, this.half, def.res, this.n, limit);
+      if (!old) paths.forEach((p, i) => p.tex && this.layPaint({ ...p.tex, relief: 0 }, masks[i]));
       for (const m of masks) m.f.forEach((f, o) => {
         const i = m.x0 + (o % m.w) + this.n * (m.z0 + Math.floor(o / m.w));
         if (f) this.h[i] = round(fine[i]);
       });
+      if (def.roads?.length) (this.road = new RoadBed(def.roads)).lay(this.h, fine, (i) => all.has(i), this.half, def.res, this.n);
     }
     const keepOff = (a: number[], b: number[], r: number, bend = 0.3) => {
       const e = r + 1 + bend * Math.hypot(b[0] - a[0], b[1] - a[1]);
       this.busy.push([Math.min(a[0], b[0]) - e, Math.max(a[0], b[0]) + e, Math.min(a[1], b[1]) - e, Math.max(a[1], b[1]) + e]);
     };
-    for (const p of def.paths ?? []) p.points.forEach((q, i) => keepOff(p.points[Math.max(0, i - 1)], q, p.w));
+    for (const p of [...(def.paths ?? []), ...roadPaths(def.roads ?? [])]) p.points.forEach((q, i) => keepOff(p.points[Math.max(0, i - 1)], q, p.w));
     for (const p of def.holes ?? []) p.points.forEach((q, i) => keepOff([p.points[Math.max(0, i - 1)][0], p.points[Math.max(0, i - 1)][2]], [q[0], q[2]], p.r * 1.5));
     for (const b of def.bridges ?? []) keepOff([b.a[0], b.a[2]], [b.b[0], b.b[2]], b.w * 1.6, 0);
     for (const r of def.rounds ?? []) keepOff([r[0], r[2]], [r[0], r[2]], r[3]);
@@ -498,7 +502,18 @@ export class Terrain {
 
   /** Height of the floor an object of a level stands on. */
   floorOf(d: { x: number; z: number; y?: number }): number {
-    return d.y === undefined ? this.at(d.x, d.z) : this.under(d.x, d.z, d.y + 0.5);
+    return d.y === undefined ? this.top(d.x, d.z) : this.under(d.x, d.z, d.y + 0.5);
+  }
+
+  /** Height of the ground, or of the road on it, before any damage to that. */
+  top(x: number, z: number): number {
+    return Math.max(this.at(x, z), this.road?.at(x, z) ?? -Infinity);
+  }
+  /** Does something stand on solid ground, or on a road that still lies on it? */
+  holds(x: number, y: number, z: number): boolean {
+    if (this.solid({ x, y: y - 0.05, z })) return true;
+    const i = this.road && this.road.at(x, z) > y - 0.2 ? this.cellAt(x, z) : -1;
+    return i >= 0 && this.h[i] === (this.damage?.base[i] ?? this.h[i]);
   }
 
   /** Is there a tunnel or cave below this point? */
@@ -1089,7 +1104,7 @@ export class Terrain {
   }
 
   /** Square sheet of cell tops with a texture stretched over it (scorch marks). */
-  drape(cx: number, y: number, cz: number, size: number, lift: number): THREE.BufferGeometry {
+  drape(cx: number, y: number, cz: number, size: number, lift: number, under = (a: number, b: number, h: number) => this.under(a, b, h)): THREE.BufferGeometry {
     const q = new Quads();
     const uv: number[] = [];
     const lo = (c: number) => this.clampIndex(c - size), hi = (c: number) => this.clampIndex(c + size);
@@ -1098,7 +1113,7 @@ export class Terrain {
         const a = Math.max(cx - size, x * this.cell - this.half), b = Math.min(cx + size, (x + 1) * this.cell - this.half);
         const c = Math.max(cz - size, z * this.cell - this.half), d = Math.min(cz + size, (z + 1) * this.cell - this.half);
         if (b <= a || d <= c) continue;
-        q.top(a, b, c, d, this.under((x + 0.5) * this.cell - this.half, (z + 0.5) * this.cell - this.half, y + 0.3) + lift);
+        q.top(a, b, c, d, under((x + 0.5) * this.cell - this.half, (z + 0.5) * this.cell - this.half, y + 0.3) + lift);
         const U = (v: number) => (v - cx + size) / (2 * size), V = (v: number) => (v - cz + size) / (2 * size);
         uv.push(U(a), V(c), U(a), V(d), U(b), V(d), U(b), V(c));
       }

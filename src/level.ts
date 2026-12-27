@@ -493,7 +493,7 @@ export class Level {
     for (const w of walls) w.carve(c, r * w.soft, seed, out);
     const dug = this.terrain.dig(c, r, seed, out, drill);
     if (dug) this.terrainHit = true;
-    this.scenery.damage(c, r, r * softness('rock'), r * softness('tree'), seed, dug, out);
+    this.scenery.damage(c, r, r * softness('rock'), r * softness('tree'), r * softness('road'), seed, dug, out);
     return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
   }
 
@@ -525,6 +525,12 @@ export class Level {
     return fallen;
   }
 
+  /** Height of the ground below a point, or of the road or the floor of a house on it. */
+  floorAt(x: number, z: number, y: number): number {
+    const g = this.terrain.under(x, z, y), r = this.scenery.slabAt(x, z);
+    return r > g && r < y + 0.3 ? r : g;
+  }
+
   /** Start position of player number i (on top of whatever stands there). */
   spawnPoint(i: number): THREE.Vector3 {
     const s = this.data.spawns;
@@ -535,7 +541,8 @@ export class Level {
   standAt(p: SpawnDef): THREE.Vector3 {
     const m = this.arena - 0.5;
     const x = THREE.MathUtils.clamp(p.x, -m, m), z = THREE.MathUtils.clamp(p.z, -m, m);
-    const floor = this.terrain.floorOf({ x, z, y: p.y });
+    const floor = this.terrain.floorOf({ x, z, y: p.y }), indoors = this.scenery.slabAt(x, z, true);
+    if (indoors > floor) return new THREE.Vector3(x, this.groundAt(x, z, PLAYER_RADIUS, indoors + 0.05), z); // not on the roof
     return new THREE.Vector3(x, this.groundAt(x, z, PLAYER_RADIUS, floor < this.terrain.at(x, z) ? floor + 0.25 : 100), z);
   }
 
@@ -554,7 +561,7 @@ export class Level {
     if (this.terrain.blocks(x, z, r, feet + climb, head)) return true;
     for (const s of this.solids)
       if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
-    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + (p.from.patch === undefined ? STEP : climb), feet + tall)) return true;
+    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? STEP : climb), feet + tall)) return true;
     for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
     for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
     return false;
@@ -566,7 +573,7 @@ export class Level {
     if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
     for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
     for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
-    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined ? STEP : climb)));
+    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? STEP : climb)));
     for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
     const w = this.data.water;
     if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));

@@ -14,7 +14,7 @@ export interface SectionDef { key: keyof Config; label: string; note: string; it
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number }
 export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; sprintSway: number }
-export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree';
+export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
@@ -70,12 +70,13 @@ export const SECTIONS: SectionDef[] = [
       num('grass', 'Grass shadows', 50, 0, 100, 5, '%', 'How much of the grass in the beam casts a shadow. At 0 none does, which is the fastest. In co-op this setting stays your own'),
     ] },
   ] },
-  { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone.', items: [
+  { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone. Houses, vehicles and poles have a health of their own, which is set in the level editor.', items: [
     ...TARGET_TYPES.map((t) => hp(t, targetShape(t).name)),
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
     hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
     hp('bridge', 'Bridges', 75, 'HP per m³', 'Also rocks that stick out over the ground, and baked bridges. More health, smaller holes, and at a very high one most bullets break nothing. What no longer holds falls'),
+    hp('road', 'Roads', 75, 'HP per m³', 'Tarmac and pavements. More health, smaller holes'),
     hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and branches break bit by bit. The trunk takes several hits: then it breaks there, and the tree falls', [
       num('trunk', 'Trunk strength', 100, 5, 2000, 5, 'HP', 'Damage a trunk 40 cm thick takes in one place before it breaks. Thicker ones take more'),
       num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
@@ -164,4 +165,4 @@ export function saveConfig(raw: unknown): boolean {
 }
 
 /** How much bigger than normal the holes in something are that breaks bit by bit. */
-export const softness = (type: 'wall' | 'door' | 'rock' | 'bridge' | 'tree') => Math.cbrt(75 / CONFIG.objects[type].hp);
+export const softness = (type: 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road') => Math.cbrt(75 / CONFIG.objects[type].hp);

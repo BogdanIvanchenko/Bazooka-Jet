@@ -4,6 +4,7 @@ import { Felling } from './felling';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
+import { Fragile, VehiclePiece } from './placed';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Sky, type SkyDef } from './sky';
@@ -114,14 +115,14 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
 (window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
-const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
+const pendingExplosions: { t: VoxelTarget | VehiclePiece; delay: number }[] = [];
 const queued = new Set<number>();
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** What a blast hurts: all of its damage in the middle, a quarter at the edge. */
 function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'> {
-  return { h: level.targets.flatMap((t): [number, number][] => {
-    const d = t.box.distanceToPoint(c);
+  return { h: [...level.targets, ...level.scenery.fragile].flatMap((t): [number, number][] => {
+    const d = t instanceof Fragile ? t.away(c) : t.box.distanceToPoint(c);
     return t.alive && d < r ? [[t.id, Math.round(damage * (1 - (0.75 * d) / r))]] : [];
   }) };
 }
@@ -130,8 +131,8 @@ function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'
 function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   const c = new THREE.Vector3(...m.p);
   const removed: RemovedVoxel[] = [];
-  for (const t of level.targets) {
-    const hit = m.h?.find(([id]) => id === t.id);
+  if (m.h?.length) for (const t of [...level.targets, ...level.scenery.fragile]) {
+    const hit = m.h.find(([id]) => id === t.id);
     if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
   }
   // a slide only rams targets; fire and blasts also break walls and ground
@@ -168,7 +169,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
 }
 
 function checkExplosions(fx: boolean) {
-  for (const t of level.targets) {
+  for (const t of [...level.targets, ...level.scenery.vehicles]) {
     if (!t.shouldExplode || queued.has(t.id)) continue;
     queued.add(t.id);
     if (fx) pendingExplosions.push({ t, delay: 0.12 + Math.random() * 0.12 });
@@ -203,8 +204,12 @@ function updateRams(dt: number) {
 
 const BURST = { r: 2.2, damage: 250 };
 /** No health left: it bursts, and the blast hurts its neighbours. */
-function explodeTarget(t: VoxelTarget, fx: boolean) {
+function explodeTarget(t: VoxelTarget | VehiclePiece, fx: boolean) {
   if (!t.alive) return;
+  if (t instanceof VehiclePiece) {
+    explodeVehicle(t, fx);
+    return;
+  }
   const rest: RemovedVoxel[] = [];
   t.shatter(fx ? rest : undefined);
   level.released(t);
@@ -217,6 +222,22 @@ function explodeTarget(t: VoxelTarget, fx: boolean) {
   }
   // Derived locally on every client (deterministic seed), so it is never sent.
   applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
+}
+
+/** A vehicle without health: it blows up or only burns out, and leaves its wreck. */
+function explodeVehicle(t: VehiclePiece, fx: boolean) {
+  if (t.burnt) return;
+  const rest: RemovedVoxel[] = [], c = t.centre;
+  t.burn(fx ? rest : undefined);
+  if (fx) {
+    effects.voxelDebris(rest, c.clone().setY(c.y - 0.6), t.def.boom ? 11 : 4, 700);
+    if (t.def.boom) effects.explosion(c, 2.6);
+    else {
+      effects.dustBurst(c, new THREE.Vector3(0, 1.6, 0), 60, 2.5, 0x1b1a1a, 0.14);
+      effects.sparkBurst(c, UP, 50);
+    }
+  }
+  if (t.def.boom) applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
 }
 
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
@@ -237,14 +258,14 @@ function doorsNear(p: THREE.Vector3, r: number): Pick<ImpactMsg, 'm'> {
 const seed = () => (Math.random() * 1e9) | 0;
 
 function onBulletHit(h: BulletHit, { damage, craterRadius: crater }: GunSpec) {
-  const p = h.point.clone().addScaledVector(h.dir, 0.06);
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(h.target && { h: [[h.target.id, damage]] }), ...doorsNear(p, crater) };
+  const p = h.point.clone().addScaledVector(h.dir, 0.06), hurt = h.target ?? level.scenery.fragile.find((f) => f.touches(p));
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(hurt && { h: [[hurt.id, damage]] }), ...doorsNear(p, crater) };
   applyImpact(m, true, h.normal);
   net.send(m);
 }
 
 function onBulletEnd(p: THREE.Vector3) {
-  if (p.y < level.terrain.under(p.x, p.z, p.y) + 0.25) effects.groundPuff(p);
+  if (p.y < level.floorAt(p.x, p.z, p.y) + 0.25) effects.groundPuff(p);
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
@@ -261,7 +282,8 @@ function onRam(h: RamHit) {
 
 /** Particles land on this level's ground and match its voxel size. */
 function syncEffects() {
-  effects.ground = level.terrain;
+  const t = level.terrain;
+  effects.ground = { under: (x, z, y) => level.floorAt(x, z, y), ceiling: (x, z, r, y) => t.ceiling(x, z, r, y), get hollow() { return t.hollow; }, drape: (x, y, z, size, lift) => t.drape(x, y, z, size, lift, (a, b, h) => level.floorAt(a, b, h)) };
   effects.voxel = 1 / level.data.objectRes;
   effects.surface = (x, z, y) => level.groundAt(x, z, 0.02, y - STEP + 0.03);
 }
@@ -313,7 +335,7 @@ const rules = new RulePlay({
   },
   move(at) {
     player.root.position.copy(at);
-    camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+    camFocus.set(at.x, level.floorAt(at.x, at.z, at.y + 0.5), at.z);
     follow.jump(at);
     motor.reset();
   },
@@ -487,7 +509,7 @@ const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
 /** Fresh start for the local player at `at`. */
 function respawn(at: THREE.Vector3) {
   player.root.position.copy(at);
-  camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+  camFocus.set(at.x, level.floorAt(at.x, at.z, at.y + 0.5), at.z);
   follow.jump(at);
   cut.r.value = cut.cap.value = treeCut.r.value = 0;
   bedrock.visible = false;
@@ -532,7 +554,7 @@ document.addEventListener('pointerlockchange', () => {
 function switchView() {
   follow.on = !follow.on;
   const { x, y, z } = player.root.position;
-  camFocus.set(x, level.terrain.under(x, z, y + 0.5), z);
+  camFocus.set(x, level.floorAt(x, z, y + 0.5), z);
   follow.jump(player.root.position);
   cut.r.value = treeCut.r.value = 0;
   setView();
@@ -847,6 +869,7 @@ let covered = false; // a bridge, a hill or a wall would hide the player
 const CUT_RADIUS = 9; // metres of a hill that the camera is in that open around the line to the player
 const TUNNEL_CUT = [2.4, 6]; // the same in a tunnel: at its mouth, and deep inside
 const COVER_CUT = 2.4; // the same below a bridge, and behind hills and walls
+const HOUSE_CUT = 8; // in a house, whose roof is taken off
 const TREE_CUT = 1.7; // and behind trees
 /** Opens the view into the tunnel the player is in, or to the player behind a bridge, hill or wall, and closes it again outside. */
 function updateCut(dt: number, pos: THREE.Vector3) {
@@ -874,7 +897,7 @@ function updateCut(dt: number, pos: THREE.Vector3) {
     const a = (k * Math.PI) / 4, r = 1.5 + 1.5 * (k >> 3), p = new THREE.Vector3(pos.x + Math.cos(a) * r, pos.y + 1, pos.z + Math.sin(a) * r);
     if (level.terrain.solid(p) || level.terrain.ceiling(p.x, p.z, 0.1, p.y) < Infinity) deep += 1 / 24;
   }
-  cut.r.value = THREE.MathUtils.damp(cut.r.value, !open ? 0 : inTunnel ? THREE.MathUtils.lerp(TUNNEL_CUT[0], TUNNEL_CUT[1], deep ** 2) : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, inTunnel ? 3 : 8, dt);
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, !open ? 0 : inTunnel ? THREE.MathUtils.lerp(TUNNEL_CUT[0], TUNNEL_CUT[1], deep ** 2) : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : level.scenery.slabAt(pos.x, pos.z, true) > -Infinity ? HOUSE_CUT : COVER_CUT) : 0, inTunnel ? 3 : 8, dt);
   if (!open && cut.r.value < 0.3) cut.r.value = 0;
   cut.cap.value = Number(cut.r.value > 0 && (inTunnel || !level.terrain.solid(camera.position)));
   bedrock.visible = cut.cap.value > 0;
@@ -1188,7 +1211,7 @@ function frame(now: number) {
     level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
     leaves.update(dt, editor.shedding(), leafFloor);
     const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
-    lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
+    lighting.update(dt, light, [...editor.softBoxes, ...level.scenery.lamps], editor.panels, editor.cameraFocus, 34);
     level.scenery.shadeGrass(null, 0);
     post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
     return;
@@ -1339,7 +1362,7 @@ function frame(now: number) {
   } else {
     const lead = new THREE.Vector3((aimGround ?? aim).x - pos.x, 0, (aimGround ?? aim).z - pos.z).multiplyScalar(0.22);
     if (lead.length() > 4) lead.setLength(4);
-    camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
+    camFocus.lerp(new THREE.Vector3(pos.x, level.floorAt(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
     camera.position.copy(camFocus).add(camOffset);
     // from high ground one sees farther, down to the foot of it
     fog.near = level.data.camera.dist + 15 + 1.4 * Math.max(0, camFocus.y);
@@ -1354,7 +1377,7 @@ function frame(now: number) {
   const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
-  lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
+  lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...level.scenery.lamps, ...fires.lights], level.panels, camFocus, shadowReach);
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 

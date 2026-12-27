@@ -9,6 +9,10 @@ import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
 import { PATH, type PathDef } from './paths';
+import { ROAD, defaultRoad, type RoadDef } from './roads';
+import { POLE, defaultPole, type PoleDef } from './poles';
+import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
+import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './vehicles';
 import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
@@ -284,6 +288,7 @@ export interface TerrainDef {
   air?: string; // … the gaps under baked bridges, see bake.ts
   coat?: CoatDef; // colours and textures painted on it with a sphere, see coat.ts
   paths: PathDef[];
+  roads: RoadDef[];
   bridges: BridgeDef[]; // bridges and rocks in the air
   holes: HoleDef[]; // tunnels and caves, taken out of all that
   rounds: RoundDef[]; // where their edges were smoothed
@@ -301,6 +306,9 @@ export interface LevelData {
   walls: WallDef[];
   targets: TargetDef[];
   trees: TreeDef[];
+  houses: HouseDef[];
+  vehicles: VehicleDef[];
+  poles: PoleDef[]; // rows of them
   patches: PatchDef[]; // painted rocks and grass
   lines: LineDef[]; // drawn walls
   designs: DesignDef[]; // how those look
@@ -446,6 +454,10 @@ export function parseLevel(raw: unknown): LevelData {
   if (sky && !['sun', 'rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
   for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
   few(l.trees ?? [], 'trees', TREE.most);
+  few(l.houses ?? [], 'houses', HOUSE.most);
+  few(l.vehicles ?? [], 'vehicles', VEHICLE.most);
+  few(l.poles ?? [], 'poles', POLE.most);
+  few(ground.roads ?? [], 'terrain.roads', ROAD.most);
   const water = l.water ? obj(l.water, 'water') : null;
   const door = (v: unknown, at: string): { door?: DoorDef } => {
     if (v === undefined) return {};
@@ -488,6 +500,10 @@ export function parseLevel(raw: unknown): LevelData {
       ...(ground.air ? { air: ground.air as string } : {}), ...coat(ground.coat),
       paths: list(ground.paths ?? [], 'terrain.paths', (p, at): PathDef => ({
         points: points(p.points, `${at}.points`, 2, PATH.points), w: num(p.w, `${at}.w`, ...PATH.w), h: num(p.h, `${at}.h`, ...PATH.h), soft: num(p.soft, `${at}.soft`, 0, 1), ...texture(p.tex, `${at}.tex`),
+      })),
+      roads: list(ground.roads ?? [], 'terrain.roads', (r, at): RoadDef => ({
+        points: points(r.points, `${at}.points`, 2, ROAD.points), lanes: Math.round(num(r.lanes, `${at}.lanes`, ...ROAD.lanes)), lane: num(r.lane, `${at}.lane`, ...ROAD.lane), depth: num(r.depth, `${at}.depth`, ...ROAD.depth), walk: num(r.walk, `${at}.walk`, ...ROAD.walk),
+        color: hex(r.color ?? defaultRoad().color, `${at}.color`), color2: hex(r.color2 ?? defaultRoad().color2, `${at}.color2`), mark: hex(r.mark ?? defaultRoad().mark, `${at}.mark`),
       })),
       bridges: list(ground.bridges ?? [], 'terrain.bridges', (b, at) => {
         const point = (q: unknown, what: string): [number, number, number] => {
@@ -558,6 +574,29 @@ export function parseLevel(raw: unknown): LevelData {
         type: t.type as TreeType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), h: num(t.h, `${at}.h`, ...TREE.h), w: num(t.w, `${at}.w`, ...TREE.w), trunk: num(t.trunk, `${at}.trunk`, ...TREE.trunk), bare: num(t.bare, `${at}.bare`, ...TREE.bare),
         leaves: share('leaves'), branches: num(t.branches ?? 0.5, `${at}.branches`, 0, 1), forks: Math.round(num(t.forks ?? own.forks, `${at}.forks`, ...TREE.forks)), rise: num(t.rise ?? own.rise, `${at}.rise`, ...TREE.rise), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
         leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), falls: t.falls === true, fallRate: num(t.fallRate ?? own.fallRate, `${at}.fallRate`, ...TREE.fallRate), fallSize: num(t.fallSize ?? own.fallSize, `${at}.fallSize`, ...TREE.fallSize), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
+      };
+    }),
+    houses: list(l.houses ?? [], 'houses', (h, at): HouseDef => {
+      if (!HOUSE_TYPES.includes(h.type as HouseType)) throw new Error(`${at}.type “${String(h.type)}” is unknown`);
+      return {
+        type: h.type as HouseType, x: num(h.x, `${at}.x`, -C, C), z: num(h.z, `${at}.z`, -C, C), w: num(h.w, `${at}.w`, ...HOUSE.w), d: num(h.d, `${at}.d`, ...HOUSE.d), h: num(h.h, `${at}.h`, ...HOUSE.h), rooms: Math.round(num(h.rooms, `${at}.rooms`, ...HOUSE.rooms)),
+        color: hex(h.color, `${at}.color`), color2: hex(h.color2, `${at}.color2`), color3: hex(h.color3, `${at}.color3`), voxel: num(h.voxel, `${at}.voxel`, HOUSE.voxels[0], HOUSE.voxels[HOUSE.voxels.length - 1]),
+        seed: Math.round(num(h.seed, `${at}.seed`, 0, HOUSE.seeds)), rot: Math.round(num(h.rot, `${at}.rot`, 0, 3)), hp: num(h.hp, `${at}.hp`, ...HOUSE.hp), ...height(h.y, at),
+      };
+    }),
+    vehicles: list(l.vehicles ?? [], 'vehicles', (t, at): VehicleDef => {
+      if (!VEHICLE_TYPES.includes(t.type as VehicleType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
+      return {
+        type: t.type as VehicleType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), color: hex(t.color, `${at}.color`), color2: hex(t.color2, `${at}.color2`), color3: hex(t.color3, `${at}.color3`),
+        voxel: num(t.voxel, `${at}.voxel`, VEHICLE.voxels[0], VEHICLE.voxels[VEHICLE.voxels.length - 1]), turn: num(t.turn, `${at}.turn`, 0, 360), hp: num(t.hp, `${at}.hp`, ...VEHICLE.hp), boom: t.boom !== false, ...height(t.y, at),
+      };
+    }),
+    poles: list(l.poles ?? [], 'poles', (p, at): PoleDef => {
+      const own = defaultPole();
+      return {
+        points: points(p.points, `${at}.points`, 2, POLE.points), gap: num(p.gap, `${at}.gap`, ...POLE.gap), h: num(p.h, `${at}.h`, ...POLE.h), thick: num(p.thick, `${at}.thick`, ...POLE.thick), wires: Math.round(num(p.wires ?? own.wires, `${at}.wires`, ...POLE.wires)),
+        lamp: p.lamp !== false, left: p.left === true, light: hex(p.light ?? own.light, `${at}.light`), power: num(p.power ?? own.power, `${at}.power`, ...POLE.power), range: num(p.range ?? own.range, `${at}.range`, ...POLE.range),
+        color: hex(p.color ?? own.color, `${at}.color`), hp: num(p.hp ?? own.hp, `${at}.hp`, ...POLE.hp),
       };
     }),
     patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {
@@ -656,5 +695,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
 }

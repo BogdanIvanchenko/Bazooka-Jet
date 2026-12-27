@@ -3,17 +3,21 @@ import { BARE, BLADES, GrassMotion, type Tuft, type Walker } from './grass';
 import { CONFIG } from './config';
 import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
-import type { Beam } from './light';
+import type { Beam, PlacedBox } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
-import { VoxelGrid, hash3, type RemovedVoxel } from './voxel';
+import { VoxelPiece } from './piece';
+import { Fragile, HousePiece, PolePiece, VehiclePiece, clearOfHouse, clearOfVehicle, madePole, placeHouse, placeVehicle } from './placed';
+import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
+import { RoadPiece } from './roads';
+import { hash3, type RemovedVoxel } from './voxel';
 
 /** What the scenery is made from, and what it keeps clear of. */
-export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'objectRes' | 'water'> & {
+export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'objectRes' | 'water'> & {
   trees: { x: number; z: number; trunk: number }[]; // with all their settings, unless
-  drawTrees?: false; // … the editor draws them itself
+  drawTrees?: false; // … the editor draws them itself, like houses and vehicles
   walls: { x: number; z: number; sx: number; sz: number }[];
   targets: { x: number; z: number }[];
   spawns: { x: number; z: number }[];
@@ -21,149 +25,6 @@ export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'obje
 
 const TILE = 4; // metres
 const ROCKS = 10; // different rocks per patch and size
-
-/** A rock, or a piece of a drawn wall. It shares its model until it is damaged. */
-export class VoxelPiece extends VoxelGrid {
-  mesh: THREE.Mesh | null = null;
-  dirty = false;
-  shaken = false; // the ground near it broke
-  private own = false;
-  /** Of large ones only the blocks of voxels that were hit are made again: as meshes of their own, while they are left out of the first one. */
-  private readonly hit = new Set<number>();
-  private parts: Map<number, THREE.Mesh> | null = null;
-  private quads = new Uint32Array(0); // the block of every side of a voxel in the first mesh
-
-  constructor(protected cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: { patch?: number; line?: number; tree?: number }, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
-    super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
-  }
-
-  private idx(x: number, y: number, z: number): number {
-    return x + this.nx * (z + this.nz * y);
-  }
-  filled(x: number, y: number, z: number): boolean {
-    return this.cells[this.idx(x, y, z)] !== 0;
-  }
-  colorAt(x: number, y: number, z: number): number {
-    return this.cells[this.idx(x, y, z)] & 0xffffff;
-  }
-  protected empty(x: number, y: number, z: number) {
-    if (!this.own) {
-      this.cells = this.cells.slice();
-      this.own = true;
-    }
-    this.cells[this.idx(x, y, z)] = 0;
-    this.dirty = true;
-    // the voxels next to it show now, or are lit differently
-    for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
-  }
-  private block(x: number, y: number, z: number): number {
-    return (x >> 4) + 64 * ((y >> 4) + 64 * (z >> 4));
-  }
-
-  geometry(x0 = 0, x1 = this.nx, y0 = 0, y1 = this.ny, z0 = 0, z1 = this.nz): THREE.BufferGeometry {
-    return this.surface(x0, x1, y0, y1, z0, z1, true);
-  }
-
-  /** Brings the mesh in line with the voxels. False if it has to be made anew as a whole. */
-  patch(): boolean {
-    const m = this.mesh;
-    if (!m || this.cells.length < 8000) {
-      this.hit.clear();
-      return false;
-    }
-    if (!this.parts) {
-      // the same vertices, but an index of its own
-      const all = m.geometry, g = m.userData.own ? all : new THREE.BufferGeometry(), p = all.getAttribute('position').array, n = all.getAttribute('normal').array, c = this.cell;
-      for (const [name, a] of Object.entries(all.attributes)) g.setAttribute(name, a);
-      const index = all.index!.clone();
-      index.setUsage(THREE.DynamicDrawUsage);
-      g.setIndex(index);
-      g.boundingSphere = all.boundingSphere!.clone();
-      this.quads = new Uint32Array(index.count / 6);
-      for (let q = 0; q < this.quads.length; q++) {
-        const at = [0, 1, 2].map((k) => {
-          const i = 12 * q + k, s = c.getComponent(k); // the middle of the four corners, half a voxel inwards
-          return Math.floor((p[i] + p[i + 3] + p[i + 6] + p[i + 9]) / (4 * s) - n[i] * 0.5);
-        });
-        this.quads[q] = this.block(at[0], at[1], at[2]);
-      }
-      this.parts = new Map();
-      m.geometry = g;
-    }
-    const index = m.geometry.index!, fresh = [...this.hit].filter((b) => !this.parts!.has(b));
-    if (fresh.length) {
-      const gone = new Set(fresh);
-      for (let q = 0; q < this.quads.length; q++) if (gone.has(this.quads[q])) (index.array as Uint32Array).fill(0, 6 * q, 6 * q + 6);
-      index.needsUpdate = true;
-    }
-    for (const b of this.hit) {
-      const x = 16 * (b & 63), y = 16 * ((b >> 6) & 63), z = 16 * (b >> 12), geo = this.geometry(x, x + 16, y, y + 16, z, z + 16), old = this.parts.get(b);
-      if (old) {
-        old.geometry.dispose();
-        old.geometry = geo;
-        continue;
-      }
-      const part = new THREE.Mesh(geo, m.material);
-      part.castShadow = part.receiveShadow = true;
-      part.customDepthMaterial = m.customDepthMaterial;
-      m.add(part);
-      this.parts.set(b, part);
-    }
-    this.hit.clear();
-    return true;
-  }
-
-  /** Lets go of meshes that no other one shares. */
-  free() {
-    if (!this.mesh || !this.parts) return;
-    const g = this.mesh.geometry;
-    if (!this.mesh.userData.own) for (const name of Object.keys(g.attributes)) g.deleteAttribute(name); // others use them too
-    g.dispose();
-    for (const p of this.parts.values()) p.geometry.dispose();
-    this.parts = null;
-  }
-
-  /** Lets go of what is no longer connected to its bottom, or of all of it if the ground below is gone. */
-  settle(terrain: Terrain, out: RemovedVoxel[]) {
-    if (this.shaken && !this.held(terrain)) this.drop(null, out);
-    this.shaken = false;
-    if (!this.dirty) return;
-    const { nx, ny, nz, cells } = this, seen = new Uint8Array(cells.length), queue: number[] = [];
-    const visit = (i: number) => {
-      if (!cells[i] || seen[i]) return;
-      seen[i] = 1;
-      queue.push(i);
-    };
-    for (let i = 0; i < nx * nz; i++) visit(i);
-    for (let i = queue.pop(); i !== undefined; i = queue.pop()) {
-      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
-      if (x) visit(i - 1);
-      if (x < nx - 1) visit(i + 1);
-      if (z) visit(i - nx);
-      if (z < nz - 1) visit(i + nx);
-      if (y) visit(i - nx * nz);
-      if (y < ny - 1) visit(i + nx * nz);
-    }
-    this.drop(seen, out);
-    this.alive = seen.includes(1);
-  }
-
-  protected held(t: Terrain): boolean {
-    const { origin: o, cell: s } = this, p = new THREE.Vector3(0, o.y + s.y / 2, 0);
-    for (let z = 0; z < this.nz; z += 2) for (let x = 0; x < this.nx; x += 2) {
-      if (this.filled(x, 0, z) && t.solid(p.set(o.x + (x + 0.5) * s.x, p.y, o.z + (z + 0.5) * s.z))) return true;
-    }
-    return false;
-  }
-
-  private drop(keep: Uint8Array | null, out: RemovedVoxel[]) {
-    for (let y = 0; y < this.ny; y++) for (let z = 0; z < this.nz; z++) for (let x = 0; x < this.nx; x++) {
-      if (!this.filled(x, y, z) || keep?.[this.idx(x, y, z)]) continue;
-      out.push(this.removedAt(x, y, z));
-      this.empty(x, y, z);
-    }
-  }
-}
 
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
@@ -196,7 +57,6 @@ export class TreePiece extends VoxelPiece {
   private struck = new THREE.Vector3(); // where the last blow came from
   /** Parts that have just come off, until the scenery takes them. The tree is still drawn whole until they are `ready` to fall. */
   readonly felled: Felled[] = [];
-  wait = 0;
   look: TreeLook | null = null; // for its falling leaves
 
   constructor(private readonly shape: TreeShape, private readonly sway: number, at: THREE.Vector3, tree: number) {
@@ -365,6 +225,34 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
   }
   return { key, ...m };
 }
+const wireMat = new THREE.MeshLambertMaterial({ color: 0x141416 });
+const LAMP_ID = 30000; // numbers of their lights
+
+/** Wires that hang between two poles, as thin three-sided tubes. */
+function wires(from: number[][], to: number[][]): THREE.BufferGeometry {
+  const pos: number[] = [], nor: number[] = [], ind: number[] = [], N = 8, r = 0.014;
+  from.forEach((a, k) => {
+    const b = to[k], dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz) || 1, sag = Math.min(1.2, 0.0035 * len * len + 0.01 * len), first = pos.length / 3;
+    for (let i = 0; i <= N; i++) {
+      const t = i / N, y = a[1] + (b[1] - a[1]) * t - 4 * sag * t * (1 - t);
+      for (let c = 0; c < 3; c++) {
+        const w = (c * 2 * Math.PI) / 3, side = Math.cos(w), up = Math.sin(w);
+        pos.push(a[0] + dx * t + (-dz / len) * side * r, y + up * r, a[2] + dz * t + (dx / len) * side * r);
+        nor.push((-dz / len) * side, up, (dx / len) * side);
+        if (i < N) {
+          const q = first + 3 * i + c, n = first + 3 * i + ((c + 1) % 3);
+          ind.push(q, n, q + 3, n, n + 3, q + 3);
+        }
+      }
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(ind);
+  return g;
+}
+
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
 const HANG = 0.35; // metres the ground under a blade of grass may be higher or lower than under the middle of its tuft
@@ -380,6 +268,11 @@ export class Scenery {
   readonly felled: Felled[] = [];
   /** The trees among the pieces. */
   readonly trees: TreePiece[] = [];
+  /** Vehicles and poles, which have health of their own. */
+  readonly fragile: Fragile[] = [];
+  /** The lamps on poles that still stand. */
+  lamps: PlacedBox[] = [];
+  private poleCount = 0;
   /** Parts of trees that rays go through, as they aren't drawn. */
   hidden: ((p: THREE.Vector3) => boolean) | null = null;
   readonly count = { rocks: 0, grass: 0, wall: 0 };
@@ -423,12 +316,17 @@ export class Scenery {
           else this.tiles.set(k, [p]);
         }
     };
+    for (const p of terrain.road?.pieces() ?? []) {
+      this.show(p, p.geometry());
+      p.mesh!.userData.own = true;
+      put(p);
+    }
     const along = d.lines.map((l) => ({ t: d.designs[l.design].t / 2, pts: lineCurve(l, 0.4) }));
     along.forEach(({ pts }, i) => {
       this.wanted.wall += pts.length * 0.4;
       if (this.wanted.wall > SCENERY.wall) return;
       this.count.wall = this.wanted.wall;
-      for (const w of wallPieces(i, d.lines[i], d.designs[d.lines[i].design], res, (x, z) => terrain.at(x, z), taken)) {
+      for (const w of wallPieces(i, d.lines[i], d.designs[d.lines[i].design], res, (x, z) => terrain.top(x, z), taken)) {
         const p = new VoxelPiece(w.cells, w, new THREE.Vector3(w.x * v, w.y * v, w.z * v), v, { line: i }, null);
         let geo = wallGeos.get(w.cells);
         if (!geo) wallGeos.set(w.cells, (geo = p.geometry()));
@@ -446,11 +344,62 @@ export class Scenery {
       this.trees.push(p);
       put(p);
     });
+    if (d.drawTrees !== false) {
+      d.houses.forEach((h, i) => {
+        const { piece, geo } = placeHouse(h, i, terrain);
+        this.show(piece, geo);
+        put(piece);
+      });
+      d.vehicles.forEach((v, i) => {
+        const { piece, geo } = placeVehicle(v, i, terrain);
+        this.show(piece, geo);
+        this.fragile.push(piece);
+        put(piece);
+      });
+    }
+    const posts: { x: number; z: number; r: number }[] = [];
+    d.poles.forEach((p, line) => {
+      let last: { piece: PolePiece; ends: number[][] } | null = null;
+      for (const s of poleSpots(p)) {
+        if (this.poleCount >= POLE.all) break;
+        const { shape, geo } = madePole(p, s.turn), foot = new THREE.Vector3(s.x, terrain.top(s.x, s.z), s.z), no = this.poleCount++, piece = new PolePiece(p, shape, foot, line, no);
+        this.show(piece, geo);
+        this.fragile.push(piece);
+        put(piece);
+        posts.push({ x: s.x, z: s.z, r: p.thick });
+        const spans: THREE.Mesh[] = [], place = ([x, y, z]: number[]) => [foot.x + x, foot.y + y, foot.z + z], ends = wireSpots(p, s.turn).map(place), id = LAMP_ID + no;
+        const breaks = () => {
+          for (const m of spans) m.visible = false;
+          this.lamps = this.lamps.filter((b) => b.id !== id);
+        };
+        if (last && p.wires) {
+          const m = new THREE.Mesh(wires(last.ends, ends), wireMat), before = last.piece.onBreak;
+          m.castShadow = true;
+          m.userData.own = true;
+          this.group.add(m);
+          spans.push(m);
+          last.piece.onBreak = () => {
+            before();
+            m.visible = false;
+          };
+        }
+        piece.onBreak = breaks;
+        if (p.lamp) {
+          const [x, y, z] = place(lampSpot(p, s.turn));
+          this.lamps.push({ id, x, y, z, up: 0, w: 0.45, d: 0.45, turn: s.turn, tilt: 0, color: p.light, power: p.power, range: p.range, soft: 1 });
+        }
+        last = { piece, ends };
+      }
+    });
     /** Is there room for something r metres around? */
     const free = (x: number, z: number, r: number) =>
       !d.walls.some((w) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r)
       && !d.targets.some((t) => Math.hypot(x - t.x, z - t.z) < 0.7 + r)
       && !d.trees.some((t) => Math.hypot(x - t.x, z - t.z) < t.trunk * 0.7 + r)
+      && !d.houses.some((h) => !clearOfHouse(h, x, z, r))
+      && !d.vehicles.some((v) => !clearOfVehicle(v, x, z, r))
+      && !posts.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + r)
+      && !(terrain.road && [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => terrain.road!.at(x + a, z + b) > -Infinity))
       && !along.some(({ t, pts }) => pts.some((q) => Math.abs(q[0] - x) < t + r + 0.2 && Math.hypot(q[0] - x, q[1] - z) < t + r));
     const rocks = new Map<string, { geo: THREE.BufferGeometry; shape: Shape; at: { p: THREE.Vector3; patch: number }[] }>();
     d.patches.forEach((p, patch) => {
@@ -559,6 +508,22 @@ export class Scenery {
     return this.pieces.some((q) => q.box.min.x < x1 && q.box.max.x > x0 && q.box.min.z < z1 && q.box.max.z > z0);
   }
 
+  /** Vehicles among those with health. */
+  get vehicles(): VehiclePiece[] {
+    return this.fragile.filter((p) => p instanceof VehiclePiece);
+  }
+  /** Height of the road or the floor of a house that is left at a place, or −Infinity. */
+  slabAt(x: number, z: number, indoors = false): number {
+    for (const p of this.tiles.get(Scenery.tile(x, z)) ?? []) {
+      const house = p instanceof HousePiece;
+      if (!(house || (!indoors && p instanceof RoadPiece)) || !p.alive) continue;
+      const [a, , b] = this.cellOf(p, x, 0, z);
+      if (a < 0 || b < 0 || a >= p.nx || b >= p.nz) continue;
+      for (let y = house ? p.level : p.ny - 1; y >= 0; y--) if (p.filled(a, y, b)) return p.origin.y + (y + 1) * p.cell.y;
+    }
+    return -Infinity;
+  }
+
   private cellOf(q: VoxelPiece, x: number, y: number, z: number): [number, number, number] {
     const { origin: o, cell: s } = q;
     return [Math.floor((x - o.x) / s.x), Math.floor((y - o.y) / s.y), Math.floor((z - o.z) / s.z)];
@@ -571,10 +536,14 @@ export class Scenery {
     this.group.add(p.mesh);
   }
 
-  /** Something broke around c: holes of radius `hole` in rocks and walls, and `inTree` in trees. `ground` says that the ground did too. */
-  damage(c: THREE.Vector3, r: number, hole: number, inTree: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
-    for (const p of this.near(c.x, c.z, Math.max(r, hole, inTree) * 1.3)) {
-      const h = p instanceof TreePiece ? inTree : hole;
+  /** Something broke around c: holes of radius `hole` in rocks and walls, `inTree` in trees and `inRoad` in roads. `ground` says that the ground did too. */
+  damage(c: THREE.Vector3, r: number, hole: number, inTree: number, inRoad: number, seed: number, ground: boolean, out?: RemovedVoxel[]) {
+    for (const p of this.near(c.x, c.z, Math.max(r, hole, inTree, inRoad, 4 * r) * 1.3)) {
+      if (p instanceof Fragile) { // these are hurt as a whole, see main.ts
+        if (ground) p.shaken = true;
+        continue;
+      }
+      const h = p instanceof TreePiece ? inTree : p instanceof HousePiece ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
       if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
       if (p instanceof TreePiece) {
         p.strike(c, r, h, seed, out);
@@ -595,12 +564,13 @@ export class Scenery {
     const now = performance.now() / 1000;
     for (const p of this.pieces) {
       if (!p.alive || !(p.dirty || p.shaken)) continue;
-      if (p instanceof TreePiece) {
+      if (p instanceof TreePiece || p instanceof HousePiece || p instanceof Fragile) {
+        if (p instanceof PolePiece && p.felled.length) this.felled.push(...p.felled.splice(0)); // broken by a shot
         if (now < p.wait) continue;
         p.wait = now + REMESH;
       }
       p.settle(terrain, out);
-      if (p instanceof TreePiece) {
+      if (p instanceof TreePiece || p instanceof PolePiece) {
         this.felled.push(...p.felled.splice(0));
         if (p.wait === Infinity) continue;
       }
@@ -682,7 +652,8 @@ export class Scenery {
     }
     this.group.clear();
     this.pieces.length = 0;
-    this.trees.length = this.felled.length = 0;
+    this.trees.length = this.felled.length = this.fragile.length = this.poleCount = 0;
+    this.lamps = [];
     this.tiles.clear();
     this.fields.length = 0;
     this.tufts.clear();

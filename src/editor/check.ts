@@ -3,6 +3,8 @@ import { PLAYER_RADIUS } from '../character';
 import { BODY, DEEP, STEP } from '../level';
 import type { WaterDef } from '../leveldata';
 import { MOVE } from '../motor';
+import { HOUSE } from '../houses';
+import { houseSpot, placeHouse } from '../placed';
 import type { Terrain } from '../terrain';
 import { itemBox, itemFoot, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
@@ -48,6 +50,10 @@ export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name:
   if ((a.y !== undefined || b.y !== undefined) && (ba.max.y <= bb.min.y + EPS || bb.max.y <= ba.min.y + EPS)) return null;
   if (a.kind === 'wall' && b.kind === 'wall') return inside(ba, bb) || inside(bb, ba) ? 'A wall is hidden inside another wall' : null;
   if (a.kind === 'spawn' && b.kind === 'spawn') return 'Two player spawns overlap';
+  if (a.kind === 'house' || b.kind === 'house') { // other things can stand in it
+    const o = a.kind === 'house' ? b : a;
+    if (o.kind !== 'house' && o.kind !== 'vehicle' && o.kind !== 'tree') return null;
+  }
   if (a.kind === 'spawn' || b.kind === 'spawn') {
     const [s, o] = a.kind === 'spawn' ? [a, b] : [b, a];
     if (o.kind === 'wall' && o.h <= STEP) return null; // low enough to stand on
@@ -75,7 +81,11 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   items.forEach((a, i) => {
     if (inTunnel[i]) {
       if (a.kind !== 'wall' && !fits(terrain, boxes[i])) issues.push({ text: `${name(a)} doesn’t fit in the tunnel`, ids: [a.id] });
-    } else if (a.kind === 'target' && !terrain.flat) {
+    } else if (a.kind === 'house') {
+      if (houseSpot(a, terrain).rough > HOUSE.deep) issues.push({ text: `${name(a)} stands on ground that is too steep`, ids: [a.id] });
+      const { piece } = placeHouse(a, 0, terrain), y = piece.origin.y + (piece.level + 1) * piece.cell.y;
+      for (const s of spawns) if (piece.blocksCircle(s.x, s.z, PLAYER_RADIUS, y + STEP, y + BODY)) issues.push({ text: `${name(s)} is blocked by ${name(a).toLowerCase()}`, ids: [s.id, a.id] });
+    } else if ((a.kind === 'target' || a.kind === 'vehicle') && !terrain.flat) {
       const b = boxes[i];
       const [lo, hi] = terrain.range(b.min.x, b.max.x, b.min.z, b.max.z);
       if (hi - lo > 0.5) issues.push({ text: `${name(a)} stands on uneven ground`, ids: [a.id] });

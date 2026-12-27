@@ -1,0 +1,237 @@
+import * as THREE from 'three';
+import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
+import type { Felled } from './felling';
+import { GLASS, Shelf, blend, tone, type Model } from './model';
+import { VoxelPiece, type Origin } from './piece';
+import { poleKey, poleModel, type PoleDef } from './poles';
+import type { Terrain } from './terrain';
+import { vehicleModel, vehicleReach, type VehicleDef } from './vehicles';
+import { hash3, type RemovedVoxel } from './voxel';
+
+/** Things that are hurt as a whole, and what weapons call them: numbers above those of the targets. */
+const VEHICLE_ID = 10000, POLE_ID = 20000;
+
+interface Made { shape: Model; geo: THREE.BufferGeometry }
+const make = (shape: Model): Made => ({ shape, geo: new VoxelPiece(shape.cells, shape, new THREE.Vector3(), shape.voxel, {}, null).geometry() });
+const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120);
+
+/** Its floor is above the highest ground below it, and its foundation goes down to the lowest. */
+export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number; rough: number } {
+  const [w, d] = h.rot % 2 ? [h.d, h.w] : [h.w, h.d], [low, high] = t.range(h.x - w / 2, h.x + w / 2, h.z - d / 2, h.z + d / 2), floor = t.floorOf(h);
+  if (h.y !== undefined && floor < t.at(h.x, h.z)) return { base: floor, deep: 0, rough: 0 };
+  return { base: high, deep: Math.min(HOUSE.deep, Math.ceil((high - low) / 0.25 - 0.01) * 0.25), rough: high - low };
+}
+export function madeHouse(h: HouseDef, deep: number): Made {
+  return houses.get([h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, deep].join('/'), () => make(houseModel(h, deep)));
+}
+export const madeVehicle = (l: VehicleDef): Made => vehicles.get([l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/'), () => make(vehicleModel(l)));
+export const madePole = (p: PoleDef, turn: number): Made => poles.get(poleKey(p, turn), () => make(poleModel(p, turn)));
+
+const corner = (m: Model, x: number, y: number, z: number) => new THREE.Vector3(x - m.x, y - m.y, z - m.z);
+
+/** Is there room for something r metres around, beside a house or vehicle? */
+export function clearOfHouse(h: HouseDef, x: number, z: number, r: number): boolean {
+  const [w, d] = h.rot % 2 ? [h.d, h.w] : [h.w, h.d];
+  return Math.abs(x - h.x) > w / 2 + r + 0.1 || Math.abs(z - h.z) > d / 2 + r + 0.1;
+}
+export function clearOfVehicle(v: VehicleDef, x: number, z: number, r: number): boolean {
+  const [rx, , rz] = vehicleReach(v.type), a = (v.turn * Math.PI) / 180, dx = x - v.x, dz = z - v.z;
+  return Math.abs(dx * Math.cos(a) - dz * Math.sin(a)) > rx + r || Math.abs(dx * Math.sin(a) + dz * Math.cos(a)) > rz + r;
+}
+
+/** A house. It breaks bit by bit, but a pane of glass breaks as a whole. */
+export class HousePiece extends VoxelPiece {
+  private cracked: number[] = [];
+  /** The layer of voxels that is its floor. */
+  readonly level: number;
+
+  constructor(readonly def: HouseDef, m: Model, at: THREE.Vector3, i: number) {
+    super(m.cells, m, at, m.voxel, { house: i }, null);
+    this.level = Math.round(m.y / m.voxel);
+  }
+  /** How much larger or smaller holes are than in something of 75 HP per m³. */
+  get soft() {
+    return Math.cbrt(75 / this.def.hp);
+  }
+  protected empty(x: number, y: number, z: number) {
+    const i = this.idx(x, y, z);
+    if (this.cells[i] & GLASS) this.cracked.push(i);
+    super.empty(x, y, z);
+  }
+  carve(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): number {
+    // glass gives way even where walls hardly do
+    const n = super.carve(c, Math.max(r, this.cell.x * 0.8), seed, out), { nx, ny, nz } = this;
+    for (let i = this.cracked.pop(); i !== undefined; i = this.cracked.pop()) {
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const X = x + a, Y = y + b, Z = z + d;
+        if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz || !(this.cells[this.idx(X, Y, Z)] & GLASS)) continue;
+        out?.push(this.removedAt(X, Y, Z));
+        this.empty(X, Y, Z);
+      }
+    }
+    return n;
+  }
+}
+
+/** Something with health of its own. */
+export abstract class Fragile extends VoxelPiece {
+  hp: number;
+  constructor(readonly id: number, readonly maxHp: number, m: Model, at: THREE.Vector3, from: Origin) {
+    super(m.cells, m, at, m.voxel, from, null);
+    this.hp = maxHp;
+  }
+  /** How far a blast is away from it. */
+  away(c: THREE.Vector3): number {
+    return this.box.distanceToPoint(c);
+  }
+  /** Is there something of it right at a place? */
+  touches(p: THREE.Vector3): boolean {
+    if (!this.alive || this.box.distanceToPoint(p) > 0.1) return false;
+    const { origin: o, cell: s } = this, x = Math.floor((p.x - o.x) / s.x), y = Math.floor((p.y - o.y) / s.y), z = Math.floor((p.z - o.z) / s.z);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) if (this.solid(x + a, y + b, z + c)) return true;
+    return false;
+  }
+  protected dent(c: THREE.Vector3, damage: number, count: number, seed: number, out?: RemovedVoxel[]) {
+    const v = this.cell.x, least = v * 0.8;
+    let r = Math.cbrt(count * Math.min(1.5, damage / this.maxHp)) * v;
+    if (r < least) { // too little for a voxel each time: only now and then
+      if (hash3(seed, 1, 2) > (r / least) ** 3) return;
+      r = least;
+    }
+    this.carve(c, Math.min(1.6, this.box.distanceToPoint(c) + r), seed, out);
+  }
+  abstract hurt(c: THREE.Vector3, damage: number, seed: number, out?: RemovedVoxel[]): void;
+}
+
+/** A vehicle. When its health is gone it burns out, and its wreck stays. */
+export class VehiclePiece extends Fragile {
+  burnt = false;
+  private readonly size: number; // voxels it has
+  private readonly foot: number[] = []; // those it stands on
+
+  constructor(readonly def: VehicleDef, m: Model, at: THREE.Vector3, i: number) {
+    super(VEHICLE_ID + i, def.hp, m, at, { vehicle: i });
+    let n = 0;
+    for (const c of m.cells) if (c) n++;
+    this.size = n;
+    for (let k = 0; k < m.nx * m.nz; k++) if (m.cells[k]) this.foot.push(k);
+  }
+  get shouldExplode(): boolean {
+    return this.alive && !this.burnt && this.hp <= 0;
+  }
+  get centre(): THREE.Vector3 {
+    return new THREE.Vector3(this.def.x, Math.min(this.origin.y + 0.7, this.box.max.y), this.def.z);
+  }
+  hurt(c: THREE.Vector3, damage: number, seed: number, out?: RemovedVoxel[]) {
+    if (!this.alive) return;
+    this.hp -= damage;
+    this.dent(c, damage, 0.03 * this.size, seed, out);
+  }
+
+  /** Only a black, rusty wreck is left, without its windows. */
+  burn(out?: RemovedVoxel[]) {
+    this.burnt = true;
+    const { nx, nz } = this, cells = this.cells.slice(), seed = this.id;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      if (!c) continue;
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz)), soft = (s: number) => hash3((x + hash3(y >> 1, z >> 1, 7, seed) * s) >> s, (y + hash3(x >> 1, z >> 1, 8, seed) * s) >> s, (z + hash3(x >> 1, y >> 1, 9, seed) * s) >> s, seed + s), rust = Math.min(1, Math.max(0, (0.45 * soft(3) + 0.3 * soft(1) + 0.25 * hash3(x, y, z, seed + 9) - 0.42) * 3.2));
+      if (c & GLASS || hash3(x, y, z, seed) < 0.03) {
+        out?.push(this.removedAt(x, y, z));
+        cells[i] = 0;
+      } else cells[i] = tone(blend(c & 0xffffff, blend(0x1b1a1d, 0x40302a, rust), 0.94), 0.75 + 0.4 * hash3(x, y, z, 3));
+    }
+    this.cells = cells;
+    this.redraw();
+  }
+
+  /** The largest part of it stays, as long as there is ground below its wheels. */
+  settle(terrain: Terrain, out: RemovedVoxel[]) {
+    const { nx, ny, nz, cells, origin: o, cell: s } = this;
+    if (this.shaken && !this.foot.some((k) => terrain.holds(o.x + ((k % nx) + 0.5) * s.x, o.y, o.z + (Math.floor(k / nx) + 0.5) * s.z))) this.drop(null, out);
+    this.shaken = false;
+    if (!this.dirty) return;
+    const part = new Uint8Array(cells.length), step = [1, -1, nx, -nx, nx * nz, -nx * nz];
+    let best = 0, most = 0, no = 0;
+    for (let i = 0; i < cells.length; i++) {
+      if (!cells[i] || part[i]) continue;
+      if (no === 254) break;
+      no++;
+      const queue = [i];
+      part[i] = no;
+      for (let q = 0; q < queue.length; q++) {
+        const j = queue[q], x = j % nx, z = Math.floor(j / nx) % nz, y = Math.floor(j / (nx * nz)), ok = [x < nx - 1, x > 0, z < nz - 1, z > 0, y < ny - 1, y > 0];
+        for (let a = 0; a < 6; a++) {
+          const k = j + step[a];
+          if (!ok[a] || !cells[k] || part[k]) continue;
+          part[k] = no;
+          queue.push(k);
+        }
+      }
+      if (queue.length > most) {
+        most = queue.length;
+        best = no;
+      }
+    }
+    for (let i = 0; i < part.length; i++) part[i] = Number(part[i] === best);
+    if (best) this.drop(part, out);
+    this.alive = most > 0;
+  }
+}
+
+/** One pole. It breaks where it was hit last, and the upper part falls. */
+export class PolePiece extends Fragile {
+  broken = false;
+  readonly felled: Felled[] = [];
+  /** What goes with it: its wires, and the light. */
+  onBreak: () => void = () => {};
+
+  constructor(readonly def: PoleDef, private readonly model: Model, readonly foot: THREE.Vector3, line: number, i: number) {
+    super(POLE_ID + i, def.hp, model, corner(model, foot.x, foot.y, foot.z), { pole: line });
+  }
+  away(c: THREE.Vector3): number {
+    const y = Math.min(this.foot.y + this.def.h, Math.max(this.foot.y, c.y));
+    return Math.max(0, Math.hypot(c.x - this.foot.x, c.y - y, c.z - this.foot.z) - this.def.thick / 2);
+  }
+  hurt(c: THREE.Vector3, damage: number, seed: number, out?: RemovedVoxel[]) {
+    if (!this.alive) return;
+    this.hp -= damage;
+    if (this.hp > 0 || this.broken) this.dent(c, damage, 5, seed, out);
+    else this.break(Math.min(this.foot.y + this.def.h * 0.9, Math.max(this.foot.y + 0.15, c.y)), c, seed);
+  }
+
+  private break(y: number, from: THREE.Vector3, seed: number) {
+    this.broken = true;
+    this.onBreak();
+    const { nx, nz, origin: o } = this, v = this.cell.x, area = nx * nz, layer = Math.max(1, Math.floor((y - o.y) / v)), cells = new Uint32Array(this.cells.length);
+    let n = 0;
+    for (let i = layer * area; i < cells.length; i++) if (this.cells[i]) {
+      // it splinters where it breaks
+      const x = i % nx, z = Math.floor(i / nx) % nz, h = Math.floor(i / area);
+      if (h < layer + 2 && hash3(x, h, z, seed) < 0.4) continue;
+      cells[i] = this.cells[i] & 0x1ffffff;
+      n++;
+      this.empty(x, h, z);
+    }
+    if (!n) return;
+    const dir = new THREE.Vector3(this.foot.x - from.x, 0, this.foot.z - from.z), a = hash3(1, 2, 3, seed) * 2 * Math.PI;
+    if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
+    this.wait = Infinity; // it is still drawn whole until the other part is ready
+    this.felled.push({ shape: { ...this.model, cells }, origin: o.clone(), sway: 0, at: new THREE.Vector3(this.foot.x, o.y + layer * v, this.foot.z), dir: dir.normalize(), ready: () => (this.wait = 0) });
+  }
+
+  settle(terrain: Terrain, out: RemovedVoxel[]) {
+    if (this.shaken && !this.broken && !this.held(terrain)) this.break(this.foot.y + 0.1, this.foot.clone().add(new THREE.Vector3(0.1, 0, 0)), this.id);
+    if (this.wait !== Infinity) super.settle(terrain, out);
+  }
+}
+
+export function placeHouse(h: HouseDef, i: number, t: Terrain): { piece: HousePiece; geo: THREE.BufferGeometry } {
+  const { base, deep } = houseSpot(h, t), { shape, geo } = madeHouse(h, deep);
+  return { piece: new HousePiece(h, shape, corner(shape, h.x, base, h.z), i), geo };
+}
+export function placeVehicle(d: VehicleDef, i: number, t: Terrain): { piece: VehiclePiece; geo: THREE.BufferGeometry } {
+  const { shape, geo } = madeVehicle(d);
+  return { piece: new VehiclePiece(d, shape, corner(shape, d.x, t.floorOf(d), d.z), i), geo };
+}

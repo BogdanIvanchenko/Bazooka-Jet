@@ -157,14 +157,24 @@ Leaves between the camera and the player open up.
 *Falling leaves* lets leaves come off a tree, with their *Leaf size* (3 to 40 cm) and *Frequency* (per second). They sail with the wind, lie on the ground, walls and water for 8 s, and stop when the tree is shot bare.
 A new sakura has them on (`src/leaves.ts`; at most 4,000 at a time, so with very many trees each one loses fewer).
 
+**Houses.** The *Houses* filter has a bungalow, a Spanish house, a homestead and a prefab house. The panel sets width, depth (5 to 20 m) and height of the rooms (2.6 to 6 m), 1 to 8 *Rooms*,
+how much damage a wall takes before it breaks, voxel size and three colours; *New layout* divides the rooms differently. Handles on a selected house change its size, too.
+Players walk in through the front door. Every room has only what tells it apart: a sofa, a bed, a stove, a bath. On uneven ground a house stands on a base with steps. The roof opens
+around players who are inside. Houses break bit by bit, and what has nothing under it falls. A level holds up to 24.
+
+**Vehicles.** The *Vehicles* filter has a sedan, a limousine, a coupe, a pickup, an SUV, a motorcycle and a tractor, with colours for paint, seats and trim, and the damage they take.
+Shots dent a vehicle. When it has taken too much, it explodes or, with *Burns out*, only becomes a wreck. Nobody can drive them. A level holds up to 60.
+
 **Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
 *Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
 pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 40,000 tufts, 600 m of wall.
+*Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted. It evens the ground out, and roads that cross each other join.
+Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it.
 
-**Erase.** Rubs out grass, rocks, walls or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
+**Erase.** Rubs out grass, rocks, walls, roads, poles or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
 
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
 away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
@@ -315,6 +325,8 @@ exported level to change it.
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
   `strike` of `TreePiece` in `src/scenery.ts` adds up the hits on a trunk and takes out the part that falls; `src/felling.ts` tips it over, only for the eye, in blocks that shatter one by one (`FALL`).
+- **Houses, vehicles, roads and poles**: `src/houses.ts`, `src/vehicles.ts`, `src/roads.ts` and `src/poles.ts` build the same voxels from the same settings for every player (`src/model.ts` holds the shared
+  tools); equal ones share a mesh until they are hit. `src/placed.ts` puts them on the ground and says how they break. `floorAt` in `src/level.ts` is the height to stand on: ground, road or floor.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.

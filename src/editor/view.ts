@@ -6,7 +6,9 @@ import { disposeFireBody, makeFireBody, shapeFireBody } from '../fire';
 import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
 import { wallPieces, type DesignDef } from '../scatter';
-import { VoxelPiece, treeFoot, treeModel } from '../scenery';
+import { VoxelPiece } from '../piece';
+import { madeHouse, madeVehicle } from '../placed';
+import { treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
@@ -89,7 +91,9 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
   else if (i.kind === 'tree') {
     add(treeModel(i).geo, treeMat);
     g.children[0].customDepthMaterial = treeShadow;
-  } else if (i.kind === 'fire') g.add(makeFireBody());
+  } else if (i.kind === 'house') add(madeHouse(i, 0).geo, voxelMat);
+  else if (i.kind === 'vehicle') add(madeVehicle(i).geo, voxelMat);
+  else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
   else {
@@ -150,6 +154,10 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
     m.geometry = geo;
     m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
+  } else if (i.kind === 'house' || i.kind === 'vehicle') {
+    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
+    m.geometry = geo;
+    m.position.set(-shape.x, -shape.y, -shape.z);
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
@@ -261,7 +269,8 @@ export class Outlines {
 
 /** Small pictures for the palette, drawn once with a temporary renderer. */
 export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
-  return pictures(items.map((i) => () => {
+  return pictures(items.map((item) => () => {
+    const i = item.kind === 'house' ? { ...item, voxel: 0.167 } : item.kind === 'vehicle' ? { ...item, voxel: Math.max(item.voxel, 0.0625) } : item; // enough for a small picture
     const g = makeObject(i);
     placeObject(g, i);
     return { g, box: itemBox(i), done: () => disposeObject(g) };
