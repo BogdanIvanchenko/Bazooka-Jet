@@ -278,7 +278,8 @@ exported level to change it.
   `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
 - **Characters**: `src/body.ts` describes a man with round shapes, cuts him into 2.2 cm voxels once and hangs them on bones. `src/character.ts` moves the
   bones: how it steps follows from how the character really moves, so feet don't slip, and knees and elbows are worked out from where feet and hands have
-  to be. Every player's computer does this by itself. `RELOAD` and `BEAT` there set the way and the timing of the hand in a reload; how fast characters
+  to be. Every player's computer does this by itself. In a sprint the right hand carries the weapon upright at the shoulder and the
+  left arm swings (`CARRY` and `PUMP`); it comes down within a tenth of a second to shoot. `RELOAD` and `BEAT` there set the way and the timing of the hand in a reload; how fast characters
   speed up and stop is in `MOVE` in `src/motor.ts`. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
   elsewhere the browser asks first.
 - **Terrain**: `src/terrain.ts` adds up the areas of a level and its sculpted heights

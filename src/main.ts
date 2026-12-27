@@ -1127,7 +1127,7 @@ function frame() {
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
   const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
   player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
-  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
@@ -1139,7 +1139,7 @@ function frame() {
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
-  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0 && turning < 0.7);
+  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
   const extra = inside ? gun.spec.range : rangeExtra();
   for (let i = 0; i < shots; i++) {
     projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
@@ -1253,6 +1253,7 @@ function frame() {
     reloadRing.position.copy(mark);
   }
   aimLine.mesh.visible = !showArc;
+  aimLine.material.opacity = 0.6 * player.aiming ** 2; // gone while the weapon is carried in a sprint
   const far = mark.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
   crossMat.opacity = inRange ? 1 : 0.4; // out of range
   aimLine.set([muzzle, inRange ? mark : far.setLength(gun.spec.range).add(muzzle)], camera.position, { from: muzzle, far: FADE.line, least: 0 });
