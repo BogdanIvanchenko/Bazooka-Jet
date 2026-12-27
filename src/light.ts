@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GlowPanel } from './glow';
+import { WAVES } from './shockwave';
 import type { LightingDef, SoftBoxDef } from './leveldata';
 
 /**
@@ -138,6 +139,7 @@ THREE.MeshLambertMaterial.prototype.onBeforeCompile = (s) => void Object.assign(
 const T = Math.tan(THREE.MathUtils.degToRad(HALF_ANGLE)).toFixed(5);
 THREE.ShaderChunk.shadowmap_pars_fragment += /* glsl */ `
 #ifdef LAMBERT
+${WAVES}
 uniform vec4 uBox[${(FIRST_PLAIN + MAX_PLAIN) * STRIDE}]; // position + reach, light + size for shadows, half width + shadow strength, half length
 // a flashlight has the edge of its beam at the end, the side of a glowing wall -1 and no shadow; a lantern has instead: where its shadow map was drawn + shadow strength, radius + 0 + 0 + 1
 uniform float uBoxCount[1]; // of those without shadows
@@ -365,6 +367,15 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
     vec3 bounce = bouncedLight(worldP) * own * k;
     reflectedLight.indirectDiffuse += bounce;
     bounceExtra = max(bounce.r, max(bounce.g, bounce.b)) * max(1.0 - 1.0 / k, 0.0);
+  }
+  if (uWaveN[0] > 0.5) {
+    vec2 wave = waveAt(worldP, worldN);
+    if (wave.y > 0.001) {
+      reflectedLight.directDiffuse += waveLight(wave, material.diffuseColor);
+      #ifdef WAVE_SEAMS
+        reflectedLight.directDiffuse += waveSeams(wave, worldP, worldN, WAVE_SEAMS);
+      #endif
+    }
   }
   for (int k = ${FIRST_PLAIN}; k < ${FIRST_PLAIN} + int(uBoxCount[0]); k++) reflectedLight.directDiffuse += boxLight(k, worldP, worldN) * material.diffuseColor;
 #endif

@@ -11,13 +11,14 @@ export interface GunSpec {
   magazine: number;
   reloadTime: number; // s
   spreadDeg: number; // random cone half-angle
+  recoil: number; // 0–1, only for the eye
   craterRadius: number; // m of voxels removed per hit
   tracer: number; // tracer colour
   tracerWidth: number;
 }
 
 /** The numbers come from the configurator. */
-const fromConfig = (c: GunConfig) => ({ damage: c.damage, range: c.range, rpm: c.rpm, magazine: c.magazine, reloadTime: c.reload, spreadDeg: (100 - c.accuracy) / 10, craterRadius: 0.4 * Math.cbrt(c.damage / 10) });
+const fromConfig = (c: GunConfig) => ({ damage: c.damage, range: c.range, rpm: c.rpm, magazine: c.magazine, reloadTime: c.reload, spreadDeg: (100 - c.accuracy) / 10, recoil: c.recoil / 100, craterRadius: 0.4 * Math.cbrt(c.damage / 10) });
 
 export const RIFLE: GunSpec = {
   name: 'Assault rifle',

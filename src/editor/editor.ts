@@ -62,6 +62,8 @@ const FILTERS = ['All', 'Objects', 'Trees', 'Effects'] as const;
 type Filter = (typeof FILTERS)[number];
 
 /** Where the browser remembers which groups of the panels are folded, and the filter. */
+/** What the Save button kept, next to the draft that is saved after every change. */
+const KEPT_STORE = 'voxel-shooter.editor.saved';
 const UI_STORE = 'voxel-shooter.editor.ui';
 /** Groups that start folded. */
 const FOLDED = ['Player camera', 'Weather', 'Sky', 'Water', 'Light', 'Fog', 'Picture'];
@@ -346,6 +348,8 @@ export class Editor {
   private readonly props = el('div');
   private readonly checks = el('div');
   private readonly stats = el('div', { className: 'dim' });
+  private readonly saveBtn = this.button('Save', () => this.keep(), 'Keep the level as it is now (Ctrl+S). Menu, Back to saved brings it back');
+  private kept: string | null = null;
   private readonly status = el('span', { id: 'ed-status', className: 'dim' });
   private readonly toastEl = el('div', { id: 'ed-toast' });
   private readonly boxEl = el('div', { id: 'ed-box' });
@@ -382,6 +386,10 @@ export class Editor {
     }
     this.setLevel(draft);
     this.last = this.snapshot();
+    try {
+      this.kept = localStorage.getItem(KEPT_STORE);
+    } catch { /* storage is blocked */ }
+    this.showSaved(JSON.stringify(this.level));
     if (problem) this.toast(problem, true);
   }
 
@@ -484,12 +492,48 @@ export class Editor {
     this.refresh();
   }
 
-  private save() {
+  /** The draft, after every change. */
+  private save(): string {
+    const text = JSON.stringify(this.level);
+    this.showSaved(text);
     try {
-      localStorage.setItem(STORE, JSON.stringify(this.level));
-      this.status.textContent = 'Saved in this browser';
+      localStorage.setItem(STORE, text);
+      this.status.textContent = 'Draft kept in this browser';
     } catch {
-      this.status.textContent = 'Not saved: export the level to keep it';
+      this.status.textContent = 'Draft not kept: export the level';
+    }
+    return text;
+  }
+
+  /** The Save button: keeps this version until the next time, whatever is changed after it. */
+  private keep() {
+    if (this.drag) return;
+    (document.activeElement as HTMLElement | null)?.blur(); // commits a half-typed field
+    const text = this.save();
+    try {
+      localStorage.setItem(KEPT_STORE, text);
+      this.kept = text;
+      this.showSaved(text);
+      this.toast(`“${this.set.name}” is saved in this browser`);
+    } catch {
+      this.toast('This browser has no room for it. Use Menu, Export to save it as a file.', true);
+    }
+  }
+
+  private showSaved(now: string) {
+    const done = now === this.kept;
+    this.saveBtn.textContent = done ? 'Saved' : 'Save';
+    this.saveBtn.ariaLabel = done ? 'Saved' : 'Save, there are changes';
+    this.saveBtn.classList.toggle('unsaved', !done);
+  }
+
+  private backToSaved() {
+    if (this.kept === null) return this.toast('Nothing is saved yet. The Save button keeps the level as it is.');
+    try {
+      const d = parseLevel(JSON.parse(this.kept));
+      this.replace(d, `Back to the saved “${d.name}”. Undo brings your changes back.`);
+    } catch (e) {
+      this.toast(`The saved level can’t be opened: ${(e as Error).message}`, true);
     }
   }
 
@@ -2263,6 +2307,11 @@ export class Editor {
 
   private keyDown(e: KeyboardEvent) {
     if (e.code === 'F2') return; // handled by the game
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { // also while typing
+      e.preventDefault();
+      if (!e.repeat) this.keep();
+      return;
+    }
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
     if (typing) {
       if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLElement).blur();
@@ -2279,7 +2328,6 @@ export class Editor {
       else if (k === 'y') this.redo();
       else if (k === 'd') this.drag || this.duplicate();
       else if (k === 'a') this.drag || this.select(this.items.map((i) => i.id));
-      else if (k === 's') this.save();
       else return;
       e.preventDefault();
       return;
@@ -2426,6 +2474,8 @@ export class Editor {
     this.syncLinks();
     const o = this.outlines;
     o.begin();
+    // water flows away from its block: this shows where that is
+    for (const i of this.items) if (i.kind === 'spring' && !this.selected.has(i.id)) for (const room of [0.04, 0.07, 0.1]) o.add(i, 0xbdf4ff, this.groundAt(i), room); // three make a thick one
     for (const i of this.selection) if (i.kind !== 'area' && i.kind !== 'zone') o.add(i, 0xff9a3c, this.groundAt(i));
     for (const i of this.selection) if (i.kind === 'wall' && i.door) { // where it goes when it opens
       const to = doorMove(i, i.door.way, i.h);
@@ -3700,6 +3750,7 @@ export class Editor {
           ['New', 'An empty level', () => this.replace(emptyLevel(), 'New level. Undo brings the old one back.')],
           ['Import', 'Open a level file', () => this.file.click()],
           ['Export', 'Save the level as a file', () => this.exportFile()],
+          ['Back to saved', 'The level as it was when you last pressed Save', () => this.backToSaved()],
           null,
           ['Configurator', 'Weapons, inventory, objects, characters', () => this.configurator.open()],
         ]), this.nameInput,
@@ -3707,7 +3758,7 @@ export class Editor {
         gap(), this.undoBtn, this.redoBtn, gap(),
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
-        play, this.button('Play co-op', () => {
+        this.saveBtn, play, this.button('Play co-op', () => {
           this.setPreset(null);
           this.host.onShare(this.level);
         }, 'Plays this level online: everyone in co-op gets it instead of what they play now'), this.button('Exit', () => this.host.onExit(), 'Back to the game'));

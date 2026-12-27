@@ -158,6 +158,8 @@ export class Character {
   stepOffset = 0;
   /** Recoil kick, decays every frame. */
   kick = 0;
+  /** How strong it is, 0–1. */
+  recoil = 0.4;
 
   constructor(color: number) {
     const paint = (c: number) => new THREE.MeshLambertMaterial({ color: c, vertexColors: true });
@@ -340,7 +342,7 @@ export class Character {
     this.kick = Math.max(0, this.kick - dt * 12);
     this.draw = Math.max(0, this.draw - dt / 0.3);
     const dip = this.landed * (1 - this.slideK) * (1 - k) * (1 - this.crawlK);
-    this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 }, u, breath);
+    this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath);
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
     const r = this.reload;
@@ -390,11 +392,12 @@ export class Character {
     // lying, it is held in front of the face
     if (lie > 0.001) this.gun.position.lerp(new THREE.Vector3(-0.07 + 0.03 * crawls, 0.3, b.chest.position.z + (this.weapon ? 0.72 : 0.5) + 0.03 * Math.abs(crawls)), lie);
     this.gun.position.y += bob;
-    this.gun.position.z -= this.kick * (this.weapon ? 0.05 : 0.035);
+    const thrown = this.kick * this.recoil;
+    this.gun.position.z -= thrown * (this.weapon ? 0.09 : 0.13);
     // for a reload it comes closer, with its muzzle up and the magazine to the left; a push at the end
     const { grab, out, belt, back, click, bolt, pull } = BEAT, hit = (t: number) => Math.max(0, 1 - Math.abs(r - t) / 0.05), up = smooth(this.draw);
     this.gun.position.add(new THREE.Vector3(0.05 * busy, (this.weapon ? 0.06 : 0.02) * busy + 0.025 * hit(click) - 0.22 * up, -(this.weapon ? 0.12 : 0.05) * busy - 0.03 * hit(pull) - 0.1 * up));
-    this.gun.rotation.set(-this.kick * (this.weapon ? 0.12 : 0.03) - (0.45 * busy + 0.1 * hit(click)) * (1 - 0.6 * lie) + 0.9 * up, 0.25 * busy, 0.55 * busy);
+    this.gun.rotation.set(-thrown * (this.weapon ? 0.45 : 0.16) - (0.45 * busy + 0.1 * hit(click)) * (1 - 0.6 * lie) + 0.9 * up, 0.25 * busy, 0.55 * busy);
     this.aimed.at.copy(this.gun.position);
     this.aimed.turn.copy(this.gun.quaternion);
     if (w > 0.001) {

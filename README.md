@@ -41,6 +41,10 @@ Every shot throws out a cartridge case, and a reload drops the used magazine. Bo
 Bullets drill holes into hills, and the ground above stays up. In the view from above, with the mouse on a steep hillside or on such a hole, the gun shoots level, so the
 hole goes straight in; crouch to drill lower. A grenade makes the ground cave in.
 
+Explosions send a wave of light over the ground, trees and walls around them, which lights the seams between the voxels like streets and fades behind its front.
+
+Each shot throws the weapon and the camera back, only for the eye: the aim stays where it is.
+
 These are the defaults; the configurator changes them.
 
 | | Damage | Fire rate | Range | Accuracy | Magazine | Reload |
@@ -54,10 +58,10 @@ These are the defaults; the configurator changes them.
 
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
-- **Weapons**: damage, fire rate, range, accuracy, magazine and reload time; for grenades damage, blast radius, throwing range and cooldown.
+- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage, blast radius, throwing range and cooldown.
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
-- **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³.
+- **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
 - **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
   checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
 
@@ -230,7 +234,7 @@ They count as lanterns for shadows (the 4 nearest cast them). A level holds up t
 starts anew wherever it runs down a step, so it can go on downhill. Down a slope or over an edge it runs as a stream about as wide as its
 block, and spreads only where the ground gets level. It flows around walls and targets, and finds a new way
 when they or the ground are shot away. It slows players down and carries them along; blocks deeper than 1.1 m lift them up.
-*Flow reach* goes from -15 to 45 m. The higher, the farther it spreads and the wider its streams. Below 0 it only runs downhill and never
+*Flow reach* goes from -15 to 45 m. The higher, the farther it spreads and the wider its streams. In the editor a light outline shows every water block. Below 0 it only runs downhill and never
 spreads, and the lower, the thinner the stream. A low block gives shallow water, but it still gets over bumps of up to about half a metre. 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
 
 **Textures.** Walls, targets and selected ground (rectangle or lasso) have a *Texture*: noise per voxel in 2 to 4 colours. Start from
@@ -266,7 +270,8 @@ its panel says. The 4 lanterns nearest to the view cast shadows.
 **Voxel size.** With nothing selected, the Level panel sets the voxel size of the ground
 (12.5–100 cm) and of the objects (4.2–25 cm). Smaller voxels cost more performance.
 
-The level is saved in the browser after every edit; **Export** and **Import** in the *Menu* use
+**Save** (Ctrl+S) keeps the level as it is, and *Menu → Back to saved* brings that version back; a dot on the button tells that there are changes since.
+There is one such version. Apart from that, a draft is kept in the browser after every edit; **Export** and **Import** in the *Menu* use
 `.level.json` files. The Checks panel lists overlaps, blocked spawns, floor that can't be
 reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting. Without
 *Play co-op* everyone plays the built-in level, `src/levels/default.json`; replace that file with an
@@ -344,6 +349,7 @@ exported level to change it.
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Light of explosions**: `src/shockwave.ts`, a part of the light of all Lambert materials (`src/light.ts`). Its numbers are in `WAVE`.
 - **Explosions**: `src/blast.ts`. A fireball that rises and turns to smoke, burning pieces with trails and a ring of dust: up to
   12,000 cubes in one draw call, moved by the shader from the age of the blast alone. When it starts, the processor only works out where the
   28 burning pieces land, and the ground and walls around it. Many blasts at once, or less than 50 frames per second, mean fewer cubes each.

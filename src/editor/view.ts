@@ -241,7 +241,7 @@ export class Outlines {
   begin() {
     this.used = 0;
   }
-  add(i: Item, color: number, y = 0) {
+  add(i: Item, color: number, y = 0, room = 0.04) {
     let l = this.group.children[this.used] as THREE.LineSegments | undefined;
     if (!l) this.group.add((l = new THREE.LineSegments(edgeGeo)));
     let m = this.mats.get(color);
@@ -251,7 +251,7 @@ export class Outlines {
     l.visible = true;
     itemBox(i, this.box, y);
     this.box.getCenter(l.position);
-    this.box.getSize(l.scale).addScalar(0.04);
+    this.box.getSize(l.scale).addScalar(room);
     this.used++;
   }
   end() {

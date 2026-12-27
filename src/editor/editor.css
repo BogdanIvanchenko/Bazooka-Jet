@@ -11,6 +11,8 @@ body.editing #hud { display: none; }
 #editor button:disabled { opacity: 0.4; cursor: default; }
 #editor button.active { border-color: #ff9a3c; background: rgba(255, 154, 60, 0.18); }
 #editor button.primary { background: #ff9a3c; border-color: #ff9a3c; color: #17120c; font-weight: 700; }
+#editor button.unsaved { border-color: #ff9a3c; }
+#editor button.unsaved::after { content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; background: #ff9a3c; vertical-align: 2px; }
 #editor :focus-visible { outline: 2px solid #5ab8ff; outline-offset: 1px; }
 
 #ed-top, #ed-palette, #ed-side { position: fixed; background: rgba(16, 18, 23, 0.92); }

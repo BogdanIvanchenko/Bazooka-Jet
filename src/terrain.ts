@@ -8,6 +8,7 @@ import { GROUNDS, STONES, layGround, layTurf, stoneAt } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { layPaths } from './paths';
+import { softness } from './config';
 import { bounced } from './light';
 import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculpt';
 
@@ -812,17 +813,37 @@ export class Terrain {
       base: this.h.slice(), floor: new Float32Array(n * n).fill(Infinity), loss: new Int32Array(n * n),
       caves: new Map(this.caves), near: this.nearCaves(), cuts: new Map(),
     });
-    const r = Math.max(radius, 1.25 * this.cell), reach = r * 1.2; // at least one voxel deep
+    const least = 1.25 * this.cell, r = Math.max(radius, least); // at least one voxel deep
+    // bridges have a health of their own; at a high one, few weak shots break anything
+    const soft = this.bridged.size ? softness('bridge') : 1, wish = radius * soft, r2 = Math.max(wish, least);
+    const holds = soft < 1 && wish < least && hash3(1, 2, 3, seed) > (wish / Math.min(radius, least)) ** 3;
+    const reach = Math.max(r, r2) * 1.2;
     if (c.y + reach <= this.hard || Math.abs(c.x) > this.half + reach || Math.abs(c.z) > this.half + reach) return false;
     let changed = false;
     const inside = drill || d.base[this.clampIndex(c.x) + n * this.clampIndex(c.z)] > c.y + DEEP_BLAST;
     for (let iz = this.clampIndex(c.z - reach); iz <= this.clampIndex(c.z + reach); iz++)
       for (let ix = this.clampIndex(c.x - reach); ix <= this.clampIndex(c.x + reach); ix++) {
-        const lim = r * (0.8 + 0.4 * hash3(ix, iz, 0, seed));
+        const rim = 0.8 + 0.4 * hash3(ix, iz, 0, seed), lim = r * rim;
         const x = (ix + 0.5) * this.cell - this.half, z = (iz + 0.5) * this.cell - this.half;
-        const k = lim * lim - (x - c.x) ** 2 - (z - c.z) ** 2;
+        const i = ix + n * iz, off = (x - c.x) ** 2 + (z - c.z) ** 2, under = soft !== 1 && this.bridged.has(i) ? d.caves.get(i)?.at(-1) : undefined;
+        if (under !== undefined) {
+          // the bridge and the ground below it, each with its own size of hole
+          const k1 = lim * lim - off, k2 = holds ? 0 : (r2 * rim) ** 2 - off, t1 = Math.sqrt(Math.max(0, k1)), t2 = Math.sqrt(Math.max(0, k2));
+          const low = Math.max(this.hard, c.y - t1 * DIG_SQUASH), high = Math.min(under, c.y + t1), from = Math.max(under, c.y - t2 * DIG_SQUASH), to = c.y + t2;
+          if (!(k1 > 0 && high > low) && !(k2 > 0 && to > from)) continue;
+          const before = this.h[i], gaps = this.caves.get(i);
+          let cuts = d.cuts.get(i);
+          if (!cuts) d.cuts.set(i, (cuts = []));
+          if (k1 > 0 && high > low) addGap(cuts, low, high);
+          if (k2 > 0 && to > from) addGap(cuts, from, to);
+          if (!this.settle(i)) continue;
+          changed = true;
+          if (out) this.crumbs(i, out, (y) => this.solidIn(before, gaps, y) && !this.solidIn(this.h[i], this.caves.get(i), y), before, c.y - reach);
+          continue;
+        }
+        const k = lim * lim - off;
         if (k <= 0) continue;
-        const i = ix + n * iz, tall = Math.sqrt(k), took = Math.min(2 * tall, c.y + tall - this.hard); // height of what breaks
+        const tall = Math.sqrt(k), took = Math.min(2 * tall, c.y + tall - this.hard); // height of what breaks
         if (took <= 0) continue;
         const before = this.h[i], gaps = this.caves.get(i);
         if (c.y - tall > d.base[i]) continue; // went off above it
@@ -1317,7 +1338,9 @@ export function groundMaterial(map: THREE.Texture) {
         vMapUv = (gUv + uHalf + 4.0) * uHalf / (2.0 * uHalf + 8.0);`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
+        varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid;
+        #define WAVE_SEAMS uCell
+        uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
         ${STONES}
         uniform sampler2D uTurf, uTops; uniform vec3 uTurfK; // grass: how deep, up to where, over how much it fades

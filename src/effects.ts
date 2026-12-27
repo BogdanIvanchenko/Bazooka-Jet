@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Blasts } from './blast';
+import { Shockwaves } from './shockwave';
 import type { RemovedVoxel } from './voxel';
 
 /** Ground height, shared by all particles. */
@@ -248,6 +249,7 @@ export class Effects {
   readonly sparks: CubeParticles;
   readonly fire: CubeParticles;
   readonly blasts: Blasts;
+  readonly shockwaves = new Shockwaves();
   readonly dust: CubeParticles;
   readonly drops: CubeParticles;
   readonly cases: CubeParticles;
@@ -389,6 +391,7 @@ export class Effects {
   explosion(pos: THREE.Vector3, radius: number) {
     const floor = this.ground.under(pos.x, pos.z, pos.y);
     this.blasts.fire(pos, radius, this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
+    this.shockwaves.fire(pos, radius, this.ground.hollow ? this.ground.ceiling(pos.x, pos.z, 0.1, pos.y) + 0.1 : Infinity);
     this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), 60, 0xffa040);
     // scorch mark (kept, oldest recycled)
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.scorchMat);
@@ -406,6 +409,7 @@ export class Effects {
   clear() {
     for (const p of [this.debris, this.sparks, this.fire, this.dust, this.cases, this.mags]) p.clear();
     this.blasts.clear();
+    this.shockwaves.clear();
     for (const f of this.flashes) f.light.intensity = f.t = 0;
     this.trauma = 0;
     this.clearScorches();
@@ -446,6 +450,7 @@ export class Effects {
     this.sparks.update(dt, this.ground);
     this.fire.update(dt, this.ground);
     this.blasts.update(dt);
+    this.shockwaves.update(dt);
     this.dust.update(dt, this.ground);
     this.drops.update(dt, this.ground);
     const g = this.ground, { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;

@@ -12,9 +12,9 @@ export type Field = { key: string; label: string; hint?: string } & (
 export interface ItemDef { key: string; label: string; note?: string; fields: Field[] }
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
-export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number }
+export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number }
 export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; sprintSway: number }
-export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'tree';
+export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
@@ -30,6 +30,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('rpm', 'Fire rate', c.rpm, 30, 1500, 10, '/min', 'Bullets per minute while the mouse button is held'),
   num('range', 'Range', c.range, 5, 100, 1, 'm', 'Bullets end here. The line of fire shows it'),
   num('accuracy', 'Accuracy', c.accuracy, 0, 100, 1, '%', '100: every bullet goes to the crosshair. 0: up to 10° off'),
+  num('recoil', 'Recoil strength', c.recoil, 0, 100, 1, '%', 'How hard each shot throws the weapon and the camera back. It is only for the eye: bullets still go to the crosshair'),
   num('magazine', 'Magazine', c.magazine, 1, 200, 1, 'bullets'),
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
@@ -50,8 +51,8 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
 
 export const SECTIONS: SectionDef[] = [
   { key: 'weapons', label: 'Weapons', note: 'Damage counts against the health of objects.', items: [
-    gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 78, magazine: 30, reload: 1 }),
-    gun('pistol', 'Pistol', { damage: 20, rpm: 200, range: 40, accuracy: 100, magazine: 8, reload: 1 }),
+    gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 78, recoil: 40, magazine: 30, reload: 1 }),
+    gun('pistol', 'Pistol', { damage: 20, rpm: 200, range: 40, accuracy: 100, recoil: 70, magazine: 8, reload: 1 }),
     { key: 'grenade', label: 'Grenade', fields: [
       num('damage', 'Damage', 400, 10, 5000, 10, 'HP', 'In the middle of the blast; a quarter of it at the edge'),
       num('radius', 'Blast radius', 2.6, 0.5, 6, 0.1, 'm'),
@@ -73,6 +74,7 @@ export const SECTIONS: SectionDef[] = [
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),
     hp('rock', 'Rocks and drawn walls', 75, 'HP per m³', 'They break bit by bit too'),
+    hp('bridge', 'Bridges', 75, 'HP per m³', 'Also rocks that stick out over the ground, and baked bridges. More health, smaller holes, and at a very high one most bullets break nothing. What no longer holds falls'),
     hp('tree', 'Trees', 75, 'HP per m³', 'Leaves and branches break bit by bit. The trunk takes several hits: then it breaks there, and the tree falls', [
       num('trunk', 'Trunk strength', 100, 5, 2000, 5, 'HP', 'Damage a trunk 40 cm thick takes in one place before it breaks. Thicker ones take more'),
       num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
@@ -142,4 +144,4 @@ export function saveConfig(raw: unknown): boolean {
 }
 
 /** How much bigger than normal the holes in something are that breaks bit by bit. */
-export const softness = (type: 'wall' | 'door' | 'rock' | 'tree') => Math.cbrt(75 / CONFIG.objects[type].hp);
+export const softness = (type: 'wall' | 'door' | 'rock' | 'bridge' | 'tree') => Math.cbrt(75 / CONFIG.objects[type].hp);

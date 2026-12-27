@@ -410,6 +410,7 @@ net.onMessage = (m: NetMsg) => {
       const r = remotes.get(m.from);
       if (r) {
         r.ch.kick = 1;
+        r.ch.recoil = spec.recoil;
         effects.cartridge(r.ch.port(), r.ch.yaw, r.v.x, r.v.y, m.w === 1);
       }
       break;
@@ -1088,6 +1089,43 @@ function sway(moving: boolean, dt: number) {
   camera.rotateZ(-roll * s);
   camera.updateMatrixWorld();
 }
+/** What shots do to the camera: each one throws it back, and in a burst it climbs. It comes back by itself, and doesn't change the aim. Radians from behind; from above, shares of its distance. At 100% in the configurator. */
+const RECOIL = { behind: { jolt: 0.024, climb: 0.034, roll: 0.012, back: 0.06 }, above: { jolt: 0.02, climb: 0.012, roll: 0.008 } };
+const recoil = {
+  jolt: 0, climb: 0, roll: 0,
+  was: { at: new THREE.Vector3(), turn: new THREE.Quaternion() },
+  shot(k: number) {
+    this.jolt = Math.min(this.jolt + k, 1.6 * k);
+    this.climb = Math.min(this.climb + 0.22 * k, 1.2 * k);
+    this.roll = (Math.random() < 0.5 ? -1 : 1) * k * (0.5 + 0.5 * Math.random());
+  },
+  /** Moves the camera for one picture; `undo` puts it back. */
+  apply(dt: number, dir: THREE.Vector3) {
+    this.was.at.copy(camera.position);
+    this.was.turn.copy(camera.quaternion);
+    const { jolt, climb, roll } = this;
+    this.jolt *= Math.exp(-15 * dt);
+    this.climb *= Math.exp(-3.5 * dt);
+    this.roll *= Math.exp(-12 * dt);
+    if (jolt + climb < 0.002) return;
+    if (follow.on) {
+      const b = RECOIL.behind;
+      camera.rotateX(jolt * b.jolt + climb * b.climb);
+      camera.rotateZ(roll * b.roll);
+      camera.translateZ(jolt * b.back);
+    } else {
+      const a = RECOIL.above;
+      camera.position.addScaledVector(dir, -(jolt * a.jolt + climb * a.climb) * camOffset.length());
+      camera.rotateZ(roll * a.roll);
+    }
+    camera.updateMatrixWorld();
+  },
+  undo() {
+    camera.position.copy(this.was.at);
+    camera.quaternion.copy(this.was.turn);
+    camera.updateMatrixWorld();
+  },
+};
 const muzzle = new THREE.Vector3();
 let netTimer = 0;
 let aim = new THREE.Vector3(0, 0, -10);
@@ -1171,7 +1209,8 @@ function frame() {
     muzzleLight.position.copy(muzzle);
     muzzleLight.intensity = 6;
     player.kick = 1;
-    effects.trauma = Math.min(1, effects.trauma + (slot === 1 ? 0.09 : 0.03));
+    player.recoil = gun.spec.recoil;
+    recoil.shot(gun.spec.recoil);
   }
   muzzleLight.intensity *= Math.max(0, 1 - dt * 30);
 
@@ -1257,6 +1296,7 @@ function frame() {
     if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
   }
   camera.updateMatrixWorld();
+  recoil.apply(dt, flat);
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
   // one's own is always there, so that nothing has to be prepared when it is turned on
@@ -1290,6 +1330,7 @@ function frame() {
 
   updateHud(dt);
   post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim });
+  recoil.undo();
 }
 {
   const q = new URLSearchParams(location.search);
