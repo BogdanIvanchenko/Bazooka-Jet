@@ -426,6 +426,7 @@ net.onMessage = (m: NetMsg) => {
       // it goes on by itself between the messages
       if (typeof m.l !== 'number') r.ch.reload = null;
       else if (r.ch.reload === null || m.l < r.ch.reload - 0.5) r.ch.reload = m.l;
+      r.ch.raise = THREE.MathUtils.clamp((Number(m.p) || 0) / 100, -1.5, 1.5);
       r.ch.torch = typeof m.f === 'number' ? m.f : null;
       break;
     }
@@ -1213,6 +1214,8 @@ function frame(now: number) {
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
   const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
   player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
+  player.target = mark;
+  player.flat = !!inside;
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
@@ -1345,7 +1348,7 @@ function frame(now: number) {
     reloadRing.position.copy(mark);
   }
   aimLine.mesh.visible = !showArc;
-  aimLine.material.opacity = 0.6 * player.aiming ** 2; // gone while the weapon is carried in a sprint
+  aimLine.material.opacity = 0.6 * player.aiming ** 2 * player.pointsAt(mark); // gone while the weapon is carried in a sprint, or points elsewhere, as in a reload
   const far = mark.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
   crossMat.opacity = inRange ? 1 : 0.4; // out of range
   aimLine.set([muzzle, inRange ? mark : far.setLength(gun.spec.range).add(muzzle)], camera.position, { from: muzzle, far: FADE.line, least: 0 });
@@ -1354,7 +1357,7 @@ function frame(now: number) {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

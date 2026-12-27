@@ -90,6 +90,13 @@ const REEL = { back: 120, calm: 12, hit: 8 };
 /** The left arm swings freely meanwhile: its hand at the back and at the front, likewise. */
 const PUMP = [new THREE.Vector3(0.31, -0.02, -0.2), new THREE.Vector3(0.12, 0.27, 0.34)];
 const GRIP = new THREE.Vector3(0, -0.05, 0);
+/**
+ * Aiming: the weapon turns at the right shoulder, so that the line of its barrel goes through the
+ * crosshair. How far it goes down, up and aside, radians, how quickly it follows, the shares of the
+ * upper body and head in it, how far the arms stretch to aim at the
+ * feet and pull the weapon back from what is right in front of it, metres.
+ */
+const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
 /** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
 const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
@@ -156,6 +163,12 @@ export class Character {
   onDrop: ((at: THREE.Vector3) => void) | null = null;
   weapon = 0;
   role = 0;
+  /** What it aims at, in the world. Without it, it aims `raise` radians upwards, straight ahead. */
+  target: THREE.Vector3 | null = null;
+  /** The weapon stays level, whatever the height of the target. */
+  flat = false;
+  raise = 0;
+  private readonly view = { up: 0, aside: 0, back: 0 }; // where the weapon points now, seen from the character
   /** Degrees the flashlight points up from straight down, or null while it is off. */
   torch: number | null = null;
   /** Smooths walking over steps: how far the body is drawn from its real height, fades out. */
@@ -253,6 +266,12 @@ export class Character {
   /** Where it is in its two steps, 0–1. */
   get stride(): number {
     return this.phase;
+  }
+
+  /** How well the line of the barrel goes through a place, 0–1. */
+  pointsAt(p: THREE.Vector3): number {
+    const way = p.clone().sub(this.place(this.tip())).normalize(), barrel = new THREE.Vector3(0, 0, 1).applyQuaternion(this.aimed.turn).applyQuaternion(this.body.quaternion).applyAxisAngle(UP, this.yaw);
+    return smooth((way.dot(barrel) - 0.85) / 0.08);
   }
 
   /** Front end of the barrel, seen from the character. In a sprint: where it is once it is aimed, so that aiming stays calm. */
@@ -355,9 +374,9 @@ export class Character {
     this.kick = Math.max(0, this.kick - dt * 12);
     this.draw = Math.max(0, this.draw - dt / 0.3);
     const dip = this.landed * (1 - this.slideK) * (1 - k) * (1 - this.crawlK);
-    this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath);
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
+    this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
     const r = this.reload;
     if (r !== null && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
     this.was = r;
@@ -377,8 +396,39 @@ export class Character {
     }
   }
 
+  /** Turns the weapon, which is held level, around the shoulder until its barrel points at the target. */
+  private point(shoulder: THREE.Vector3, dt: number) {
+    const { view, gun } = this, held = gun.position.clone().sub(shoulder), turn = new THREE.Quaternion(), way = new THREE.Euler(0, 0, 0, 'YXZ');
+    const put = (up: number, aside: number) => {
+      turn.setFromEuler(way.set(-up, aside, 0));
+      const low = Math.max(0, -Math.sin(up));
+      return gun.position.copy(held).applyQuaternion(turn).add(shoulder).add(new THREE.Vector3(0, 0, AIM.stretch * low * low));
+    };
+    let aside = 0, back = 0;
+    if (this.target) {
+      const { position, quaternion } = this.body, d = new THREE.Vector3();
+      const to = this.target.clone().sub(this.root.position).applyAxisAngle(UP, -this.yaw).sub(position).applyQuaternion(quaternion.clone().invert());
+      let up = view.up;
+      aside = view.aside;
+      // where the barrel is depends on where it points: a few rounds settle it
+      for (let i = 0; i < 6; i++) {
+        d.copy(to).sub(put(up, aside)).sub(AIM.barrel.clone().applyQuaternion(turn));
+        up = this.flat ? 0 : clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), -AIM.down, AIM.up);
+        aside = clamp(Math.atan2(d.x, d.z), -AIM.aside, AIM.aside);
+      }
+      this.raise = up;
+      back = clamp(HOLD[this.weapon].tip + 0.12 - (this.flat ? Math.hypot(d.x, d.z) : d.length()), 0, AIM.pull);
+    }
+    const k = 1 - Math.exp(-AIM.quick * dt);
+    view.up += (this.raise - view.up) * k;
+    view.aside += (aside - view.aside) * k;
+    view.back += (back - view.back) * k;
+    put(view.up, view.aside).addScaledVector(new THREE.Vector3(0, 0, 1).applyQuaternion(turn), -view.back);
+    gun.quaternion.premultiply(turn);
+  }
+
   /** Puts all bones and the weapon where this posture has them. */
-  private pose(q: Posture, u = 0, breath = 0) {
+  private pose(q: Posture, u = 0, breath = 0, dt = 0) {
     const b = this.bones, lie = this.crawlK, carry = this.carryK, m = this.moveK * (1 - this.airK) * (1 - this.slideK) * (1 - lie), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
     const { x: wx, y: wz } = this.way, side = wx * this.moveK, ahead = mix(1, wz, this.moveK);
     const swing = m * mix(0.08, 0.17, run) * Math.cos(TURN * (u - 0.02)); // hips and shoulders turn against each other
@@ -394,10 +444,12 @@ export class Character {
     const from = (o: THREE.Object3D, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(o.quaternion).add(o.position);
     b.chest.position.copy(from(b.hips, 0, REST.chest[1] - REST.hips[1], 0));
     const r = this.reload ?? 1, busy = smooth(r / 0.12) * smooth((1 - r) / 0.12); // how far the weapon is turned for a reload
-    const { x: aside, y: over } = this.reel.at, lean = this.haul.y + over * (1 - 0.7 * lie) + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
+    // it bends down or back a little to aim low or high
+    const eyes = this.view.up * (1 - carry) * (1 - w), bow = AIM.chest * eyes * (1 - lie);
+    const { x: aside, y: over } = this.reel.at, lean = this.haul.y + over * (1 - 0.7 * lie) - bow + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, lie);
     b.chest.quaternion.setFromEuler(new THREE.Euler(lean, -hold.turn * (1 - 0.7 * lie) * (1 - 0.9 * carry) + this.hipTurn * 0.25 + swing * (0.8 + 0.7 * carry) - 0.14 * crawls + 0.22 * see + scan, -Math.max(0, q.lean) * side * 0.6 * (1 - lie) - this.haul.x - aside * (1 - 0.7 * lie) - 0.016 * rock, 'YXZ'));
     b.head.position.copy(from(b.chest, 0, REST.head[1] - REST.chest[1], 0));
-    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + lean * 0.15 + 0.3 * busy + nod + 0.16 * sight + 0.42 * eye, -hold.turn * 0.15 * (1 - carry) + see + scan + 0.2 * eye, 0.02 * rock - 0.16 * sight * (this.weapon ? 0.3 : 1), 'YXZ'));
+    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + (lean + bow) * 0.15 - AIM.head * eyes + 0.3 * busy + nod + 0.16 * sight + 0.42 * eye, -hold.turn * 0.15 * (1 - carry) + see + scan + 0.2 * eye, 0.02 * rock - 0.16 * sight * (this.weapon ? 0.3 : 1), 'YXZ'));
 
     // the weapon points straight ahead, whatever the body does
     const bob = m * mix(0.006, 0.014, run) * Math.cos(2 * TURN * u) + breath * 0.003;
@@ -411,9 +463,13 @@ export class Character {
     const { grab, out, belt, back, click, bolt, pull } = BEAT, hit = (t: number) => Math.max(0, 1 - Math.abs(r - t) / 0.05), up = smooth(this.draw);
     this.gun.position.add(new THREE.Vector3(0.05 * busy, (this.weapon ? 0.06 : 0.02) * busy + 0.025 * hit(click) - 0.22 * up, -(this.weapon ? 0.12 : 0.05) * busy - 0.03 * hit(pull) - 0.1 * up));
     this.gun.rotation.set(-thrown * (this.weapon ? 0.45 : 0.16) - (0.45 * busy + 0.1 * hit(click)) * (1 - 0.6 * lie) + 0.9 * up, 0.25 * busy, 0.55 * busy);
+    const level = { at: this.gun.position.clone(), turn: this.gun.quaternion.clone() };
+    this.point(new THREE.Vector3(REST.armR[0], REST.armR[1] - REST.chest[1], REST.armR[2]).applyEuler(new THREE.Euler(lean, 0, 0)).add(b.chest.position).lerp(this.gun.position, lie), dt);
     this.aimed.at.copy(this.gun.position);
     this.aimed.turn.copy(this.gun.quaternion);
     if (w > 0.001) {
+      this.gun.position.lerp(level.at, w);
+      this.gun.quaternion.slerp(level.turn, w);
       this.gun.position.add(new THREE.Vector3(0.05 * rest + (this.weapon ? -0.01 : 0.03) * sight + 0.03 * check, -0.12 * rest + (this.weapon ? 0.19 : 0.18) * sight + (this.weapon ? 0.04 : 0) * check, -0.05 * rest - 0.03 * check * (this.weapon ? 4 : 1)));
       const turn = new THREE.Quaternion().setFromAxisAngle(UP, scan), pivot = b.chest.position.clone().setY(0);
       this.gun.position.sub(pivot).applyQuaternion(turn).add(pivot);

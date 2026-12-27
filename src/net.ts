@@ -41,6 +41,7 @@ export interface PlayerState {
   k?: 1 | 2; // crouching, crawling
   l?: number; // how far a reload is, 0–1
   c?: number; // role
+  p?: number; // how far up the weapon points, hundredths of a radian
   f?: number; // flashlight: degrees up from straight down, if it is on
 }
 

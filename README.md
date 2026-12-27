@@ -294,7 +294,8 @@ exported level to change it.
   `RuleRunner` there runs them, `src/ruleplay.ts` does to the game what they say. `src/zones.ts` draws zones and tells who is in one.
 - **Characters**: `src/body.ts` describes a man with round shapes, cuts him into 2.2 cm voxels once and hangs them on bones. `src/character.ts` moves the
   bones: how it steps follows from how the character really moves, so feet don't slip, and knees and elbows are worked out from where feet and hands have
-  to be. Every player's computer does this by itself. In a sprint the right forearm is raised with the weapon upright in line with it, and the
+  to be. Every player's computer does this by itself. The weapon turns at the shoulder so that its barrel lies on the line of fire, up, down and aside, and the
+  upper body and head follow (`AIM` and `point`). While it can't, as in a reload, the line fades. In a sprint the right forearm is raised with the weapon upright in line with it, and the
   left arm swings (`CARRY` and `PUMP`); it comes down within a tenth of a second to shoot. Someone standing sways a little; `IDLE` and `CHECK` time the idle animations, which every computer
   plays by itself too. The camera sways with the steps (`SWAY` in `src/main.ts`). `RELOAD` and `BEAT` in `src/character.ts` set the way and the timing of the hand in a reload; how fast characters
   speed up and stop is in `MOVE` in `src/motor.ts`. Ctrl+W closes a tab. Only in full screen can the game take that shortcut over, in Chrome and Edge, at localhost or an https address;
