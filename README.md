@@ -21,7 +21,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | Mouse | Look around and aim (the small dot; the thin line to it fades with the distance). Click into the game first: then the mouse belongs to it until Esc |
 | V | Camera behind the character or above the level, until the next level starts |
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
-| Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
+| Shift | Sprint for 2 s (×1.75 speed), then 3 s until the next one. The configurator changes all three for each role |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
@@ -58,7 +58,7 @@ These are the defaults; the configurator changes them.
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³.
-- **Characters**: name, health, armor and speed of the three roles. Nothing hurts players yet, so health and armor are only shown.
+- **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. Nothing hurts players yet, so health and armor are only shown.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.

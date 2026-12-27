@@ -10,9 +10,7 @@ export const MOVE = {
   airTime: 0.9, // s to gain walking speed in the air: a jump keeps its way
   lean: 1.5, // m/s someone keeps pushing against a wall, to get over it at once when there is room
   gather: 0.08, // s the knees bend before a jump
-  sprintMul: 1.75,
-  sprintTime: 2, // s of sprint per Shift press
-  sprintCooldown: 3, // s after a sprint ends
+  stride: 0.3, // m at most between two looks for walls
   jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
   gravity: 24,
   crouchMul: 0.45, // of the walking speed
@@ -33,12 +31,14 @@ export interface RamHit {
 }
 
 /**
- * Local player movement: walking, a 2 s sprint, both with inertia, jumping (with landing on cover
+ * Local player movement: walking, a short sprint, both with inertia, jumping (with landing on cover
  * and targets) and the jump → land → Shift slide that rams targets.
  */
 export class Motor {
   /** Walking, metres per second. */
   speed = MOVE.speed;
+  /** Of the role: how many times as fast as walking a sprint is, the seconds it lasts, and those until the next one. */
+  sprint = { mul: 1.75, time: 2, reload: 3 };
   vy = 0;
   grounded = true;
   sprintLeft = 0;
@@ -116,6 +116,14 @@ export class Motor {
     return this.sprintLeft > 0 && !this.sliding;
   }
 
+  /** Another role, or other settings. A sprint or rest that is going on doesn't get longer than the new ones. */
+  setRole(speed: number, mul: number, time: number, reload: number) {
+    this.speed = speed;
+    this.sprint = { mul, time, reload };
+    this.sprintLeft = Math.min(this.sprintLeft, time);
+    this.sprintCd = Math.min(this.sprintCd, reload);
+  }
+
   /** The knees bend for a jump. */
   get gathering() {
     return this.gather > 0;
@@ -141,7 +149,7 @@ export class Motor {
     if (this.sliding || !this.standUp(pos)) return;
     if (this.grounded && this.landWindow > 0) this.startSlide(dir);
     else if (!this.grounded) this.slideBuffer = 0.2; // pressed a moment before touching down
-    else if (!this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = MOVE.sprintTime;
+    else if (!this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
   }
 
   /** Brings the speed closer to what is wanted, as fast as legs can. */
@@ -151,7 +159,7 @@ export class Motor {
     let rate = speed / MOVE.airTime;
     if (this.grounded) {
       // speeding up takes longer than turning and stopping, and most for the last bit of a sprint
-      const up = v < speed - 0.01 ? speed / MOVE.startTime : (speed * (MOVE.sprintMul - 1)) / MOVE.sprintUp, ahead = v < 0.1 ? 1 : (dx * vel.x + dz * vel.y) / (off * v);
+      const up = v < speed - 0.01 ? speed / MOVE.startTime : (speed * (this.sprint.mul - 1)) / MOVE.sprintUp, ahead = v < 0.1 ? 1 : (dx * vel.x + dz * vel.y) / (off * v);
       rate = THREE.MathUtils.lerp(speed / MOVE.stopTime, up, Math.max(0, ahead));
     } else if (!want.lengthSq()) rate *= 0.2;
     const k = Math.min(1, (rate * dt) / off);
@@ -189,7 +197,7 @@ export class Motor {
     this.ramCd = Math.max(0, this.ramCd - dt);
     if (this.sprintLeft > 0) {
       this.sprintLeft = Math.max(0, this.sprintLeft - dt);
-      if (this.sprintLeft === 0) this.sprintCd = MOVE.sprintCooldown;
+      if (this.sprintLeft === 0) this.sprintCd = this.sprint.reload;
     } else this.sprintCd = Math.max(0, this.sprintCd - dt);
 
     if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos);
@@ -201,7 +209,7 @@ export class Motor {
       const full = THREE.MathUtils.lerp(MOVE.slideSpeed, MOVE.slideEndSpeed, Math.pow(k, 0.7)) * this.slideMul;
       this.vel.copy(this.slideDir).multiplyScalar(THREE.MathUtils.lerp(Math.min(this.slideFrom, full), full, Math.min(1, k * 5)));
     } else {
-      const sp = this.speed * (this.low === 2 ? MOVE.crawlMul : this.low ? MOVE.crouchMul : this.sprinting ? MOVE.sprintMul : 1);
+      const sp = this.speed * (this.low === 2 ? MOVE.crawlMul : this.low ? MOVE.crouchMul : this.sprinting ? this.sprint.mul : 1);
       this.push(this.want.copy(move).multiplyScalar(sp), dt);
     }
     const { x: vx, y: vz } = this.vel;
@@ -225,18 +233,25 @@ export class Motor {
     const push = f && !f.src ? 1.4 * THREE.MathUtils.clamp((f.top - pos.y) / 0.5, 0, 1) : 0;
     const dx = (vx * wade + (f ? f.dx * push : 0)) * dt, dz = (vz * wade + (f ? f.dz * push : 0)) * dt;
     let stopped = false;
-    if (dx) {
-      if (this.free(pos.x + dx, pos.z, pos)) pos.x += dx;
-      else {
-        stopped = true;
-        this.vel.x = THREE.MathUtils.clamp(vx, -MOVE.lean, MOVE.lean);
+    // in short pieces, so that nobody is fast enough to skip a thin wall
+    const parts = Math.max(1, Math.ceil(Math.hypot(dx, dz) / MOVE.stride));
+    let goX = dx !== 0, goZ = dz !== 0;
+    for (let i = 0; i < parts; i++) {
+      if (goX) {
+        if (this.free(pos.x + dx / parts, pos.z, pos)) pos.x += dx / parts;
+        else {
+          goX = false;
+          stopped = true;
+          this.vel.x = THREE.MathUtils.clamp(vx, -MOVE.lean, MOVE.lean);
+        }
       }
-    }
-    if (dz) {
-      if (this.free(pos.x, pos.z + dz, pos)) pos.z += dz;
-      else {
-        stopped = true;
-        this.vel.y = THREE.MathUtils.clamp(vz, -MOVE.lean, MOVE.lean);
+      if (goZ) {
+        if (this.free(pos.x, pos.z + dz / parts, pos)) pos.z += dz / parts;
+        else {
+          goZ = false;
+          stopped = true;
+          this.vel.y = THREE.MathUtils.clamp(vz, -MOVE.lean, MOVE.lean);
+        }
       }
     }
     // a wall (or a target we can't ram any more) ends the slide

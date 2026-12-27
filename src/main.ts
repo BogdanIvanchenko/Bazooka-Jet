@@ -607,7 +607,7 @@ function selectRole(i: number) {
 }
 function showRole() {
   const c = CONFIG.characters[ROLES[role]];
-  motor.speed = c.speed;
+  motor.setRole(c.speed, c.sprint, c.sprintTime, c.sprintReload);
   hud.role.textContent = c.name;
   hud.roleStats.textContent = `Health ${c.hp} · Armor ${c.armor}`;
 }
@@ -1023,7 +1023,7 @@ function updateHud(dt: number) {
   const sprinting = motor.sprintLeft > 0;
   hud.sprint.classList.toggle('active', sprinting);
   hud.sprint.classList.toggle('cooling', !sprinting && motor.sprintCd > 0);
-  hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / MOVE.sprintTime : 1 - motor.sprintCd / MOVE.sprintCooldown) * 100}%`;
+  hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / motor.sprint.time : 1 - motor.sprintCd / (motor.sprint.reload || 1)) * 100}%`;
   hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : 'Ready';
   const alive = level.aliveCount;
   hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
@@ -1204,7 +1204,7 @@ function frame() {
   const k = 1 - Math.exp(-15 * dt);
   for (const r of remotes.values()) {
     const p = r.ch.root.position;
-    if (dt) r.v.set(((r.x - p.x) * k) / dt, ((r.z - p.z) * k) / dt).clampLength(0, 15);
+    if (dt) r.v.set(((r.x - p.x) * k) / dt, ((r.z - p.z) * k) / dt).clampLength(0, 30);
     if (r.ch.reload !== null) r.ch.reload = Math.min(0.999, r.ch.reload + dt / GUNS[r.ch.weapon].reloadTime);
     p.x += (r.x - p.x) * k;
     p.y += (r.y - p.y) * k;
