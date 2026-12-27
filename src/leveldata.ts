@@ -184,10 +184,12 @@ export interface CameraDef {
   angle: number; // down from the horizon, degrees; 90 would be straight from above
   fov: number; // from the top to the bottom of the picture, degrees
   dist: number; // to the player, metres
+  behind: boolean; // instead over the character's shoulder, see follow.ts; the others are for the view from above
 }
+export type CameraNumber = Exclude<keyof CameraDef, 'behind'>;
 // at the lowest angle and the widest view, the top of the picture just reaches the horizon
-export const CAMERA: Record<keyof CameraDef, [fallback: number, min: number, max: number]> = { angle: [60, 35, 85], fov: [42, 20, 70], dist: [17, 8, 40] };
-export const defaultCamera = (): CameraDef => ({ angle: CAMERA.angle[0], fov: CAMERA.fov[0], dist: CAMERA.dist[0] });
+export const CAMERA: Record<CameraNumber, [fallback: number, min: number, max: number]> = { angle: [60, 35, 85], fov: [42, 20, 70], dist: [17, 8, 40] };
+export const defaultCamera = (): CameraDef => ({ angle: CAMERA.angle[0], fov: CAMERA.fov[0], dist: CAMERA.dist[0], behind: false });
 
 /** Light of the whole level. */
 export interface LightingDef {
@@ -449,7 +451,7 @@ export function parseLevel(raw: unknown): LevelData {
     name: typeof l.name === 'string' && l.name.trim() ? l.name.trim().slice(0, 60) : 'Untitled level',
     arena: num(l.arena, 'arena', LIMITS.arenaMin, LIMITS.arenaMax),
     border: l.border !== false, // older files have none of this
-    camera: Object.fromEntries(Object.entries(CAMERA).map(([k, [fallback, lo, hi]]) => [k, num(cam[k] ?? fallback, `camera.${k}`, lo, hi)])) as unknown as CameraDef,
+    camera: { ...(Object.fromEntries(Object.entries(CAMERA).map(([k, [fallback, lo, hi]]) => [k, num(cam[k] ?? fallback, `camera.${k}`, lo, hi)])) as Record<CameraNumber, number>), behind: cam.behind === true },
     objectRes: choice(l.objectRes, 'objectRes', OBJECT_RES, 12),
     terrain: {
       res: choice(ground.res, 'terrain.res', TERRAIN_RES, 4),

@@ -15,6 +15,7 @@ import { Leaves, type Shedding } from './leaves';
 import { Character } from './character';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
+import { FOLLOW, Follow } from './follow';
 import { Motor, MOVE, type RamHit } from './motor';
 import { Dashes } from './dashes';
 import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
@@ -82,6 +83,7 @@ let slot = 0;
 let drawDelay = 0; // s until a freshly drawn gun can fire
 const motor = new Motor(level);
 const net = new Net();
+const follow = new Follow(level);
 
 let player = new Character(net.color);
 loads(player, motor.vel);
@@ -91,7 +93,7 @@ let nadeCooldown = 0;
 let nadeCounter = 0;
 
 const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
-(window as unknown as { game: object }).game = { CONFIG, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
@@ -267,6 +269,7 @@ const rules = new RulePlay({
   move(at) {
     player.root.position.copy(at);
     camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+    follow.jump(at);
     motor.reset();
   },
 });
@@ -437,6 +440,7 @@ const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
 function respawn(at: THREE.Vector3) {
   player.root.position.copy(at);
   camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
+  follow.jump(at);
   cut.r.value = cut.cap.value = treeCut.r.value = 0;
   bedrock.visible = false;
   motor.reset();
@@ -458,14 +462,48 @@ function setMode(m: Mode) {
   for (const o of [cross, aimLine.mesh, player.root]) o.visible = !edit;
   reloadRing.visible = nadeArc.mesh.visible = nadeRing.mesh.visible = false;
   if (!edit) renderer.domElement.style.cursor = '';
+  showLook();
+}
+
+/** With the camera behind the character the mouse belongs to the game, from a click until Esc. */
+function showLook() {
+  const free = follow.on && mode !== 'edit' && document.pointerLockElement !== renderer.domElement;
+  if (document.pointerLockElement && (!follow.on || mode === 'edit')) document.exitPointerLock();
+  document.body.classList.toggle('free-mouse', free);
+  document.getElementById('look-hint')!.classList.toggle('hidden', !free);
+}
+function grabMouse() {
+  // the browser refuses for a moment after Esc: then the next click does it
+  Promise.resolve(renderer.domElement.requestPointerLock() as unknown).catch(() => {});
+}
+document.addEventListener('pointerlockchange', () => {
+  if (follow.on && !document.pointerLockElement) firing = nadeAiming = false;
+  showLook();
+});
+function switchView() {
+  follow.on = !follow.on;
+  const { x, y, z } = player.root.position;
+  camFocus.set(x, level.terrain.under(x, z, y + 0.5), z);
+  follow.jump(player.root.position);
+  cut.r.value = treeCut.r.value = 0;
+  setView();
+  if (follow.on) grabMouse();
+  showLook();
 }
 
 /** Camera and distance fog of the level, or of the editor, whose camera sits far outside that fog. */
 function setView() {
   const edit = mode === 'edit', { angle, fov, dist } = level.data.camera, a = THREE.MathUtils.degToRad(angle);
   camOffset.set(0, Math.sin(a), Math.cos(a)).multiplyScalar(dist);
-  camera.fov = edit ? CAMERA.fov[0] : fov;
+  const behind = follow.on && !edit;
+  camera.fov = behind ? FOLLOW.fov : edit ? CAMERA.fov[0] : fov;
+  camera.far = behind ? FOLLOW.fog[1] + 2 : 200;
   camera.updateProjectionMatrix();
+  if (behind) {
+    [fog.near, fog.far] = FOLLOW.fog;
+    shadowReach = FOLLOW.shade;
+    return;
+  }
   fog.near = edit ? 1000 : dist + 15;
   fog.far = edit ? 2000 : dist + 45;
   const wide = (dist * Math.tan(THREE.MathUtils.degToRad(fov / 2))) / (CAMERA.dist[0] * Math.tan(THREE.MathUtils.degToRad(CAMERA.fov[0] / 2)));
@@ -474,6 +512,8 @@ function setView() {
 
 function startLevel(data: LevelData) {
   level.load(data);
+  follow.on = level.data.camera.behind;
+  showLook();
   setView();
   resetLevel();
 }
@@ -587,6 +627,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'ControlLeft') motor.crawl = false;
   if (e.code === 'KeyF') toggleTorch();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
+  if (e.code === 'KeyV') switchView();
   if (e.code === 'KeyZ') rules.live = !rules.live;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit) selectWeapon(Number(digit[1]) - 1);
@@ -604,7 +645,7 @@ fullBtn.addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) return await document.exitFullscreen();
     await document.documentElement.requestFullscreen();
-    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'Digit1', 'Digit2']);
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', 'Digit1', 'Digit2']);
   } catch { /* the browser doesn't allow it: all goes on as before */ }
 });
 document.addEventListener('fullscreenchange', () => {
@@ -629,10 +670,16 @@ addEventListener('blur', () => {
   nadeAiming = false; // cancel a held grenade
 });
 addEventListener('pointermove', (e) => {
+  if (document.pointerLockElement) {
+    // now and then a browser reports a huge jump
+    if (follow.on && Math.hypot(e.movementX, e.movementY) < 400) follow.look(e.movementX, e.movementY);
+    return;
+  }
   mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
 });
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (mode === 'edit') return;
+  if (follow.on && document.pointerLockElement !== renderer.domElement) return grabMouse();
   if (e.button === 0) firing = true;
   if (e.button === 2) nadeAiming = true;
 });
@@ -741,6 +788,7 @@ const arcPts: THREE.Vector3[] = [];
 const ringPts: THREE.Vector3[] = [];
 
 const raycaster = new THREE.Raycaster();
+const CENTRE = new THREE.Vector2();
 let aimTarget: VoxelTarget | null = null;
 const GUN_HEIGHT = [1.4, 0.95, 0.5]; // above the feet: standing, crouching, lying
 let inTunnel = false;
@@ -758,24 +806,25 @@ function updateCut(dt: number, pos: THREE.Vector3) {
   const above = 2.3, head = pos.clone().setY(pos.y + 1), up = camera.position.clone().sub(head), long = up.length();
   up.divideScalar(long);
   const free = (above - 1) / Math.max(0.2, up.y);
-  covered = !inTunnel && (level.terrain.bridgeBetween(head, camera.position) || level.raycastStatic(head.addScaledVector(up, free), up, long - free) < long - free);
+  covered = !follow.on && !inTunnel && (level.terrain.bridgeBetween(head, camera.position) || level.raycastStatic(head.addScaledVector(up, free), up, long - free) < long - free);
   // trees in front of the player become see-through there
   const leafy = level.scenery.trees.length > 0 && [0.6, 1.6].some((h) => {
-    const from = new THREE.Vector3(pos.x, pos.y + h, pos.z), way = camera.position.clone().sub(from).normalize();
-    return level.scenery.trees.some((t) => t.raycast(from, way, 40));
+    const from = new THREE.Vector3(pos.x, pos.y + h, pos.z), way = camera.position.clone().sub(from), far = way.length();
+    way.divideScalar(far);
+    return level.scenery.trees.some((t) => t.raycast(from, way, follow.on ? far : 40));
   });
   treeCut.y.value = pos.y + 0.15;
   treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, leafy ? TREE_CUT : 0, 8, dt);
   if (!leafy && treeCut.r.value < 0.1) treeCut.r.value = 0;
-  const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || covered;
+  const y = Math.min(roof - 0.01, pos.y + 2.2), open = !follow.on && (inTunnel || covered);
   if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
   // the further in, the more of the tunnel can be seen
   let deep = 0;
-  if (inTunnel) for (let k = 0; k < 24; k++) {
+  if (open && inTunnel) for (let k = 0; k < 24; k++) {
     const a = (k * Math.PI) / 4, r = 1.5 + 1.5 * (k >> 3), p = new THREE.Vector3(pos.x + Math.cos(a) * r, pos.y + 1, pos.z + Math.sin(a) * r);
     if (level.terrain.solid(p) || level.terrain.ceiling(p.x, p.z, 0.1, p.y) < Infinity) deep += 1 / 24;
   }
-  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? THREE.MathUtils.lerp(TUNNEL_CUT[0], TUNNEL_CUT[1], deep ** 2) : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, inTunnel ? 3 : 8, dt);
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, !open ? 0 : inTunnel ? THREE.MathUtils.lerp(TUNNEL_CUT[0], TUNNEL_CUT[1], deep ** 2) : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, inTunnel ? 3 : 8, dt);
   if (!open && cut.r.value < 0.3) cut.r.value = 0;
   cut.cap.value = Number(cut.r.value > 0 && (inTunnel || !level.terrain.solid(camera.position)));
   bedrock.visible = cut.cap.value > 0;
@@ -784,9 +833,11 @@ function updateCut(dt: number, pos: THREE.Vector3) {
 
 /** Point under the mouse: first voxel, wall or the floor. Also sets aimTarget. */
 function aimPoint(): THREE.Vector3 {
-  raycaster.setFromCamera(mouse, camera);
+  raycaster.setFromCamera(follow.on ? CENTRE : mouse, camera);
   const { origin, direction } = raycaster.ray;
-  if (inTunnel && direction.y < 0 && origin.y > cut.y.value) {
+  // what is between the camera and the character is no target
+  if (follow.on) origin.addScaledVector(direction, Math.max(0, cut.at.value.clone().sub(origin).dot(direction)) + 0.5);
+  if (!follow.on && inTunnel && direction.y < 0 && origin.y > cut.y.value) {
     // look past the ground that isn't drawn, see cutaway.ts
     origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
     if (level.terrain.solid(origin)) {
@@ -795,7 +846,7 @@ function aimPoint(): THREE.Vector3 {
     }
   }
   // the camera is inside a high hill, which isn't drawn from there: look from where the hill ends
-  for (let k = 0; k < 400 && direction.y < 0 && level.terrain.solid(origin); k++) {
+  for (let k = 0; k < 400 && !follow.on && direction.y < 0 && level.terrain.solid(origin); k++) {
     if (origin.y < muzzle.y) {
       aimTarget = null;
       return origin;
@@ -941,6 +992,11 @@ function buildBars() {
 buildBars();
 
 const proj = new THREE.Vector3();
+/** From behind the character, hills and walls hide what is behind them, and so its health bar. */
+function inSight(t: VoxelTarget): boolean {
+  const way = t.center.clone().setY(t.box.max.y).sub(camera.position), far = way.length();
+  return far < fog.far && level.raycastStatic(camera.position, way.divideScalar(far), far) > far - 1;
+}
 function updateHud(dt: number) {
   const g = guns[slot];
   hud.ammo.textContent = g.reloading ? '··' : String(g.ammo);
@@ -968,7 +1024,7 @@ function updateHud(dt: number) {
   if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game${levelNow ? ` · ${level.data.name}` : ''}`;
   for (const b of bars) {
     const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
-    if (!b.t.alive || hidden) {
+    if (!b.t.alive || hidden || (follow.on && !inSight(b.t))) {
       b.el.style.display = 'none';
       continue;
     }
@@ -995,6 +1051,7 @@ let fpsAcc = 0, fpsFrames = 0;
 
 // ---------- main loop ----------
 setView();
+showLook();
 const clock = new THREE.Clock();
 const camFocus = new THREE.Vector3(0, 0, 18);
 const muzzle = new THREE.Vector3();
@@ -1017,12 +1074,13 @@ function frame() {
   }
   const pos = player.root.position;
 
-  // movement (screen-relative: camera looks towards -Z), jump, sprint, slide
+  // movement (screen-relative: from above the camera looks towards -Z), jump, sprint, slide
   const mv = new THREE.Vector2(
     Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')),
     Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp')),
   );
   if (mv.lengthSq() > 0) mv.normalize();
+  if (follow.on) follow.steer(mv);
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
   if (crawlRequest) motor.crawl = !motor.crawl;
@@ -1038,16 +1096,20 @@ function frame() {
   const moving = mv.lengthSq() > 0 || motor.vel.length() > 0.3; // also while it comes to a stop
   wade(pos, moving, dt);
 
+  if (follow.on) {
+    follow.place(camera, pos, motor.low, !motor.grounded, dt);
+    player.root.visible = follow.away > 0.8; // else it would fill the view
+  } else player.root.visible = true;
   updateCut(dt, pos);
 
   // aim (while sliding the body faces the slide)
   if (treeCut.r.value > 0.2) {
     const axis = new THREE.Line3(cut.at.value, camera.position), q = new THREE.Vector3();
-    level.scenery.hidden = (p) => p.y > treeCut.y.value && axis.closestPointToPoint(p, false, q).distanceTo(p) < treeCut.r.value * 0.9;
+    level.scenery.hidden = (p) => p.y > treeCut.y.value && axis.closestPointToPoint(p, true, q).distanceTo(p) < treeCut.r.value * 0.9;
   }
   aim = aimPoint();
   level.scenery.hidden = null;
-  const inside = nadeAiming ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
+  const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
   const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
   player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
@@ -1140,16 +1202,22 @@ function frame() {
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake
-  const lead = new THREE.Vector3(aim.x - pos.x, 0, aim.z - pos.z).multiplyScalar(0.22);
-  if (lead.length() > 4) lead.setLength(4);
-  camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
-  camera.position.copy(camFocus).add(camOffset);
-  // from high ground one sees farther, down to the foot of it
-  fog.near = level.data.camera.dist + 15 + 1.4 * Math.max(0, camFocus.y);
-  fog.far = fog.near + 30;
-  camera.lookAt(camFocus);
   const shake = effects.trauma * effects.trauma * 0.45;
-  if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
+  if (follow.on) {
+    // the light is worked out around a place in view
+    camFocus.copy(pos).addScaledVector(follow.ahead(), FOLLOW.ahead);
+    if (shake > 0) camera.position.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 0.4));
+  } else {
+    const lead = new THREE.Vector3(aim.x - pos.x, 0, aim.z - pos.z).multiplyScalar(0.22);
+    if (lead.length() > 4) lead.setLength(4);
+    camFocus.lerp(new THREE.Vector3(pos.x, level.terrain.under(pos.x, pos.z, pos.y + 0.5), pos.z).add(lead), 1 - Math.exp(-6 * dt));
+    camera.position.copy(camFocus).add(camOffset);
+    // from high ground one sees farther, down to the foot of it
+    fog.near = level.data.camera.dist + 15 + 1.4 * Math.max(0, camFocus.y);
+    fog.far = fog.near + 30;
+    camera.lookAt(camFocus);
+    if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
+  }
   camera.updateMatrixWorld();
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const light = updateWeather(dt, level.weather, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);

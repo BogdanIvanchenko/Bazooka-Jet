@@ -1,6 +1,6 @@
 # Voxel Co-op Shooter — prototype
 
-Top-down 3D shooter in the browser (Three.js + TypeScript + Vite) with destructible
+3D shooter in the browser (Three.js + TypeScript + Vite), seen from behind the character or from above, with destructible
 voxel targets, walls and ground, and a small WebSocket server for co-op.
 
 ## Run
@@ -18,7 +18,8 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | Input | Action |
 |---|---|
 | WASD / arrows | Move. Characters have weight: 0.6 s to walking speed, 1.5 s from standing to a full sprint, 0.3 s to stop from walking |
-| Mouse | Aim (the small dot; the thin line to it fades with the distance) |
+| Mouse | Look around and aim (the small dot; the thin line to it fades with the distance). Click into the game first: then the mouse belongs to it until Esc |
+| V | Camera behind the character or above the level, until the next level starts |
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s cooldown |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
@@ -37,7 +38,7 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 
 Every shot throws out a cartridge case, and a reload drops the used magazine. Both lie where they fell for 3 s.
 
-Bullets drill holes into hills, and the ground above stays up. With the mouse on a steep hillside or on such a hole the gun shoots level, so the
+Bullets drill holes into hills, and the ground above stays up. In the view from above, with the mouse on a steep hillside or on such a hole, the gun shoots level, so the
 hole goes straight in; crouch to drill lower. A grenade makes the ground cave in.
 
 These are the defaults; the configurator changes them.
@@ -163,7 +164,8 @@ away are hidden meanwhile. If its hole is deleted, an object stands on top of th
 without them the floor goes on, but players still stay inside the orange line. The *Demo level* button loads the arena
 with walls (`src/levels/demo.json`).
 
-**Player camera.** The Level panel sets the *Angle* (35–85°), *Field of view* (20–70°) and *Distance* (8–40 m) of the camera in
+**Player camera.** *View* in the Player camera panel sets whether play starts with the camera *Above* or *Behind* the character; V switches in play. From behind (`src/follow.ts`, sizes in `FOLLOW`) it is the same in all levels: 4 m back over the right shoulder, closer where
+walls or ground are in the way. For the view from above the panel also sets the *Angle* (35–85°), *Field of view* (20–70°) and *Distance* (8–40 m) of the camera in
 play. The editor shows its view for a moment while they are being set. They are saved with the level.
 
 **Glowing walls.** The panel of a wall can hide its *Orange strip*. It also has *Glow*: lit windows, or the whole wall, with a colour, a

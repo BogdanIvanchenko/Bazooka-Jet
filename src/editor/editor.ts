@@ -6,7 +6,7 @@ import type { Walker } from '../grass';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraDef, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -3345,7 +3345,9 @@ export class Editor {
   /** Camera of the players. The view shows it while it is being set. */
   private cameraFields(p: HTMLElement) {
     p.append(el('h3', {}, 'Player camera'));
-    const field = (label: string, title: string, key: keyof CameraDef, step: number, unit: string) =>
+    this.toggleField(p, 'View', ['Above', 'Behind'], Number(this.set.camera.behind), (i) => (this.set.camera.behind = i === 1));
+    if (this.set.camera.behind) return; // the rest is for the view from above
+    const field = (label: string, title: string, key: CameraNumber, step: number, unit: string) =>
       this.rangeField(p, label, title, this.set.camera[key], CAMERA[key][2], step, unit, (v) => {
         this.set.camera[key] = v;
         this.viewUntil = performance.now() + 2500;
