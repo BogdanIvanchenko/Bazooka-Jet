@@ -37,6 +37,8 @@ body.editing #hud { display: none; }
 }
 #ed-palette { left: 10px; width: 152px; padding: 0 8px; }
 .ed-toggle { display: flex; gap: 4px; margin: 6px 0; }
+.ed-toggle { align-items: center; }
+.ed-toggle span { flex: 1.4; color: #b8bec8; }
 .ed-toggle button { flex: 1; }
 .ed-tools { display: flex; flex-direction: column; gap: 4px; }
 .ed-tools button { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 6px !important; font-size: 12px !important; }

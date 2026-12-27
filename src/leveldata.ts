@@ -535,11 +535,12 @@ export function parseLevel(raw: unknown): LevelData {
     }),
     trees: list(l.trees ?? [], 'trees', (t, at): TreeDef => {
       if (!TREE_TYPES.includes(t.type as TreeType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
+      const own = defaultTree(t.type as TreeType);
       const share = (k: string) => num(t[k], `${at}.${k}`, 0, 1);
       return {
         type: t.type as TreeType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), h: num(t.h, `${at}.h`, ...TREE.h), w: num(t.w, `${at}.w`, ...TREE.w), trunk: num(t.trunk, `${at}.trunk`, ...TREE.trunk), bare: num(t.bare, `${at}.bare`, ...TREE.bare),
-        leaves: share('leaves'), branches: num(t.branches ?? 0.5, `${at}.branches`, 0, 1), forks: Math.round(num(t.forks ?? defaultTree(t.type as TreeType).forks, `${at}.forks`, ...TREE.forks)), rise: num(t.rise ?? defaultTree(t.type as TreeType).rise, `${at}.rise`, ...TREE.rise), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
-        leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
+        leaves: share('leaves'), branches: num(t.branches ?? 0.5, `${at}.branches`, 0, 1), forks: Math.round(num(t.forks ?? own.forks, `${at}.forks`, ...TREE.forks)), rise: num(t.rise ?? own.rise, `${at}.rise`, ...TREE.rise), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
+        leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), falls: t.falls === true, fallRate: num(t.fallRate ?? own.fallRate, `${at}.fallRate`, ...TREE.fallRate), fallSize: num(t.fallSize ?? own.fallSize, `${at}.fallSize`, ...TREE.fallSize), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
       };
     }),
     patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {

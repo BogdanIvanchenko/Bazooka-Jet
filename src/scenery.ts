@@ -4,6 +4,7 @@ import type { LevelData } from './leveldata';
 import type { Beam } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
+import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
 import { VoxelGrid, hash3, type RemovedVoxel } from './voxel';
 
@@ -100,6 +101,7 @@ const REMESH = 0.12; // seconds between two updates of a tree that is shot at, a
 export class TreePiece extends VoxelPiece {
   private hard = false; // only the trunk counts now
   wait = 0;
+  look: TreeLook | null = null; // for its falling leaves
 
   constructor(private readonly shape: TreeShape, private readonly sway: number, at: THREE.Vector3, tree: number) {
     super(shape.cells, shape, at, shape.voxel, { tree }, null);
@@ -119,6 +121,10 @@ export class TreePiece extends VoxelPiece {
   }
   supportUnder(...a: [number, number, number, number]): number {
     return this.trunk(() => super.supportUnder(...a));
+  }
+  /** What leaves can still come off. */
+  sheds(look: TreeLook): Shedding {
+    return { look, cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, origin: this.origin };
   }
   geometry(): THREE.BufferGeometry {
     return addSway(super.geometry(), this.shape, this.sway);
@@ -232,6 +238,7 @@ export class Scenery {
       const { shape, geo } = treeModel(t), floor = terrain.floorOf(t), r = t.trunk / 2;
       const y = floor < terrain.at(t.x, t.z) ? floor : treeFoot(floor, terrain.range(t.x - r, t.x + r, t.z - r, t.z + r)[0]);
       const p = new TreePiece(shape, t.sway, new THREE.Vector3(t.x - shape.x, y - shape.y, t.z - shape.z), i);
+      p.look = t;
       this.show(p, geo, treeMat);
       p.mesh!.customDepthMaterial = treeShadow;
       this.trees.push(p);

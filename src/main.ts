@@ -11,6 +11,7 @@ import { RulePlay } from './ruleplay';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
+import { Leaves, type Shedding } from './leaves';
 import { Character } from './character';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
@@ -52,6 +53,7 @@ addEventListener('resize', () => {
 loadConfig();
 const level = new Level(scene, DEFAULT_LEVEL);
 const effects = new Effects(scene);
+const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 weather.onStrike = (p) => effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), 40, 0xcfe0ff);
 const fires = new Fires(scene);
@@ -89,7 +91,7 @@ let nadeCooldown = 0;
 let nadeCounter = 0;
 
 const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
-(window as unknown as { game: object }).game = { CONFIG, remotes: () => remotes,  level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
@@ -220,7 +222,18 @@ function syncEffects() {
 }
 syncEffects();
 
+/** What a falling leaf lands on. */
+const leafFloor = (x: number, z: number, y: number) => {
+  const g = level.groundAt(x, z, 0.02, y), w = level.waterAt(new THREE.Vector3(x, g, z));
+  return w && w.top < y + 0.3 ? w.top : g;
+};
+/** Trees that lose leaves, as far as they still stand. */
+function* shedding(): Generator<Shedding> {
+  for (const t of level.scenery.trees) if (t.look?.falls && t.alive) yield t.sheds(t.look);
+}
+
 function resetLevel() {
+  leaves.clear();
   level.reset();
   projectiles.clear();
   effects.clear();
@@ -973,6 +986,7 @@ function frame() {
   if (mode === 'edit') {
     editor.update(dt);
     level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
+    leaves.update(dt, editor.shedding(), leafFloor);
     const light = updateWeather(dt, editor.weather, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
     lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
     level.scenery.shadeGrass(null, 0);
@@ -1085,6 +1099,7 @@ function frame() {
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
 
   effects.update(dt);
+  leaves.update(dt, shedding(), leafFloor);
 
   // remote players
   const k = 1 - Math.exp(-15 * dt);

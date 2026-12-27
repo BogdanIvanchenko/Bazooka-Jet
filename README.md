@@ -133,10 +133,12 @@ the way it follows the ground without its bumps. It runs on the ground below a b
 **Baking.** *Bake into the ground* makes selected paths, bridges or rocks part of the sculpted ground. The opening under a bridge stays. *Raise*,
 *Lower*, *Smooth* and *Flat* then shape its top and *Hole* cuts through it, but the brushes don't reach what is under it. Only Undo turns it back.
 
-**Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch and a palm. Each has its own height, crown width, trunk, bare trunk, *Branches* (how many), *Cascades* (how often they fork again), *Branch direction* (hanging to upright), leaves (0 is a dead tree), bend, sway in the wind,
+**Trees.** The *Trees* filter of the bottom bar has an oak, a pine, a birch, a sakura and a palm. Each has its own height, crown width, trunk, bare trunk, *Branches* (how many), *Cascades* (how often they fork again), *Branch direction* (hanging to upright), leaves (0 is a dead tree), bend, sway in the wind,
 direction, voxel size and colours, and *New shape* grows another one with the same settings. Several selected trees can be set at once. A level holds up to 150.
 Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are, and how strongly all of them react to the wind, is set in the configurator (*Objects*, *Trees*).
 Leaves between the camera and the player open up.
+*Falling leaves* lets leaves come off a tree, with their *Leaf size* (3 to 40 cm) and *Frequency* (per second). They sail with the wind, lie on the ground, walls and water for 8 s, and stop when the tree is shot bare.
+A new sakura has them on (`src/leaves.ts`; at most 4,000 at a time, so with very many trees each one loses fewer).
 
 **Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
@@ -311,9 +313,11 @@ exported level to change it.
   in reach. Slide rams only damage targets. A target has health: each hit takes some, and as large a part of its voxels. Who
   shoots tells the others what was hurt (`h` in `ImpactMsg`). Without health it explodes: the remaining voxels become debris
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
-- **Effects**: debris, sparks, muzzle flashes, dust and explosions (fireball, soot,
-  shockwave ring) are all cubes drawn with instanced meshes; the scorch mark is a
+- **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Explosions**: `src/blast.ts`. A fireball that rises and turns to smoke, burning pieces with trails and a ring of dust: up to
+  12,000 cubes in one draw call, moved by the shader from the age of the blast alone. When it starts, the processor only works out where the
+  28 burning pieces land, and the ground and walls around it. Many blasts at once, or less than 50 frames per second, mean fewer cubes each.
 - **Settings**: `src/config.ts` lists all fields with their limits and defaults; the page (`src/configurator.ts`), the saved file and its checks come from that list.
 - **Doors**: `src/door.ts`. A door is a wall whose voxel grid moves, so bullets, players and water need nothing extra. What is built or worked out per
   voxel uses the place where it was made (`moved` in `src/wall.ts`, `uGlowMove` in the shader).

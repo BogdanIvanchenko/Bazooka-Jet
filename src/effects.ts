@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Blasts } from './blast';
 import type { RemovedVoxel } from './voxel';
 
 /** Ground height, shared by all particles. */
@@ -241,7 +242,7 @@ export class Effects {
   readonly debris: CubeParticles;
   readonly sparks: CubeParticles;
   readonly fire: CubeParticles;
-  readonly smoke: CubeParticles;
+  readonly blasts: Blasts;
   readonly dust: CubeParticles;
   readonly drops: CubeParticles;
   readonly cases: CubeParticles;
@@ -269,13 +270,13 @@ export class Effects {
       new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
       { gravity: -22, drag: 0, floor: 'kill' },
     );
-    // fireball cubes: white-hot → orange → red → soot
+    // muzzle flashes: white-hot → orange → red → soot
     this.fire = new CubeParticles(
-      scene, 2000, new THREE.MeshBasicMaterial({ toneMapped: false }),
+      scene, 400, new THREE.MeshBasicMaterial({ toneMapped: false }),
       { gravity: 5, drag: 4.5, floor: 'clamp', ramp: [0xfff8e0, 0xffd060, 0xff8a1a, 0xd8400c, 0x5a1c0c, 0x241a16] },
     );
-    this.smoke = new CubeParticles(scene, 900, new THREE.MeshLambertMaterial(), { gravity: 1.4, drag: 1.6, floor: 'clamp', grow: 0.6 });
-    this.dust = new CubeParticles(scene, 2000, new THREE.MeshLambertMaterial(), { gravity: -3, drag: 3.2, floor: 'clamp', grow: 0.15 });
+    this.blasts = new Blasts(scene);
+    this.dust = new CubeParticles(scene, 800, new THREE.MeshLambertMaterial(), { gravity: -3, drag: 3.2, floor: 'clamp', grow: 0.15 });
     this.drops = new CubeParticles(scene, 1500, new THREE.MeshLambertMaterial(), { gravity: -14, drag: 0.4, floor: 'kill' });
     this.cases = new CubeParticles(scene, 500, new THREE.MeshLambertMaterial({ emissive: 0x3a2408 }), { gravity: -16, drag: 0.2, floor: 'bounce', shape: [1, 1, 2.6], rest: 3 }, true);
     this.mags = new CubeParticles(scene, 60, new THREE.MeshLambertMaterial(), { gravity: -16, drag: 0, floor: 'bounce', shape: [1.5, 1, 3.5], rest: 3 }, true);
@@ -368,52 +369,10 @@ export class Effects {
     this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x6b7480, 0.046, 6, 8);
   }
 
-  /** Voxel explosion: hot core, fireball, soot cubes, a dust shockwave, sparks and a scorch. */
+  /** Fireball, burning pieces, a ring of dust (blast.ts), sparks and a scorch. */
   explosion(pos: THREE.Vector3, radius: number) {
-    const sz = radius / 2.4;
     const floor = this.ground.under(pos.x, pos.z, pos.y);
-    // core flash: a few big white-hot blocks
-    for (let i = 0; i < 8; i++) {
-      dirOnSphere(this.d).multiplyScalar(radius * 0.18);
-      this.fire.spawn(pos.x + this.d.x, pos.y + Math.abs(this.d.y), pos.z + this.d.z, 0, 1, 0, 0, rnd(0.45, 0.7) * sz, rnd(0.1, 0.16), 4);
-    }
-    // fireball: cubes thrown out, braked by drag so they bloom to ~radius and hang
-    const n = Math.round(65 * radius);
-    for (let i = 0; i < n; i++) {
-      dirOnSphere(this.d);
-      this.d.y = Math.abs(this.d.y) * 0.8 + 0.12;
-      const sp = radius * rnd(2.2, 5.2);
-      const off = rnd(0, 0.35) * radius;
-      this.fire.spawn(
-        pos.x + this.d.x * off, Math.max(floor + 0.1, pos.y + this.d.y * off), pos.z + this.d.z * off,
-        this.d.x * sp, this.d.y * sp, this.d.z * sp,
-        0, rnd(0.12, 0.34) * sz, rnd(0.35, 0.8), 8,
-      );
-    }
-    // smoke: dark cubes rolling up after the fire
-    for (let i = 0; i < Math.round(12 * radius); i++) {
-      dirOnSphere(this.d);
-      this.d.y = Math.abs(this.d.y);
-      const off = rnd(0.1, 0.6) * radius;
-      const g = rnd(0.06, 0.13); // lit cubes: keep them dark so they read as soot
-      const c = new THREE.Color(g, g * 0.94, g * 0.88).getHex();
-      this.smoke.spawn(
-        pos.x + this.d.x * off, Math.max(floor + 0.2, pos.y + this.d.y * off * 0.6), pos.z + this.d.z * off,
-        this.d.x * rnd(1, 2.5), rnd(0.8, 2.4), this.d.z * rnd(1, 2.5),
-        c, rnd(0.22, 0.45) * sz, rnd(1.4, 2.8), 2,
-      );
-    }
-    // shockwave: a ring of floor dust racing outwards
-    const ring = Math.round(26 * radius);
-    for (let i = 0; i < ring; i++) {
-      const a = (i / ring) * Math.PI * 2 + rnd(-0.05, 0.05);
-      const sp = radius * rnd(5.5, 8);
-      this.dust.spawn(
-        pos.x + Math.cos(a) * 0.3, floor + 0.08, pos.z + Math.sin(a) * 0.3,
-        Math.cos(a) * sp, rnd(0.3, 1.6), Math.sin(a) * sp,
-        new THREE.Color(0x8a8274).multiplyScalar(rnd(0.8, 1.1)).getHex(), rnd(0.08, 0.17), rnd(0.5, 0.9), 6,
-      );
-    }
+    this.blasts.fire(pos, radius, this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
     this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), 60, 0xffa040);
     // scorch mark (kept, oldest recycled)
     const scMat = new THREE.MeshBasicMaterial({ map: this.scorchTex, transparent: true, depthWrite: false });
@@ -424,13 +383,14 @@ export class Effects {
     this.scorches.push({ mesh, x: pos.x, y: pos.y, z: pos.z, size: radius * 1.1, lift: 0.015 + (this.scorchCount++ % 30) * 0.0005, dirty: true });
     if (this.scorches.length > 30) this.dropScorch(this.scorches.shift()!.mesh);
     const f = this.flashes[this.flashIdx++ % this.flashes.length];
-    f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.5);
+    f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.9);
     this.trauma = Math.min(1, this.trauma + 0.35 + radius * 0.1);
   }
 
   /** Removes every particle, flash and scorch mark at once. */
   clear() {
-    for (const p of [this.debris, this.sparks, this.fire, this.smoke, this.dust, this.cases, this.mags]) p.clear();
+    for (const p of [this.debris, this.sparks, this.fire, this.dust, this.cases, this.mags]) p.clear();
+    this.blasts.clear();
     for (const f of this.flashes) f.light.intensity = f.t = 0;
     this.trauma = 0;
     this.clearScorches();
@@ -471,7 +431,7 @@ export class Effects {
     this.debris.update(dt, this.ground);
     this.sparks.update(dt, this.ground);
     this.fire.update(dt, this.ground);
-    this.smoke.update(dt, this.ground);
+    this.blasts.update(dt);
     this.dust.update(dt, this.ground);
     this.drops.update(dt, this.ground);
     const g = this.ground, { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;

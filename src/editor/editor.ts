@@ -31,6 +31,7 @@ import { ruleCards, ruleRefs, type EditRule } from './rulecards';
 import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefField } from '../rules';
 import { DOOR_SECS, DOOR_WAYS, defaultDoor, doorMove } from '../door';
 import { ZoneBody, zoneSpan } from '../zones';
+import type { Shedding } from '../leaves';
 import { TREE, TREE_NAMES, TREE_TYPES, defaultTree } from '../tree';
 import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { Outlines, designPictures, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
@@ -761,6 +762,15 @@ export class Editor {
       }
     }
     return best;
+  }
+
+  /** Trees that lose leaves. */
+  *shedding(): Generator<Shedding> {
+    for (const t of this.items) {
+      if (t.kind !== 'tree' || !t.falls || this.cutAway(t)) continue;
+      const { shape: s } = treeModel(t);
+      yield { look: t, cells: s.cells, nx: s.nx, ny: s.ny, nz: s.nz, voxel: s.voxel, origin: new THREE.Vector3(t.x - s.x, treeFoot(this.groundAt(t), this.lowUnder(t)) - s.y, t.z - s.z) };
+    }
   }
 
   private toScreen(p: THREE.Vector3): THREE.Vector2 {
@@ -3065,6 +3075,21 @@ export class Editor {
     p.append(el('label', {}, el('span', {}, label), s));
   }
 
+  /** Buttons side by side, one of which is on. */
+  private toggleField(p: HTMLElement, label: string, options: string[], now: number, set: (i: number) => void) {
+    const row = el('div', { className: 'ed-toggle', role: 'group', ariaLabel: label }, el('span', {}, label));
+    options.forEach((o, i) => {
+      const b = this.button(o, () => {
+        set(i);
+        this.commit();
+      });
+      b.classList.toggle('active', i === now);
+      b.ariaPressed = String(i === now);
+      row.append(b);
+    });
+    p.append(row);
+  }
+
   private colorField(p: HTMLElement, label: string, title: string, value: string, set: (c: string) => void) {
     const c = el('input', { type: 'color', value, title });
     c.addEventListener('input', () => set(c.value));
@@ -3091,6 +3116,11 @@ export class Editor {
     this.rangeField(p, palm ? 'Frond direction' : 'Branch direction', 'Below 0° they hang, 0° is level, above they grow upwards', t.rise, TREE.rise[1], 5, '°', (rise) => all({ rise }), true, TREE.rise[0]);
     this.percentField(p, 'Bend', 'How crooked the trunk and branches are', t.bend, (bend) => all({ bend }));
     this.percentField(p, 'Sway', 'How much it moves in the wind', t.sway, (sway) => all({ sway }));
+    this.toggleField(p, 'Falling leaves', ['Off', 'On'], Number(t.falls), (on) => all({ falls: !!on }));
+    if (t.falls) {
+      this.rangeField(p, 'Leaf size', 'Of the falling ones', Math.round(t.fallSize * 100), TREE.fallSize[1] * 100, 1, 'cm', (v) => all({ fallSize: v / 100 }), true, TREE.fallSize[0] * 100);
+      this.rangeField(p, 'Frequency', 'Falling leaves per second, of each tree', t.fallRate, TREE.fallRate[1], 0.5, '/s', (fallRate) => all({ fallRate }), true, TREE.fallRate[0]);
+    }
     this.rangeField(p, 'Turned', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
     this.choiceField(p, 'Voxels', 'Large trees get bigger ones by themselves', TREE.voxels.map((v) => `${+(v * 100).toFixed(1)} cm`), Math.max(0, TREE.voxels.findIndex((v) => v === t.voxel)), (i) => all({ voxel: TREE.voxels[i] }));
     this.colorField(p, 'Leaves, dark', '', t.leaf, (leaf) => all({ leaf }));
