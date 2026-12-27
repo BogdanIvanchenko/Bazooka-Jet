@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cutaway } from './cutaway';
 import { LIMITS, type SpringDef } from './leveldata';
 import { bounced } from './light';
 import { FOAM, cubes, emit, tickWater, waterTime, type Spray } from './foam';
@@ -9,6 +10,9 @@ import { hash3 } from './voxel';
  * spreads over the ground, a little lower with every step, until its reach is used up. Where
  * the ground ends it falls, and starts to spread anew at the bottom. When something gives way or
  * gets in the way, it finds its new course step by step, and drains where nothing feeds it.
+ *
+ * As long as there is lower ground near, water doesn't spread: it runs there as a stream about as
+ * wide as its block, along a line that course() finds. Where the line ends, on level ground, it spreads.
  */
 export interface PlacedSpring extends SpringDef {
   base: number; // height of the ground under it
@@ -22,7 +26,10 @@ export interface FlowWorld {
 
 const C = 0.25; // width of a cell, metres
 const EPS = 0.02;
-const MOST = 40000; // cells with water
+const MOST = 48000; // cells with water
+const DROP = 0.45; // ground that is this much lower draws a stream, metres
+const SEEK = 12; // how far a stream looks for it, at most
+const TRICKLE = 2; // how far a stream with a reach below 0 gets on level ground
 
 interface Spot {
   c: number; // column
@@ -34,6 +41,13 @@ interface Spot {
   s: number; // which one feeds it
   dx: number; // where it flows to
   dz: number;
+  free: boolean; // it spreads to all sides
+}
+interface Course {
+  /** Columns that the stream of a block may take, and up to what height of the ground it spreads there, or -Infinity. */
+  way: Map<number, number>;
+  /** If it ends in a hole: the columns of that, which hold all of it. */
+  hole: Set<number> | null;
 }
 
 export class Flow {
@@ -45,11 +59,14 @@ export class Flow {
   private spots = new Map<number, Spot[]>();
   private readonly air = new Map<number, number[]>();
   private readonly sources = new Map<number, number[]>(); // springs over a column
+  private courses: (Course | null)[] = []; // for every block; null: it spreads right away
+  private astray = false; // they have to be found again
   private queue = new Set<number>();
   private count = 0;
   private wait = 0;
   private changed = false;
   private sinceMesh = 0;
+  private took = 0; // to draw it, seconds
   /** Goes up when the water changes. */
   version = 0;
 
@@ -70,6 +87,7 @@ export class Flow {
   start(world: FlowWorld, springs: PlacedSpring[]) {
     this.world = world;
     this.springs = springs;
+    this.courses = [];
     this.n = Math.ceil((2 * world.half) / C - 1e-6);
     this.spots.clear();
     this.count = 0;
@@ -118,16 +136,19 @@ export class Flow {
   /** Something solid changed, anywhere or within r of p. */
   invalidate(p?: THREE.Vector3, r = 0) {
     if (!this.active) return;
-    this.changed = true;
+    this.astray = true;
     if (p) {
       const at = (v: number) => Math.min(this.n - 1, Math.max(0, Math.floor((v + this.world!.half) / C)));
       for (let z = at(p.z - r - 2 * C); z <= at(p.z + r + 2 * C); z++)
         for (let x = at(p.x - r - 2 * C); x <= at(p.x + r + 2 * C); x++) {
-          this.air.delete(x + this.n * z);
-          this.queue.add(x + this.n * z);
+          const c = x + this.n * z;
+          this.air.delete(c);
+          this.queue.add(c);
+          if (this.spots.has(c)) this.changed = true;
         }
       return;
     }
+    this.changed = true;
     this.air.clear();
     for (const c of this.spots.keys()) {
       this.queue.add(c);
@@ -164,7 +185,120 @@ export class Flow {
   }
   private stepOf(s: number) {
     const { reach } = this.springs[s];
-    return reach > 0 ? this.depthOf(s) / (reach / C) : Infinity;
+    return reach ? this.depthOf(s) / ((reach > 0 ? reach : TRICKLE) / C) : Infinity;
+  }
+
+  /** Finds the way down from a water block, and marks the columns beside it. */
+  private course(s: number): Course | null {
+    const q = this.springs[s], { n } = this, { half: H, sea } = this.world!;
+    if (q.off || !q.reach) return null;
+    const cx = (q.x + H) / C - 0.5, cz = (q.z + H) / C - 0.5, deep = this.depthOf(s);
+    // where to look from: at first all of the block
+    let from: [c: number, floor: number][] = [], x0 = cx, z0 = cz, y0 = -Infinity, near = Infinity;
+    for (const [c, list] of this.sources) if (list.includes(s)) {
+      const a = this.spaces(c), top = q.base + q.up + q.h;
+      let floor = -Infinity;
+      for (let i = 0; i < a.length; i += 2) if (a[i] < top - EPS) floor = a[i];
+      if (floor === -Infinity) continue;
+      from.push([c, floor]);
+      const d = Math.hypot((c % n) - cx, Math.floor(c / n) - cz);
+      if (d < near - 1e-6) [near, y0] = [d, floor];
+    }
+    const line: [x: number, z: number, y: number][] = [[x0, z0, y0]], seek = Math.min(SEEK, q.reach > 0 ? q.reach : TRICKLE) / C;
+    let hole: Course['hole'] = null, hx = 0, hz = 0, sunk = false, climb = 0.5 * deep;
+    for (let k = 0; k < 400 && from.length && !sunk; k++) {
+      // all around, as far as water gets without going up much
+      const back = new Map<number, number>(from.map(([c]) => [c, -1]));
+      let ring = from, best = -Infinity, to: [c: number, floor: number] | null = null, last = seek + 1;
+      for (let d = 1; d <= last && ring.length; d++) {
+        const next: typeof ring = [];
+        for (const [c, f] of ring)
+          for (const [o] of this.neighbours(c)) {
+            if (back.has(o)) continue;
+            const a = this.spaces(o);
+            let floor = -Infinity;
+            for (let i = 0; i < a.length; i += 2) if (a[i] <= Math.min(f, y0) + climb + EPS && a[i + 1] > f + EPS) floor = a[i];
+            if (floor === -Infinity) continue;
+            back.set(o, c);
+            next.push([o, floor]);
+            const ends = floor < sea - EPS && floor < y0 - EPS, fall = y0 - Math.max(floor, sea);
+            if (!ends && fall < DROP) continue;
+            const dx = (o % n) - x0, dz = Math.floor(o / n) - z0, far = Math.hypot(dx, dz);
+            if (best === -Infinity) last = Math.min(last, Math.max(7, d * 1.2)); // the first one may not be the steepest
+            const score = (fall / (far + 1)) * (1 + 0.25 * ((dx * hx + dz * hz) / (far || 1)));
+            if (score > best) [best, to] = [score, [o, floor]];
+          }
+        ring = next;
+      }
+      if (!to) {
+        if (climb > 0.5 * deep) {
+          if (!ring.length) hole = new Set(back.keys());
+          break;
+        }
+        climb = deep; // out of a crater, over its rim, as high as water stands
+        continue;
+      }
+      climb = 0.5 * deep;
+      // the way there, straight where that is possible
+      const way: number[] = [];
+      for (let c = to[0]; c >= 0; c = back.get(c)!) way.push(c);
+      way.reverse();
+      const clear = (ax: number, az: number, b: number) => {
+        const bx = b % n, bz = Math.floor(b / n), m = Math.ceil(Math.hypot(bx - ax, bz - az) * 2);
+        for (let i = 1; i < m; i++) if (!back.has(Math.round(ax + ((bx - ax) * i) / m) + n * Math.round(az + ((bz - az) * i) / m))) return false;
+        return true;
+      };
+      for (let i = 0; i < way.length; ) {
+        let j = way.length - 1;
+        while (j > i && !clear(x0, z0, way[j])) j--;
+        const x = way[j] % n, z = Math.floor(way[j] / n), l = Math.hypot(x - x0, z - z0);
+        if (l) [hx, hz] = [(x - x0) / l, (z - z0) / l];
+        line.push([x, z, to[1]]);
+        [x0, z0] = [x, z];
+        i = j + 1;
+      }
+      y0 = to[1];
+      sunk = y0 < sea - EPS;
+      from = [to];
+    }
+    if (line.length < 2) return null;
+    // as wide as the block is across the way it leaves it
+    const [ax, az] = line[0], out = line.find(([x, z]) => Math.hypot(x - ax, z - az) > 6) ?? line[line.length - 1], l = Math.hypot(out[0] - ax, out[1] - az) || 1;
+    const across = (Math.abs(out[1] - az) * q.sx + Math.abs(out[0] - ax) * q.sz) / l;
+    const wide = Math.max(1.2, (across / 2 / C) * (q.reach > 0 ? 1 + q.reach / LIMITS.springReach : 1 - (0.8 * q.reach) / LIMITS.springThin));
+    const course: Course['way'] = new Map(), end = line[line.length - 1];
+    let run = 0;
+    for (let i = 1; i < line.length; i++) {
+      const [px, pz] = line[i - 1], [x, z] = line[i], dx = x - px, dz = z - pz, len = Math.hypot(dx, dz), r = wide + 1;
+      if (!len) continue;
+      for (let v = Math.max(0, Math.ceil(Math.min(pz, z) - r)); v <= Math.min(n - 1, Math.max(pz, z) + r); v++)
+        for (let u = Math.max(0, Math.ceil(Math.min(px, x) - r)); u <= Math.min(n - 1, Math.max(px, x) + r); u++) {
+          const t = ((u - px) * dx + (v - pz) * dz) / (len * len), e = Math.min(1, Math.max(0, t));
+          if (i === 1 && t < -0.5 / len) continue; // not behind the block
+          // its banks aren't quite straight
+          const bank = wide + Math.min(1, wide * 0.12) * Math.sin((run + e * len) * 0.45 + s);
+          if (Math.hypot(u - px - dx * e, v - pz - dz * e) <= Math.max(1.2, bank)) course.set(u + n * v, -Infinity);
+        }
+      run += len;
+    }
+    if (!sunk && q.reach > 0)
+      for (const c of course.keys()) if (Math.hypot((c % n) - end[0], Math.floor(c / n) - end[1]) <= wide + 1) course.set(c, end[2] + 0.5 * deep + EPS);
+    return { way: course, hole };
+  }
+
+  private findCourses() {
+    this.astray = false;
+    this.springs.forEach((_, s) => {
+      const old = this.courses[s], now = this.course(s);
+      if (old === now || (old && now && old.way.size === now.way.size && old.hole?.size === now.hole?.size && [...now.way].every(([c, y]) => old.way.get(c) === y) && [...(now.hole ?? [])].every((c) => old.hole!.has(c)))) return;
+      this.courses[s] = now;
+      const again = (c: number) => {
+        this.queue.add(c);
+        for (const [d] of this.neighbours(c)) this.queue.add(d);
+      };
+      for (const [c, list] of this.spots) if (list.some((p) => p.s === s)) again(c);
+      now?.way.forEach((_, c) => again(c));
+    });
   }
   private neighbours(c: number): [number, number, number][] {
     const x = c % this.n, z = Math.floor(c / this.n), out: [number, number, number][] = [];
@@ -180,11 +314,12 @@ export class Flow {
     const out: Spot[] = [], a = this.spaces(c), sea = this.world!.sea;
     for (let i = 0; i < a.length; i += 2) {
       const floor = a[i], roof = a[i + 1];
-      const spot: Spot = { c, floor, roof, head: -Infinity, fall: -Infinity, src: false, s: 0, dx: 0, dz: 0 };
-      const feed = (head: number, fall: number, s: number, dx: number, dz: number) => {
+      const spot: Spot = { c, floor, roof, head: -Infinity, fall: -Infinity, src: false, s: 0, dx: 0, dz: 0, free: false };
+      const feed = (head: number, fall: number, s: number, dx: number, dz: number, free = false) => {
         spot.fall = Math.max(spot.fall, fall);
         if (head <= spot.head) return;
-        Object.assign(spot, { head, s, dx, dz });
+        const course = this.courses[s];
+        Object.assign(spot, { head, s, dx, dz, free: free || !course || floor <= (course.way.get(c) ?? -Infinity) });
       };
       for (const s of this.sources.get(c) ?? []) {
         const q = this.springs[s], bottom = q.base + q.up, top = bottom + q.h;
@@ -198,10 +333,12 @@ export class Flow {
         for (const [d, dx, dz] of this.neighbours(c))
           for (const m of this.spots.get(d) ?? []) {
             if (m.floor < sea - EPS || m.head <= floor + EPS || m.roof <= floor + EPS || m.floor >= roof - EPS) continue;
+            const course = this.courses[m.s];
+            if (course && !course.way.has(c) && (!m.free || (course.hole && !course.hole.has(c)))) continue;
             const deep = this.depthOf(m.s), h = Math.min(m.head, m.floor + deep) - this.stepOf(m.s);
             if (h <= floor + EPS) continue;
-            if (h - floor <= deep + EPS) feed(Math.min(h, roof), -Infinity, m.s, -dx, -dz);
-            else feed(Math.min(floor + deep, roof), Math.min(h, roof), m.s, -dx, -dz);
+            if (h - floor <= deep + EPS) feed(Math.min(h, roof), -Infinity, m.s, -dx, -dz, m.free);
+            else feed(Math.min(floor + deep, roof), Math.min(h, roof), m.s, -dx, -dz, m.free);
           }
       if (spot.head === -Infinity) continue;
       if (floor < sea - EPS && !spot.src) {
@@ -215,12 +352,13 @@ export class Flow {
   }
 
   private tick() {
+    if (this.astray) this.findCourses();
     const next: [number, Spot[]][] = [];
     for (const c of this.queue) {
       const old = this.spots.get(c) ?? [], now = this.want(c);
       if (old.length === now.length && old.every((o, i) => {
         const w = now[i];
-        return Math.abs(o.head - w.head) < 1e-4 && Math.abs(o.floor - w.floor) < 1e-4 && (o.fall === w.fall || Math.abs(o.fall - w.fall) < 1e-4) && o.roof === w.roof && o.src === w.src && o.s === w.s && o.dx === w.dx && o.dz === w.dz;
+        return Math.abs(o.head - w.head) < 1e-4 && Math.abs(o.floor - w.floor) < 1e-4 && (o.fall === w.fall || Math.abs(o.fall - w.fall) < 1e-4) && o.roof === w.roof && o.src === w.src && o.s === w.s && o.free === w.free && o.dx === w.dx && o.dz === w.dz;
       })) continue;
       next.push([c, now]);
     }
@@ -249,10 +387,12 @@ export class Flow {
       }
       this.wait = Math.max(this.wait, 0);
     }
-    if (this.changed && this.sinceMesh > 0.07) {
+    if (this.changed && this.sinceMesh > Math.max(0.07, this.took * 5)) {
       this.changed = false;
       this.sinceMesh = 0;
+      const start = performance.now();
       this.draw();
+      this.took = (performance.now() - start) / 1000;
     }
   }
 
@@ -483,6 +623,5 @@ function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMa
           }
         }`);
   };
-  mat.customProgramCacheKey = () => 'flow';
-  return mat;
+  return cutaway(mat, 'flow'); // it may run over the hill that is cut open
 }

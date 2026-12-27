@@ -108,10 +108,10 @@ export class Level {
   private skyFlow = 0;
   private readonly outer = new THREE.Group(); // outer walls
   private readonly group = new THREE.Group(); // inner walls
-  private readonly targetMat = cutaway(new THREE.MeshLambertMaterial({ vertexColors: true }), 'lambert');
+  private readonly targetMat = cutaway(new THREE.MeshLambertMaterial({ vertexColors: true }), 'lambert', undefined, true);
   private readonly floor = groundMaterial(floorTexture());
   private readonly ground = new GroundMesh(this.floor.mat);
-  private readonly trimMat = cutaway(new THREE.MeshBasicMaterial({ color: 0xff8a2a }), 'basic');
+  private readonly trimMat = cutaway(new THREE.MeshBasicMaterial({ color: 0xff8a2a }), 'basic', undefined, true);
   private readonly outerMat = new THREE.MeshLambertMaterial({ color: WALL_COLOR });
   private readonly wallMats = new Map<string, THREE.MeshLambertMaterial>();
   private readonly glowMats: THREE.Material[] = [];
@@ -249,11 +249,12 @@ export class Level {
       p.needsUpdate = true;
       uPaint.value = p;
     }
-    const none = !t.own && uOwn.value?.userData.none && uOwn.value.image.width === t.n;
-    if (t.paint && !none && !(t.own && uOwn.value?.image.data === t.own)) {
+    const data = t.skin ?? t.own, none = !data && uOwn.value?.userData.none && uOwn.value.image.width === t.n;
+    this.floor.uniforms.uSkin.value = Number(!!t.skin);
+    if ((t.paint || t.skin) && !none && !(data && uOwn.value?.image.data === data)) {
       uOwn.value?.dispose();
-      const own = new THREE.DataTexture(t.own ?? new Uint8Array(t.n * t.n), t.n, t.n, THREE.RedFormat);
-      own.userData.none = !t.own;
+      const own = t.skin ? new THREE.DataTexture(t.skin, t.n, t.n, THREE.RGBAFormat, THREE.FloatType) : new THREE.DataTexture(t.own ?? new Uint8Array(t.n * t.n), t.n, t.n, THREE.RedFormat);
+      own.userData.none = !data;
       own.unpackAlignment = 1;
       own.needsUpdate = true;
       uOwn.value = own;
@@ -390,7 +391,7 @@ export class Level {
    */
   private makeWall(d: WallDef): VoxelWall {
     let mat = this.wallMats.get(d.color);
-    if (!mat) this.wallMats.set(d.color, (mat = cutaway(new THREE.MeshLambertMaterial({ color: d.color }), 'lambert')));
+    if (!mat) this.wallMats.set(d.color, (mat = cutaway(new THREE.MeshLambertMaterial({ color: d.color }), 'lambert', undefined, true)));
     const base = this.terrain.floorOf(d), inside = base < this.terrain.at(d.x, d.z);
     const at = [d.x - d.sx / 2, d.x + d.sx / 2, d.z - d.sz / 2, d.z + d.sz / 2] as const;
     const [low] = this.terrain.range(...at), caves = this.terrain.caveRange(...at);
@@ -400,8 +401,8 @@ export class Level {
     const box = new THREE.Box3(new THREE.Vector3(d.x - d.sx / 2, bottom, d.z - d.sz / 2), new THREE.Vector3(d.x + d.sx / 2, top, d.z + d.sz / 2));
     const mats: WallMaterials = { body: mat, voxels: this.targetMat, trim: this.trimMat }, u = glowUniforms();
     if (d.glow || d.tex) {
-      mats.body = cutaway(glowMaterial(u, { color: d.color }), 'glow');
-      mats.voxels = cutaway(glowMaterial(u, { vertexColors: true }), 'glow');
+      mats.body = cutaway(glowMaterial(u, { color: d.color }), 'glow', undefined, true);
+      mats.voxels = cutaway(glowMaterial(u, { vertexColors: true }), 'glow', undefined, true);
       this.glowMats.push(mats.body, mats.voxels);
     }
     const w = new VoxelWall(box, parseInt(d.color.slice(1), 16), 1 / this.data.objectRes, mats, hasTrim(d) ? top - 0.3 - bottom : null, d.glow, base, d.tex);

@@ -16,7 +16,7 @@ import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } 
 
 export const LEVEL_VERSION = 1;
 /** Limits enforced on every level file, metres. */
-export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 24, areaDeep: 10, areaHigh: 30, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 45, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 24, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 15, springSpeed: 12, zoneMax: 60 };
+export const LIMITS = { arenaMin: 10, arenaMax: 80, sizeMin: 0.25, sizeMax: 80, heightMin: 0.1, heightMax: 24, areaDeep: 10, areaHigh: 30, slopeMax: 20, items: 1000, points: 400, coord: 100, holeMin: 0.5, holeMax: 10, bridgeWide: 12, bridgeThick: 6, bridgeArch: 6, rounds: 3000, softBoxes: 32, boxMin: 0.2, boxMax: 12, boxUp: 45, power: 4, reachMin: 1, reachMax: 40, waterMin: -8, waterMax: 24, windowMin: 0.2, windowMax: 3, fires: 16, fireMin: 0.2, fireMax: 8, smokeMax: 15, springs: 16, springReach: 45, springThin: -15, springSpeed: 12, zoneMax: 60 };
 /** Voxels per metre that can be chosen. */
 export const TERRAIN_RES = [1, 2, 4, 8];
 export const WATER_RES = [2, 3, 4, 6, 8, 12, 16];
@@ -152,7 +152,7 @@ export interface SpringDef extends WaterLook {
   h: number;
   color: string;
   clarity: number; // 0–1
-  reach: number; // how far it flows on level ground, metres; 0 = it stays a block
+  reach: number; // how far it flows on level ground, metres; 0 = it stays a block; below 0 it only runs downhill, the thinner the lower
   speed: number; // metres per second
   off?: true; // until a rule turns it on
 }
@@ -488,6 +488,7 @@ export function parseLevel(raw: unknown): LevelData {
           rough: num(b.rough ?? 0, `${at}.rough`, 0, 1),
           rock: b.rock === true,
           seed: num(b.seed ?? 0, `${at}.seed`, 0, 1e6),
+          ...texture(b.tex, `${at}.tex`),
         };
       }),
       holes: list(ground.holes ?? [], 'terrain.holes', (h, at) => {
@@ -601,7 +602,7 @@ export function parseLevel(raw: unknown): LevelData {
     springs: list(l.springs ?? [], 'springs', (s, at) => ({
       x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), up: num(s.up, `${at}.up`, 0, LIMITS.boxUp),
       sx: num(s.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax), sz: num(s.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax), h: num(s.h, `${at}.h`, LIMITS.sizeMin, LIMITS.heightMax),
-      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, 0, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...off(s.off), ...height(s.y, at),
+      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, LIMITS.springThin, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...off(s.off), ...height(s.y, at),
     })),
     zones: list(l.zones ?? [], 'zones', (z, at) => {
       if (!Array.isArray(z.points) || z.points.length < 3 || z.points.length > LIMITS.points) throw new Error(`${at}.points must be 3 to ${LIMITS.points} points`);

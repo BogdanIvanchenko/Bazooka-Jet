@@ -1,4 +1,5 @@
 import { addGap, fillGap, type Gaps } from './caves';
+import type { TextureDef } from './paint';
 import { hash3 } from './voxel';
 
 /**
@@ -15,6 +16,7 @@ export interface BridgeDef {
   rough: number; // 0–1
   rock: boolean;
   seed: number;
+  tex?: TextureDef;
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -49,8 +51,8 @@ export function bridgeAt(d: BridgeDef, x: number, z: number): [number, number] |
   return [Math.min(middle, top) - thick, top];
 }
 
-/** Puts bridges on a square grid of n × n columns with the heights h, `res` per metre. Adds the air left under them to `all`. */
-export function addBridges(bridges: BridgeDef[], h: Float32Array, half: number, res: number, n: number, limit: (y: number) => number, all = new Map<number, Gaps>()): Map<number, Gaps> {
+/** `each` hears of every column whose surface is a bridge now, and from where up. Puts bridges on a square grid of n × n columns with the heights h, `res` per metre. Adds the air left under them to `all`. */
+export function addBridges(bridges: BridgeDef[], h: Float32Array, half: number, res: number, n: number, limit: (y: number) => number, all = new Map<number, Gaps>(), each?: (d: BridgeDef, column: number, from: number) => void): Map<number, Gaps> {
   const index = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + half) * res)));
   for (const d of bridges) {
     const r = d.w * 1.6;
@@ -61,6 +63,7 @@ export function addBridges(bridges: BridgeDef[], h: Float32Array, half: number, 
         const hi = Math.round(limit(at[1]) * res) / res, i = ix + n * iz;
         // thin ones still need whole voxels, that also hold together where they rise in steps
         const lo = Math.min(Math.floor(limit(at[0]) * res) / res, hi - (at[1] - at[0] > d.t / 2 ? 2 : 1) / res);
+        if (hi >= h[i]) each?.(d, i, lo);
         let gaps = all.get(i) ?? [];
         if (hi > h[i]) {
           if (lo > h[i]) addGap(gaps, h[i], lo);

@@ -253,7 +253,7 @@ export class Editor {
   readonly configurator = new Configurator(() => this.pictures);
   private readonly selectedBridges = new Set<BridgeDef>(); // never together with anything else
   /** Settings for the next bridge and rock. `slope` is only for rocks, degrees. */
-  private readonly spans = {
+  private readonly spans: Record<SpanTool, Pick<BridgeDef, 'w' | 't' | 'arch' | 'soft' | 'rough' | 'tex'> & { slope: number }> = {
     bridge: { w: 3, t: 1, arch: 0.5, slope: 0, soft: 0.5, rough: 0.3 },
     rock: { w: 4, t: 1.5, arch: 0, slope: 0, soft: 0.5, rough: 0.4 },
   };
@@ -1297,7 +1297,7 @@ export class Editor {
       if (this.bridges.length >= LIMITS.items) return;
       this.select([]);
       const { w, t, arch, soft, rough } = s;
-      d.def = { a: d.from, b: [0, 0, 0], w, t, arch, soft, rough, rock: d.tool === 'rock', seed: Math.floor(Math.random() * 1e6) };
+      d.def = { a: d.from, b: [0, 0, 0], w, t, arch, soft, rough, rock: d.tool === 'rock', seed: Math.floor(Math.random() * 1e6), ...(s.tex && { tex: structuredClone(s.tex) }) };
       this.setBridges([...this.bridges, d.def]);
     }
     const y = d.tool === 'rock' ? d.from[1] + Math.tan(THREE.MathUtils.degToRad(s.slope)) * len : Math.round(p.y / v) * v;
@@ -1404,6 +1404,10 @@ export class Editor {
     }
     if (tool) p.append(el('div', { className: 'dim ed-loose' }, `${SPAN_TOOLS.find((t) => t.tool === tool)!.hint} Click one to select it, Shift+click for more.`));
     if (one) this.bakeRows(p, sel.length);
+    if (one && !all.length) return;
+    p.append(el('h3', {}, 'Texture'));
+    this.textureFields(p, one ? all : [s], { label: 'Texture', none: 'None', from: TEXTURES, custom: defaultTexture, flat: true, clear: () => [s, ...all].forEach((b) => delete b.tex) });
+    if (one) s.tex = one.tex && structuredClone(one.tex);
   }
 
   /** Smoothing goes with the hole or bridge it was for. */
@@ -1677,7 +1681,7 @@ export class Editor {
       this.toast('It touches no ground, so there is nothing to bake.', true);
       return;
     }
-    const painted = paths.filter((p) => p.tex);
+    const painted = [...paths.filter((p) => p.tex), ...bridges.filter((b) => b.tex).map((b) => ({ points: [[b.a[0], b.a[2]], [b.b[0], b.b[2]]] as [number, number][], w: b.w, h: 0, soft: 0, tex: b.tex }))];
     if (painted.length && !this.hasRoom(painted.length)) return;
     const out = bake({ area: Terrain.areaHeights(areaDefs(this.items)), sculpt: this.sculpt, calm: this.calm, air: this.air, ground: this.set.ground }, paths, bridges);
     this.calm = out.calm;
@@ -2129,7 +2133,7 @@ export class Editor {
   /** Rebuilds the ground when an area, the arena or the voxel size changed. */
   private syncGround() {
     const areas = areaDefs(this.items), version = `/${this.sculpt.version}`;
-    const rest = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.set.ground, this.paths, this.air, this.calm && Object.keys(this.calm).length, this.holesVersion, this.openTunnels, areas]), key = rest + version;
+    const rest = JSON.stringify([this.set.arena, this.set.border, this.set.terrainRes, this.set.ground, this.paths, this.bridges.map((b) => b.tex), this.air, this.calm && Object.keys(this.calm).length, this.holesVersion, this.openTunnels, areas]), key = rest + version;
     if (key === this.groundKey) return;
     const { level } = this.host, touched = this.sculpt.takeTouched();
     // the brushes change a small part
@@ -3160,7 +3164,7 @@ export class Editor {
     this.numberField(p, 'Depth', () => s.sz, (v) => (s.sz = v), lo, hi, 0.25);
     this.numberField(p, 'Height', () => s.h, (v) => (s.h = v), lo, LIMITS.heightMax, 0.25);
     this.numberField(p, 'Above ground', () => s.up, (v) => (s.up = v), 0, LIMITS.boxUp, 0.25);
-    this.rangeField(p, 'Flow reach', 'How far it flows on level ground. It goes on wherever it runs down a step. 0 keeps it a block', s.reach, LIMITS.springReach, 0.5, 'm', (v) => (s.reach = v), true);
+    this.rangeField(p, 'Flow reach', 'Above 0: how far it spreads on level ground; more also makes its streams wider. Below 0 it only runs downhill and never spreads, and the lower, the thinner the stream. 0 keeps it a block', s.reach, LIMITS.springReach, 0.5, 'm', (v) => (s.reach = v), true, LIMITS.springThin);
     this.rangeField(p, 'Flow speed', 'How fast it finds a new way when something breaks', s.speed, LIMITS.springSpeed, 0.5, 'm/s', (v) => (s.speed = v), true, 0.5);
     this.percentField(p, 'Clarity', 'How far you can see into it', s.clarity, (v) => (s.clarity = v));
     this.waterLookFields(p, s, FLOW_RES);

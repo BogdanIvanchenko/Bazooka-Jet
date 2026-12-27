@@ -38,6 +38,7 @@ export class Water {
     void main() {
       gl_FragColor = vec4(textureLod(tMap, vUv, 0.0).rgb, 1.0);
       gl_FragDepth = textureLod(tDepth, vUv, 0.0).r; // for what is drawn on top afterwards
+      if (textureLod(tMap, vUv, 0.0).a < -0.5) return; // the inside of a hill that is cut open
       vec3 to = mat3(uWorld) * viewPos(vUv);
       float end = length(to);
       vec3 dir = to / end;

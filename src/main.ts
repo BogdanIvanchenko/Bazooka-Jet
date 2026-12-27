@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cut } from './cutaway';
+import { bedrock, cut } from './cutaway';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
@@ -41,7 +41,7 @@ let shadowReach = 22;
 const lighting = new Lighting(scene);
 const post = new Post(renderer);
 const muzzleLight = new THREE.PointLight(0xffb050, 0, 7, 1.5);
-scene.add(muzzleLight);
+scene.add(muzzleLight, bedrock);
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
@@ -437,14 +437,16 @@ const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
 function respawn(at: THREE.Vector3) {
   player.root.position.copy(at);
   camFocus.set(at.x, level.terrain.under(at.x, at.z, at.y + 0.5), at.z);
-  cut.r.value = treeCut.r.value = 0;
+  cut.r.value = cut.cap.value = treeCut.r.value = 0;
+  bedrock.visible = false;
   motor.reset();
   for (const g of guns) g.refill();
   nadeCooldown = 0;
 }
 
 function setMode(m: Mode) {
-  cut.r.value = treeCut.r.value = 0;
+  cut.r.value = cut.cap.value = treeCut.r.value = 0;
+  bedrock.visible = false;
   mode = m;
   const edit = m === 'edit';
   document.body.classList.toggle('editing', edit);
@@ -744,7 +746,8 @@ const GUN_HEIGHT = [1.4, 0.95, 0.5]; // above the feet: standing, crouching, lyi
 let inTunnel = false;
 let covered = false; // a bridge, a hill or a wall would hide the player
 
-const CUT_RADIUS = 9; // metres of a tunnel that can be seen around the player, or of a hill that the camera is in
+const CUT_RADIUS = 9; // metres of a hill that the camera is in that open around the line to the player
+const TUNNEL_CUT = [2.4, 6]; // the same in a tunnel: at its mouth, and deep inside
 const COVER_CUT = 2.4; // the same below a bridge, and behind hills and walls
 const TREE_CUT = 1.7; // and behind trees
 /** Opens the view into the tunnel the player is in, or to the player behind a bridge, hill or wall, and closes it again outside. */
@@ -766,8 +769,16 @@ function updateCut(dt: number, pos: THREE.Vector3) {
   if (!leafy && treeCut.r.value < 0.1) treeCut.r.value = 0;
   const y = Math.min(roof - 0.01, pos.y + 2.2), open = inTunnel || covered;
   if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
-  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? CUT_RADIUS : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, 8, dt);
+  // the further in, the more of the tunnel can be seen
+  let deep = 0;
+  if (inTunnel) for (let k = 0; k < 24; k++) {
+    const a = (k * Math.PI) / 4, r = 1.5 + 1.5 * (k >> 3), p = new THREE.Vector3(pos.x + Math.cos(a) * r, pos.y + 1, pos.z + Math.sin(a) * r);
+    if (level.terrain.solid(p) || level.terrain.ceiling(p.x, p.z, 0.1, p.y) < Infinity) deep += 1 / 24;
+  }
+  cut.r.value = THREE.MathUtils.damp(cut.r.value, inTunnel ? THREE.MathUtils.lerp(TUNNEL_CUT[0], TUNNEL_CUT[1], deep ** 2) : covered ? (level.terrain.solid(camera.position) ? CUT_RADIUS : COVER_CUT) : 0, inTunnel ? 3 : 8, dt);
   if (!open && cut.r.value < 0.3) cut.r.value = 0;
+  cut.cap.value = Number(cut.r.value > 0 && (inTunnel || !level.terrain.solid(camera.position)));
+  bedrock.visible = cut.cap.value > 0;
   cut.at.value.copy(pos).y += 1;
 }
 
@@ -794,8 +805,8 @@ function aimPoint(): THREE.Vector3 {
   let best = Math.min(200, level.raycastStatic(origin, direction, 200));
   if (covered && direction.y < 0) {
     // the same through the smaller opening in a bridge, hill or wall
-    const p = origin.clone().addScaledVector(direction, best), axis = new THREE.Line3(cut.at.value, camera.position);
-    if (p.y > cut.y.value && axis.closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < cut.r.value * 0.9) {
+    const p = origin.clone().addScaledVector(direction, best), axis = new THREE.Line3(cut.at.value, camera.position), k = axis.closestPointToPointParameter(p, true);
+    if (p.y > cut.y.value && axis.at(k, new THREE.Vector3()).distanceTo(p) < cut.r.value * (1 - k) * 0.9) {
       origin.addScaledVector(direction, (cut.y.value - origin.y) / direction.y);
       best = Math.min(200, level.raycastStatic(origin, direction, 200));
     }

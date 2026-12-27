@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cutaway } from './cutaway';
 import { hash3 } from './voxel';
 import { bounced } from './light';
 
@@ -195,7 +196,7 @@ export class Spray {
   private readonly lists: Record<string, Drop[]> = {};
 
   constructor(scene: THREE.Scene) {
-    this.mesh = new THREE.Mesh(cubes(), dropMaterial());
+    this.mesh = new THREE.Mesh(cubes(), cutaway(dropMaterial(), 'drops'));
     this.mesh.frustumCulled = this.mesh.visible = false;
     scene.add(this.mesh);
   }

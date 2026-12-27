@@ -133,6 +133,9 @@ ground. If it touches no ground any more it would fall: its outline turns red an
 softness* and a texture. Drag a dot to move a point, a small dot to add one, and Shift+click a dot to remove it. Across, a path is level; along
 the way it follows the ground without its bumps. It runs on the ground below a bridge, or over the bridge once that is baked.
 
+Bridges and rocks can have a *Texture* of their own (see *Textures* below, without *Displacement*); the ground under them keeps its colours. Baking turns it into
+a painted area, which also colours the ground below.
+
 **Baking.** *Bake into the ground* makes selected paths, bridges or rocks part of the sculpted ground. The opening under a bridge stays. *Raise*,
 *Lower*, *Smooth* and *Flat* then shape its top and *Hole* cuts through it, but the brushes don't reach what is under it. Only Undo turns it back.
 
@@ -213,9 +216,11 @@ Fires light what is around them, sway in the wind and go out when water reaches 
 They count as lanterns for shadows (the 4 nearest cast them). A level holds up to 16.
 
 **Water block.** A cube of 1 m by default, which never runs dry. Water flows from it over the ground up to its *Flow reach*, and
-starts anew wherever it runs down a step, so it can go on downhill. It flows around walls and targets, and finds a new way
+starts anew wherever it runs down a step, so it can go on downhill. Down a slope or over an edge it runs as a stream about as wide as its
+block, and spreads only where the ground gets level. It flows around walls and targets, and finds a new way
 when they or the ground are shot away. It slows players down and carries them along; blocks deeper than 1.1 m lift them up.
-*Flow reach* 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
+*Flow reach* goes from -15 to 45 m. The higher, the farther it spreads and the wider its streams. Below 0 it only runs downhill and never
+spreads, and the lower, the thinner the stream. 0 keeps it a still block, *Above ground* makes a waterfall. A level holds up to 16.
 
 **Textures.** Walls, targets and selected ground (rectangle or lasso) have a *Texture*: noise per voxel in 2 to 4 colours. Start from
 a ready one, or set the colours, *Patch size*, *Grain* (how much single voxels differ), *Colour blur*, *Blend* (how much of what is
@@ -285,7 +290,8 @@ exported level to change it.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
-  player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
+  player is in one, `src/cutaway.ts` hides the ground between the camera and the player: a round window that grows from 2.4 m at the mouth
+  to 6 m inside (`TUNNEL_CUT`). The inside of what is cut open is dark, so nothing behind it shows. A wall over a tunnel keeps the
   ground under it from breaking.
 - **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
   replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
@@ -302,6 +308,7 @@ exported level to change it.
   topmost surface every 25 cm, for where they land and what gets covered.
 - **Fire**: `src/fire.ts`, cubes that the shader moves.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
+  `course()` finds the way down from every block, and only the cells along it take water until it spreads at the end.
   It is drawn as boxes that the shader moves.
 - **Textures**: `src/paint.ts`, the same noise in the shader (whole walls) and in code (everything else). Keep both alike.
 - **Walls**: `src/wall.ts`. A wall is a plain box until it is hit; then only the damaged

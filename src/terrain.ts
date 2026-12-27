@@ -17,6 +17,7 @@ import { GROUND_MAX, GROUND_MIN, Sculpt, brushWeight, type Brush } from './sculp
  */
 export const ROCK_DEPTH = 1.5;
 const ROCK = { ...GROUNDS.Rocks, seed: 0 };
+const NO_SKIN = 1e6;
 const CARVE_NEAR = 3; // this close to a tunnel, blasts cut out pockets instead of making the ground sink, metres
 const DEEP_BLAST = ROCK_DEPTH + 0.1; // a blast with more ground than this above it went off in a hole someone drilled, not in a pit
 const DIG_SQUASH = 0.5; // craters are this much flatter than the blast that made them
@@ -56,6 +57,8 @@ export class Terrain {
   /** Grass on the ground, see layTurf(), and for every column the height of the ground there or beside it, whatever is lower, and that under a bridge. */
   turf: { paint: Uint8Array<ArrayBuffer>; tops: Uint16Array<ArrayBuffer> } | null = null;
   private readonly caves = new Map<number, Gaps>();
+  /** If a bridge has a texture, four numbers for every column: `own` (0–1), its colour (0xrrggbb), and from what height up it has it. */
+  skin: Float32Array<ArrayBuffer> | null = null;
   /** Columns with a bridge over them. */
   private readonly bridged = new Set<number>();
   /** Works out the height of one column again, as long as nothing but the sculpting changed; NaN if there is a baked bridge. */
@@ -175,7 +178,8 @@ export class Terrain {
       else all.delete(i);
     }
     if (!def.holes?.length && !def.bridges?.length && !all.size) return;
-    addBridges(def.bridges ?? [], this.h, this.half, def.res, this.n, limit, all);
+    this.skin = null;
+    addBridges(def.bridges ?? [], this.h, this.half, def.res, this.n, limit, all, def.bridges?.some((b) => b.tex) ? (d, i, from) => this.laySkin(d.tex, i, from) : undefined);
     if (def.bridges?.length || all.size) this.flat = false;
     for (const i of all.keys()) this.bridged.add(i);
     for (const [i, gaps] of holeGaps(def.holes ?? [], this.half, def.res, this.n, this.h)) {
@@ -370,6 +374,23 @@ export class Terrain {
     return Terrain.lastAreas.h;
   }
 
+  /** Gives a column of a bridge its colour, but not the ground under it. */
+  private laySkin(t: TextureDef | undefined, i: number, from: number) {
+    const { n, cell: c } = this;
+    if (!this.skin) {
+      this.skin = new Float32Array(4 * n * n);
+      for (let k = 0; k < n * n; k++) {
+        this.skin[4 * k] = this.own ? this.own[k] / 255 : 0;
+        this.skin[4 * k + 2] = NO_SKIN;
+      }
+    }
+    this.skin[4 * i + 2] = t ? from : NO_SKIN;
+    if (!t) return;
+    const rgb = paintColor(t, paintNoise(t, ((i % n) + 0.5) * c - this.half, 0, (Math.floor(i / n) + 0.5) * c - this.half, { x: c, y: c, z: c }));
+    const p = this.paint, under = p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : [74, 77, 83];
+    this.skin[4 * i + 1] = under.reduce((sum, u, k) => sum * 256 + Math.round(u + (((rgb >> (16 - 8 * k)) & 255) - u) * t.blend), 0);
+  }
+
   /** Lays a texture on the ground: its colours, and its relief. Fades out in single voxels where the area does. */
   private layPaint(t: TextureDef, m: Mask) {
     const n = this.n, c = this.cell, cell = { x: c, y: c, z: c };
@@ -501,6 +522,7 @@ export class Terrain {
     const t = new Terrain(this.half * 2, { res: this.def.res, areas: [] }, null);
     t.h.set(this.h);
     t.paint = this.paint;
+    t.skin = this.skin;
     t.flat = false;
     // highest the ground may stay: a rim of 1 m, then rising 1 m every 2 m away from the tunnel
     const n = this.n, cap = new Float32Array(n * n).fill(Infinity);
@@ -663,7 +685,8 @@ export class Terrain {
     for (let y = top - c / 2; y > Math.max(low, GROUND_MIN - 1); y -= c) {
       if (!gone(y)) continue;
       const shade = 0.8 + 0.4 * Math.random();
-      const deep = y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : this.turfAt(i, y);
+      const skin = this.skin && y > this.skin[4 * i + 2] ? this.skin[4 * i + 1] : -1;
+      const deep = skin >= 0 ? skin : y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127) ? paintColor(ROCK, Math.random()) : this.turfAt(i, y);
       const p = this.paint, own = deep >= 0 ? [deep >> 16, (deep >> 8) & 255, deep & 255] : p && p[4 * i + 3] > 127 ? [p[4 * i], p[4 * i + 1], p[4 * i + 2]] : null;
       const [R, G, B] = own ?? (y > base - c ? [74, 77, 83] : [96, 84, 70]);
       for (let e = 0; e < 2; e++)
@@ -1282,7 +1305,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uStones: { value: new THREE.Vector4() }, uStoneColor: { value: new THREE.Color() }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uStones: { value: new THREE.Vector4() }, uStoneColor: { value: new THREE.Color() }, uOwn: { value: null as THREE.Texture | null }, uSkin: { value: 0 }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1298,7 +1321,7 @@ export function groundMaterial(map: THREE.Texture) {
         ${PAINT}
         ${STONES}
         uniform sampler2D uTurf, uTops; uniform vec3 uTurfK; // grass: how deep, up to where, over how much it fades
-        uniform sampler2D uOwn; uniform vec3 uRock[${ROCK.colors.length}];
+        uniform sampler2D uOwn; uniform int uSkin; uniform vec3 uRock[${ROCK.colors.length}];
         float gridLine(vec2 p) {
           vec2 d = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), 1e-5);
           return 1.0 - min(min(d.x, d.y), 1.0);
@@ -1352,6 +1375,22 @@ export function groundMaterial(map: THREE.Texture) {
             float own = uPainted > 0 ? texelFetch(uOwn, clamp(ivec2(c.xz), ivec2(0), ivec2(uPainted - 1)), 0).r : 0.0;
             diffuseColor.rgb = mix(rock * (vN.y < 0.5 ? 0.88 : 1.0), diffuseColor.rgb, own);
           }
+        }
+        if (uSkin > 0 && max(abs(vP.x), abs(vP.z)) < uHalf + 0.001) {
+          // bridges with a texture, whose sides show the pattern of the top behind them
+          vec3 c = floor((vP - vN * uCell * 0.5 + vec3(uHalf, 0.0, uHalf)) / uCell + 0.001);
+          ivec2 last = ivec2(int(uHalf * 2.0 / uCell + 0.5) - 1);
+          float y = (c.y + 0.5) * uCell;
+          vec4 s = texelFetch(uOwn, clamp(ivec2(c.xz), ivec2(0), last), 0);
+          if (y > s.b) {
+            if (vN.y < 0.5) {
+              vec4 q = texelFetch(uOwn, clamp(ivec2(c.xz - vN.xz * abs(mod(c.y, 16.0) - 8.0)), ivec2(0), last), 0);
+              if (q.b < ${NO_SKIN.toFixed(1)}) s.g = q.g;
+            }
+            vec3 rgb = vec3(floor(s.g / 65536.0), mod(floor(s.g / 256.0), 256.0), mod(s.g, 256.0)) / 255.0;
+            rgb = mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, rgb));
+            diffuseColor.rgb = rgb * (vN.y < 0.5 ? 0.88 : 1.0);
+          }
         }`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         if (vN.y > 0.5) {
@@ -1366,5 +1405,5 @@ export function groundMaterial(map: THREE.Texture) {
           }
         }`);
   };
-  return { mat: cutaway(mat, 'ground'), uniforms };
+  return { mat: cutaway(mat, 'ground', undefined, true), uniforms };
 }
