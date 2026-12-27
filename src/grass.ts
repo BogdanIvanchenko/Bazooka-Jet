@@ -40,7 +40,11 @@ const BODY = 1.6;
 const STEP = 1 / 60; // seconds
 const LOW = 0.6; // height of the shadow blades at most, metres: else tall grass would swallow a flashlight, which is held at 1.3 m
 const SHADE = [8, 13]; // metres from a flashlight: where the shadows of grass get fewer, and where they end
-const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]]; // x, z, height
+/** Where the four blades of a tuft grow, for a tuft 1 m wide. */
+export const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]]; // x, z, height
+
+/** For a blade that has no ground to grow on: it isn't drawn. */
+export const BARE = 1000;
 
 /**
  * Four blades of grass, 1 m high. The first `shade` indices are flat blades that only shadow maps
@@ -48,7 +52,7 @@ const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05
  * from the middle of a blade to a corner, for blades 1 m thick.
  */
 function tuft(): { geo: THREE.BufferGeometry; shade: number } {
-  const pos: number[] = [], nor: number[] = [], col: number[] = [], wide: number[] = [], ind: number[] = [];
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], wide: number[] = [], ind: number[] = [], which: number[] = [];
   BLADES.forEach(([x, z, h], b) => {
     const v = pos.length / 3, dx = Math.cos(b * 0.8) / 2, dz = Math.sin(b * 0.8) / 2;
     for (const [y, w] of [[0, 1], [h * 0.55, 1], [h, 0.7]])
@@ -59,6 +63,7 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
         col.push(1, 1, 1);
       }
     for (const k of [v, v + 2]) ind.push(k, k + 1, k + 3, k, k + 3, k + 2);
+    while (which.length < pos.length / 3) which.push(b);
   });
   const shade = ind.length;
   BLADES.forEach(([x, z, h], b) => {
@@ -82,12 +87,14 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
       face([[1, y0, -1], [-1, y0, -1], [-1, y1, -1], [1, y1, -1]], [0, 0, -1]);
       face([[-1, y1, 1], [1, y1, 1], [1, y1, -1], [-1, y1, -1]], [0, 1, 0]);
     }
+    while (which.length < pos.length / 3) which.push(b);
   });
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setAttribute('aWide', new THREE.Float32BufferAttribute(wide, 2));
+  geo.setAttribute('aBlade', new THREE.Float32BufferAttribute(which, 1));
   geo.setIndex(ind);
   geo.setDrawRange(shade, Infinity);
   return { geo, shade };
@@ -110,7 +117,7 @@ export class GrassMotion {
   constructor() {
     this.mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase });
-      s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway, aThick; attribute vec2 aPush, aWide;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+      s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway, aThick, aBlade; attribute vec2 aPush, aWide; attribute vec4 aFoot;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
         transformed.xz += aWide * aThick;
         vec2 root = instanceMatrix[3].xz, dir = uBreeze.xy;
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
@@ -121,12 +128,15 @@ export class GrassMotion {
         vec2 off = lean / max(length(lean), 1e-4) * sin(angle) * tall;
         transformed.x += dot(off, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);
         transformed.z += dot(off, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
-        transformed.y *= cos(angle);`);
+        // every blade stands on the ground right below it
+        float foot = aFoot[int(aBlade + 0.5)] / length(instanceMatrix[1].xyz);
+        transformed.y = transformed.y * cos(angle) + foot;
+        if (aFoot[int(aBlade + 0.5)] > ${(BARE / 2).toFixed(1)}) transformed = vec3(0.0);`);
     };
     const bend = this.mat.onBeforeCompile;
     this.depthMat.onBeforeCompile = (s, r) => {
       bend.call(this.mat, s, r);
-      s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y *= min(1.0, ${LOW} / length(instanceMatrix[1].xyz));\n#include <project_vertex>`);
+      s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y = foot + (transformed.y - foot) * min(1.0, ${LOW} / length(instanceMatrix[1].xyz));\n#include <project_vertex>`);
     };
     this.depthMat.customProgramCacheKey = () => 'grass-depth';
     cutaway(this.mat, 'grass');
@@ -136,6 +146,7 @@ export class GrassMotion {
   field(n: number): THREE.InstancedMesh {
     const { geo, shade } = this.tuft, m = new THREE.InstancedMesh(geo.clone(), this.mat, n);
     m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
+    m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
     m.customDepthMaterial = this.depthMat;
     // only the flashlight gets it, not the sun and other lights

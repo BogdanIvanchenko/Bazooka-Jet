@@ -420,6 +420,7 @@ export class Terrain {
     const { h, caves } = openColumn(top, gaps), old = this.caves.get(i);
     if (h === this.h[i] && sameGaps(caves ?? undefined, old)) return false;
     this.h[i] = h;
+    this.mark(i);
     if (caves) this.caves.set(i, caves);
     else this.caves.delete(i);
     this.flat = false;
@@ -554,6 +555,19 @@ export class Terrain {
         hi = Math.max(hi, c[c.length - 1]);
       }
     return lo < Infinity ? [lo, hi] : null;
+  }
+
+  private broke: [number, number, number, number] | null = null; // columns that changed in play
+  private mark(i: number) {
+    const x = i % this.n, z = Math.floor(i / this.n), b = this.broke;
+    if (!b) this.broke = [x, x, z, z];
+    else this.broke = [Math.min(b[0], x), Math.max(b[1], x), Math.min(b[2], z), Math.max(b[3], z)];
+  }
+  /** Where the ground broke since the last call (metres: x from–to, z from–to), or null. */
+  takeBroken(): number[] | null {
+    const b = this.broke, at = (v: number) => v * this.cell - this.half;
+    this.broke = null;
+    return b && [at(b[0]), at(b[1] + 1), at(b[2]), at(b[3] + 1)];
   }
 
   /** After damage, once per frame: lets cut-off ground fall. */
@@ -850,6 +864,7 @@ export class Terrain {
     }
     if (v === this.h[i]) return false;
     this.h[i] = v;
+    this.mark(i);
     this.flat = false;
     return true;
   }
@@ -877,6 +892,7 @@ export class Terrain {
     }
     this.damage = this.keep = null;
     this.fallen.length = 0;
+    this.broke = null;
     this.loose = false;
   }
 

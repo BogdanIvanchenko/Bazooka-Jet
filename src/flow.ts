@@ -375,9 +375,9 @@ export class Flow {
           if (bare.some(({ next, c }) => !next.some((o) => o.fall >= s.fall - 0.3 && o.floor < s.fall) && open(c, (s.head + s.fall) / 2)))
             for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) {
               const m = Math.min(40, Math.ceil((s.fall - s.head) / (v * 4)));
-              for (let q = 0; q < m; q++) put(2, s.s, v, x0 + (a + 0.5) * v, s.head, z0 + (b + 0.5) * v, s.fall, 9, 0, 0, 0, (q + hash3(s.c, a, b)) / m);
+              for (let q = 0; q < m; q++) put(2, s.s, v, x0 + (a + 0.5) * v, s.head, z0 + (b + 0.5) * v, s.fall, 9, 0, s.dx, s.dz, (q + hash3(s.c, a, b)) / m);
             }
-          emit(drops, spring, x0 + C / 2, s.head, z0 + C / 2, 0, 0, 7, 1 + Math.min(1.5, (s.fall - s.head) * 0.3), s.c);
+          emit(drops, spring, x0 + C / 2, s.head, z0 + C / 2, 0, 0, 1 + 6 * Math.min(1, (s.fall - s.head) / 0.8), 1 + Math.min(1.5, (s.fall - s.head) * 0.3), s.c); // hardly any where it only runs down a step
         } else if (!sink && !s.src) {
           const out = bare.find(({ next }) => !next.length);
           if (out) emit(drops, spring, x0 + C / 2, s.head, z0 + C / 2, -out.dx, -out.dz, 1.2, 0.7, s.c);
@@ -449,10 +449,14 @@ function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMa
           tone = n * 0.9 + 0.1 * foamHash(cell + aA.y);
           foam = n > 0.8 && look.z > 0.0 ? 0.35 : 0.0;
         } else if (aB.z < 2.5) {
-          float tall = aA.w - aA.y, way = aC.w + time * 4.5 / tall, turn = floor(way), down = fract(way);
+          // off a high edge they fall; down the small steps of a slope they tumble along with the water, long enough to be followed by eye
+          float tall = aA.w - aA.y, fall = smoothstep(0.4, 1.2, tall), far = length(aC.yz) * 0.8 * (1.0 - fall);
+          float way = aC.w + time / max(tall / 4.5, mix(0.8 / (0.4 + 0.6 * pace), 0.25, fall)), turn = floor(way), down = fract(way);
           vec2 r = vec2(foamHash(cell + turn * 0.37 + aC.w * 31.0), foamHash(cell.yx + turn * 0.71 + aC.w * 17.0));
-          vec3 at = vec3(aA.x, aA.w - down * tall, aA.z) + vec3(r.x - 0.5, 0.0, r.y - 0.5) * v * (0.7 + 1.6 * down);
-          float size = v * (0.6 + 0.6 * r.y);
+          vec3 at = vec3(aA.x, aA.w - down * tall * max(1.0, far * 4.0), aA.z) + vec3(r.x - 0.5, 0.0, r.y - 0.5) * v * (0.7 + 1.6 * down);
+          at += vec3(aC.y, 0.0, aC.z) * far * (down - 0.3) + vec3(0.0, (1.0 - fall) * v * (0.3 + 2.0 * r.x) * 4.0 * down * (1.0 - down), 0.0);
+          // they grow and shrink, so that none pops up or vanishes
+          float size = v * (0.6 + 0.6 * r.y) * smoothstep(0.0, 0.2, down) * (1.0 - smoothstep(0.75, 1.0, down));
           transformed = at + position * vec3(size, size * (1.4 + 1.6 * r.x), size);
           tone = 0.4 + 0.6 * r.x;
           foam = r.x + 0.35 * down < 0.75 * look.z ? 0.9 : 0.0;
@@ -464,7 +468,7 @@ function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMa
         vec3 deep = tint.rgb * 0.62, light = mix(tint.rgb * 1.45, vec3(1.0), 0.07);
         vWater = vec4(mix(mix(deep, light, tone), white.rgb * (0.9 + 0.1 * foamHash(cell + 3.0)), foam), min(1.0, tint.a + foam * 0.5));
         vWaterP = transformed;
-        vWaterK = vec3(v, aB.z, foam);`);
+        vWaterK = vec3(v, aB.z, mix(0.4, 4.5, smoothstep(0.4, 1.2, aA.w - aA.y))); // the last: how fast a waterfall runs`);
     s.fragmentShader = `varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK; uniform float uWaterTime;
       float sideHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       ${s.fragmentShader}`.replace('#include <color_fragment>', `
@@ -473,7 +477,7 @@ function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMa
           // tall sides are voxels on top of each other; those of a waterfall run down
           vec3 N = normalize(cross(dFdx(vWaterP), dFdy(vWaterP)));
           if (abs(N.y) < 0.5) {
-            float y = floor(vWaterP.y / vWaterK.x + (vWaterK.y > 2.5 ? uWaterTime * 4.5 / vWaterK.x : 0.0));
+            float y = floor(vWaterP.y / vWaterK.x + (vWaterK.y > 2.5 ? uWaterTime * vWaterK.z / vWaterK.x : 0.0));
             float u = floor(dot(vWaterP.xz, abs(N.zx)) / vWaterK.x + 0.01);
             diffuseColor.rgb *= 0.75 + 0.45 * floor(sideHash(vec2(u, y)) * 4.0) / 3.0;
           }

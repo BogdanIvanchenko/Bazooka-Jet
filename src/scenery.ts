@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GrassMotion, type Tuft, type Walker } from './grass';
+import { BARE, BLADES, GrassMotion, type Tuft, type Walker } from './grass';
 import type { LevelData } from './leveldata';
 import type { Beam } from './light';
 import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
@@ -161,6 +161,8 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
 }
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
+const HANG = 0.35; // metres the ground under a blade of grass may be higher or lower than under the middle of its tuft
+
 const NONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 /** Everything that was painted or drawn on the ground: rocks, grass and walls. Grass is only for the eye. */
@@ -181,6 +183,7 @@ export class Scenery {
   private readonly motion = new GrassMotion();
   private readonly grassMat = this.motion.mat;
   private reach = 0; // of characters in the grass, the longest
+  private sea = -Infinity; // level of the water, which grass doesn't grow in
 
   constructor(scene: THREE.Scene, private readonly mat: THREE.Material) {
     scene.add(this.group);
@@ -202,6 +205,7 @@ export class Scenery {
     this.clear();
     this.version++;
     const res = d.objectRes, v = 1 / res, half = terrain.half, taken = new Set<number>();
+    this.sea = d.water?.level ?? -Infinity;
     const put = (p: VoxelPiece) => {
       this.pieces.push(p);
       for (let b = Math.floor(p.box.min.z / TILE); b <= Math.floor(p.box.max.z / TILE); b++)
@@ -293,6 +297,7 @@ export class Scenery {
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);
         else this.tufts.set(k, [t]);
+        this.root(t, terrain);
       });
       mesh.geometry.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
       mesh.geometry.setAttribute('aThick', new THREE.InstancedBufferAttribute(thick, 1));
@@ -303,15 +308,42 @@ export class Scenery {
     }
   }
 
+  /** Puts each blade of a tuft on the ground below it. Those over an edge, a cliff or water are left out. */
+  private root(t: Tuft, terrain: Terrain) {
+    const foot = t.mesh.geometry.getAttribute('aFoot') as THREE.InstancedBufferAttribute, m = t.mesh.instanceMatrix.array, o = 16 * t.i, e = Math.min(0.1, t.def.wide / 2);
+    BLADES.forEach(([bx, bz], b) => {
+      const x = t.x + m[o] * bx + m[o + 8] * bz, z = t.z + m[o + 2] * bx + m[o + 10] * bz, [low, high] = terrain.range(x - e, x + e, z - e, z + e);
+      const grows = low >= t.y - HANG && high <= t.y + HANG && low > this.sea - 0.1;
+      foot.array[4 * t.i + b] = grows ? low - t.y : BARE;
+    });
+    foot.needsUpdate = true;
+  }
+
+  /** The ground broke in a rectangle: blades that stood on it are gone. */
+  uproot([x0, x1, z0, z1]: number[], terrain: Terrain) {
+    for (const t of this.tuftsNear((x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2 + 0.5)) if (t.x > x0 - 0.5 && t.x < x1 + 0.5 && t.z > z0 - 0.5 && t.z < z1 + 0.5) {
+      const m = t.mesh.instanceMatrix.array, gone = !m[16 * t.i + 5];
+      if (gone) continue;
+      if (terrain.at(t.x, t.z) < t.y - HANG) {
+        t.mesh.setMatrixAt(t.i, NONE);
+        t.mesh.instanceMatrix.needsUpdate = true;
+      } else this.root(t, terrain);
+    }
+  }
+
   /** The ground changed in a rectangle: grass goes along with it. True if there are other things, which have to be built again. */
   reground([x0, x1, z0, z1]: number[], terrain: Terrain): boolean {
     const p = new THREE.Vector3();
-    for (const t of this.tuftsNear((x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2)) {
+    for (const t of this.tuftsNear((x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2 + 0.5)) {
       const y = terrain.at(t.x, t.z);
-      if (y === t.y) continue;
+      if (y === t.y) {
+        this.root(t, terrain);
+        continue;
+      }
       t.y = y;
       t.mesh.instanceMatrix.array[16 * t.i + 13] = y - 0.02;
       t.mesh.instanceMatrix.needsUpdate = true;
+      this.root(t, terrain);
       const s = t.mesh.boundingSphere!;
       s.radius = Math.max(s.radius, s.center.distanceTo(p.set(t.x, y, t.z)) + 2);
     }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BODY, DEEP, STEP, type Level } from './level';
+import { BODY, CLIMB, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
 
 export const MOVE = {
@@ -57,11 +57,16 @@ export class Motor {
 
   /** Can the body go to (x, z)? Someone already touching a ledge may still slide off it. */
   private free(x: number, z: number, pos: THREE.Vector3): boolean {
-    const r = PLAYER_RADIUS;
+    const r = PLAYER_RADIUS, { tall, climb } = this;
     // into deep water: only for someone who is in it already
     if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
-    if (!this.level.blocked(x, z, r, pos.y, this.tall)) return true;
-    return this.level.blocked(pos.x, pos.z, r, pos.y, this.tall) && !this.level.blocked(x, z, r * 0.6, pos.y, this.tall);
+    if (!this.level.blocked(x, z, r, pos.y, tall, climb)) return true;
+    return this.level.blocked(pos.x, pos.z, r, pos.y, tall, climb) && !this.level.blocked(x, z, r * 0.6, pos.y, tall, climb);
+  }
+
+  /** How high a step of the ground may be. In the air it is less, so that jumps don't reach higher. */
+  private get climb() {
+    return this.grounded ? CLIMB : STEP;
   }
 
   private get tall() {
@@ -195,10 +200,10 @@ export class Motor {
     pos.z = THREE.MathUtils.clamp(pos.z, -lim, lim);
 
     // vertical: gravity, landing on floor / cover / targets, walking off edges
-    const ground = this.level.groundAt(pos.x, pos.z, r * 0.6, pos.y);
+    const ground = this.level.groundAt(pos.x, pos.z, r * 0.6, pos.y, this.climb);
     this.stepped = 0;
     if (this.grounded) {
-      if (ground < pos.y - STEP - 1e-3) {
+      if (ground < pos.y - CLIMB - 1e-3) {
         this.grounded = false;
         this.vy = 0;
       } else {

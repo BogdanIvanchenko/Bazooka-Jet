@@ -23,6 +23,8 @@ const TRIM_MIN_HEIGHT = 0.6;
 export const hasTrim = (d: WallDef) => d.trim !== false && d.h >= TRIM_MIN_HEIGHT && d.glow?.style !== 'all' && !d.tex?.relief;
 /** Highest ledge a player walks up without jumping, metres. */
 export const STEP = 0.25;
+/** The same for the ground itself and painted rocks, while on foot: rough slopes shouldn't stop anyone. */
+export const CLIMB = 0.55;
 /** Room a player needs above their feet, metres. */
 export const BODY = 1.6;
 
@@ -494,6 +496,8 @@ export class Level {
     }
     if (this.terrainHit) this.ground.sync(this.terrain, !this.data.border);
     this.terrainHit = false;
+    const broke = this.terrain.takeBroken();
+    if (broke) this.scenery.uproot(broke, this.terrain);
     if (fallen.length) {
       this.flow.invalidate();
       this.banks.invalidate();
@@ -523,27 +527,27 @@ export class Level {
   /**
    * True if a body of height `tall` standing at height `feet` with its circle at (x,z) overlaps
    * higher ground, walls, cover or a target's voxels. Anything lower than feet + STEP is
-   * stepped over (or stood on), so jumping clears cover.
+   * stepped over (or stood on), so jumping clears cover. `climb` is the same for ground and rocks.
    */
-  blocked(x: number, z: number, r: number, feet = 0, tall = BODY): boolean {
+  blocked(x: number, z: number, r: number, feet = 0, tall = BODY, climb = STEP): boolean {
     let head = feet + tall;
-    if (this.terrain.hollow) head += Math.max(0, this.terrain.highest(x, z, r * 0.6, feet + STEP) - feet); // stepping up needs headroom
-    if (this.terrain.blocks(x, z, r, feet + STEP, head)) return true;
+    if (this.terrain.hollow) head += Math.max(0, this.terrain.highest(x, z, r * 0.6, feet + climb) - feet); // stepping up needs headroom
+    if (this.terrain.blocks(x, z, r, feet + climb, head)) return true;
     for (const s of this.solids)
       if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
-    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
+    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + (p.from.patch === undefined ? STEP : climb), feet + tall)) return true;
     for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
     for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
     return false;
   }
 
-  /** Height of the highest surface under a circle that is no higher than feet + STEP. */
-  groundAt(x: number, z: number, r: number, feet: number): number {
-    let g = this.terrain.highest(x, z, r, feet + STEP);
+  /** Height of the highest surface under a circle that is no higher than feet + STEP, or `climb` for ground and rocks. */
+  groundAt(x: number, z: number, r: number, feet: number, climb = STEP): number {
+    let g = this.terrain.highest(x, z, r, feet + climb);
     if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
     for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
     for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
-    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + STEP));
+    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined ? STEP : climb)));
     for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
     const w = this.data.water;
     if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));

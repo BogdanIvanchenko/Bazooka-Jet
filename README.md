@@ -93,8 +93,8 @@ level, and once more returns to the editor with the level undamaged.
 **Ground.** Each raised or dug area stays editable: click it to select it again. Overlapping
 areas add up. A lasso area is soft: it rises or falls gradually from its edge to its
 middle. *Softness* sets how gradually (0 = a cliff; rectangles start there), and *Smoothing*
-how much detail a lasso outline keeps. Players walk up steps of 25 cm or less and have to jump
-higher ones.
+how much detail a lasso outline keeps. Players walk up steps of the ground and painted rocks
+of 55 cm or less, and of 25 cm for walls and targets. They have to jump higher ones.
 
 **Sculpting.** The brush is a sphere with two settings: *Size* (its width, 1–20 m) and *Softness*
 (100 = fades from the middle, 0 = full strength up to the edge). A click changes one layer of
@@ -268,6 +268,7 @@ exported level to change it.
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
+  Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
   player is in one, `src/cutaway.ts` hides the ground above. A wall over a tunnel keeps the
