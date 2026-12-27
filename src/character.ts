@@ -141,7 +141,6 @@ export class Character {
   private shot = 9; // seconds since the last one
   private readonly aimed = { at: new THREE.Vector3(), turn: new THREE.Quaternion() }; // the weapon as it would be aimed
   private still = 0; // seconds it stands around
-  private stillYaw = 0; // facing this way
   private act = 0; // which of the idle animations plays …
   private actTime = 0; // … since when …
   private idleK = 0; // … and how much of it shows
@@ -349,14 +348,10 @@ export class Character {
     this.was = r;
   }
 
-  /** Counts how long nothing happens, and then plays the idle animations in turn. */
+  /** Counts how long nothing happens (looking around with the mouse doesn't matter), and then plays the idle animations in turn. */
   private idle(dt: number, p: Pose) {
-    const turned = Math.abs(Math.atan2(Math.sin(this.yaw - this.stillYaw), Math.cos(this.yaw - this.stillYaw))) > 0.05;
-    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || turned || p.moving || p.air || p.slide || p.low > 0 || this.draw > 0;
-    if (busy) {
-      this.still = 0;
-      this.stillYaw = this.yaw;
-    } else this.still += dt;
+    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || p.moving || p.air || p.slide || p.low > 0 || this.draw > 0;
+    this.still = busy ? 0 : this.still + dt;
     const on = this.still > CONFIG.characters[ROLES[this.role]].idle;
     if (on && this.idleK < 0.01) this.act = this.actTime = 0; // from the first one
     this.idleK += ((on ? 1 : 0) - this.idleK) * (1 - Math.exp(-(on ? 8 : hurry ? 32 : 9) * dt));
