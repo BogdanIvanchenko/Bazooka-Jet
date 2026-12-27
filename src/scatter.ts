@@ -1,18 +1,19 @@
 import * as THREE from 'three';
-import { sampleCurve, type Pt } from './curve';
+import { loopCurve, sampleCurve, type Pt } from './curve';
+import { inside, outline, toSegment } from './outline';
 import { noise } from './paint';
 import { hash3 } from './voxel';
 
 /** Rocks or grass painted on the ground. What grows where depends only on this and what stands in the way. */
 export interface PatchDef {
   kind: 'rock' | 'grass';
-  strokes: Pt[][]; // the ways of the brush: points of curves
-  nodes?: true; // these are few enough to be moved one by one
+  loops?: Pt[][]; // where it grows: points of closed curves; one inside of another is a hole
+  strokes: Pt[][]; // the ways of the brush that are not in `loops` yet
   r: number; // its radius, metres
-  soft: number; // 0–1: how gradually it gets thinner towards the edge
+  soft: number; // 0–1: how gradually it gets thinner towards the edge; at 1 over the distance r
   density: number; // per square metre
   size: number; // of the rocks across, or height of the grass, metres
-  thick: number; // of the blades of grass, metres
+  wide: number; // of the blades of grass, metres
   vary: number; // how much sizes differ, 0–1
   color: string;
   color2: string;
@@ -44,15 +45,15 @@ export interface DesignDef {
   wear: number; // 0–1
 }
 
-export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 80], rockSize: [0.2, 3], grassSize: [0.1, 1.5], thick: [0.01, 0.15], reach: [0.3, 2], pace: [0.5, 6] } as const;
+export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 80], rockSize: [0.2, 3], grassSize: [0.1, 1.5], wide: [0.01, 0.2], reach: [0.3, 2], pace: [0.5, 6] } as const;
 /** How grass reacts to characters, unless it is set otherwise. */
 export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
-export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 400, grass: 40000, wall: 600 } as const;
+export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, loops: 300, loopPoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 400, grass: 40000, wall: 600 } as const;
 
 export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'rock'
-  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, thick: 0.03, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
-  : { kind, r: 2, soft: 0.5, density: 22, size: 0.45, thick: 0.03, vary: 0.6, color: '#3a4d22', color2: '#8c9a4c', sway: 0.4, ...REACT });
+  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
+  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, wide: 0.07, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...REACT });
 export const defaultDesigns = (): DesignDef[] => [
   { kind: 'brick', name: 'Brick', h: 2.4, t: 0.5, size: 0.6, color: '#8a4632', color2: '#a9603f', joint: '#6e675e', wear: 0.2 },
   { kind: 'stone', name: 'Stone', h: 1.6, t: 0.7, size: 0.7, color: '#5d6067', color2: '#8d9096', joint: '#3c3a38', wear: 0.35 },
@@ -69,10 +70,27 @@ export interface Spot {
 
 const ease = (t: number) => t * t * (3 - 2 * t);
 const spots = new WeakMap<PatchDef, { key: string; list: Spot[] }>();
-export const patchKey = (p: PatchDef) => JSON.stringify([p.r, p.soft, p.density, p.size, p.vary, p.seed, p.strokes, p.cuts.length, p.cuts.at(-1)]);
+export const patchKey = (p: PatchDef) => JSON.stringify([p.r, p.soft, p.density, p.size, p.vary, p.seed, p.loops, p.strokes, p.cuts.length, p.cuts.at(-1)]);
 
 /** The way a brush stroke of a patch goes. */
-export const strokeCurve = (p: PatchDef, s: Pt[]): Pt[] => (s.length > 1 ? sampleCurve(s, Math.min(0.5, Math.max(0.2, p.r / 4))) : s);
+const strokeCurve = (p: PatchDef, s: Pt[]): Pt[] => (s.length > 1 ? sampleCurve(s, Math.min(0.5, Math.max(0.2, p.r / 4))) : s);
+
+/** The edges of a patch, as closed lines. */
+export const patchEdges = (p: PatchDef, step = 0.25): Pt[][] => (p.loops ?? []).map((l) => loopCurve(l, step));
+
+/** Turns everything that was painted and erased into the edges of what is left. */
+export function settlePatch(p: PatchDef) {
+  if (!p.strokes.length && !p.cuts.length) return;
+  p.loops = outline({ loops: p.loops ?? [], strokes: p.strokes.map((s) => strokeCurve(p, s)), r: p.r, cuts: p.cuts }).map((l) => l.map(([x, z]): Pt => [Math.round(x * 1000) / 1000, Math.round(z * 1000) / 1000]));
+  p.strokes = [];
+  p.cuts = [];
+}
+
+/** Is something of a patch within r metres? */
+export function patchNear(p: PatchDef, x: number, z: number, r: number): boolean {
+  const near = (s: Pt[], k: number) => s.some((q) => Math.hypot(q[0] - x, q[1] - z) < k), edges = patchEdges(p, Math.min(0.25, r));
+  return edges.some((s) => near(s, r)) || inside(edges, x, z) || p.strokes.some((s) => near(strokeCurve(p, s), p.r + r));
+}
 
 /** Where everything of a patch is, `half` metres around the middle of the level at most. */
 export function patchSpots(p: PatchDef, half: number): Spot[] {
@@ -81,6 +99,7 @@ export function patchSpots(p: PatchDef, half: number): Spot[] {
   // one in every square of a grid, at a random place in it
   const step = 1 / Math.sqrt(p.density), near = new Map<number, number>(), W = 4096;
   const place = (ix: number, iz: number): Pt => [(ix + 0.08 + 0.84 * hash3(ix, 1, iz, p.seed)) * step, (iz + 0.08 + 0.84 * hash3(ix, 2, iz, p.seed)) * step];
+  const thin = (k: number, v: number) => near.set(k, Math.min(v, near.get(k) ?? Infinity)); // 0 = full, 1 = none
   for (const s of p.strokes.map((q) => strokeCurve(p, q))) s.forEach((b, i) => {
     const a = s[Math.max(0, i - 1)], dx = b[0] - a[0], dz = b[1] - a[1], len = dx * dx + dz * dz, R = p.r + step;
     for (let iz = Math.floor((Math.min(a[1], b[1]) - R) / step); iz <= Math.floor((Math.max(a[1], b[1]) + R) / step); iz++)
@@ -89,15 +108,37 @@ export function patchSpots(p: PatchDef, half: number): Spot[] {
         const d = Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t);
         if (d >= p.r) continue;
         const k = ix + W / 2 + W * (iz + W / 2);
-        near.set(k, Math.min(d, near.get(k) ?? Infinity));
+        thin(k, p.soft ? (d / p.r - 1 + p.soft) / p.soft : 0);
       }
   });
+  if (p.loops?.length) {
+    const rows = new Map<number, [Pt, Pt][]>(), edge = new Map<number, number>(), R = p.r * p.soft;
+    let lo = Infinity, hi = -Infinity;
+    for (const c of patchEdges(p, Math.min(0.3, Math.max(0.1, R)))) c.forEach((b, i) => {
+      const a = c[(i || c.length) - 1], z0 = Math.min(a[1], b[1]), z1 = Math.max(a[1], b[1]);
+      lo = Math.min(lo, b[0]);
+      hi = Math.max(hi, b[0]);
+      for (let iz = Math.floor(z0 / step); iz <= Math.floor(z1 / step); iz++) rows.get(iz)?.push([a, b]) ?? rows.set(iz, [[a, b]]);
+      if (R) for (let iz = Math.floor((z0 - R) / step); iz <= Math.floor((z1 + R) / step); iz++)
+        for (let ix = Math.floor((Math.min(a[0], b[0]) - R) / step); ix <= Math.floor((Math.max(a[0], b[0]) + R) / step); ix++) {
+          const k = ix + W / 2 + W * (iz + W / 2);
+          edge.set(k, Math.min(edge.get(k) ?? Infinity, toSegment(a, b, ...place(ix, iz))));
+        }
+    });
+    for (const [iz, list] of rows)
+      for (let ix = Math.floor(lo / step); ix <= Math.floor(hi / step); ix++) {
+        const [x, z] = place(ix, iz);
+        let odd = false;
+        for (const [a, b] of list) if (a[1] > z !== b[1] > z && x < a[0] + ((z - a[1]) / (b[1] - a[1])) * (b[0] - a[0])) odd = !odd;
+        const k = ix + W / 2 + W * (iz + W / 2);
+        if (odd) thin(k, R ? 1 - (edge.get(k) ?? R) / R : 0);
+      }
+  }
   const list: Spot[] = [];
   for (const [k, d] of [...near].sort((a, b) => a[0] - b[0])) {
     const ix = (k % W) - W / 2, iz = Math.floor(k / W) - W / 2, [x, z] = place(ix, iz);
     if (Math.abs(x) > half - 0.2 || Math.abs(z) > half - 0.2) continue;
-    const edge = d / p.r - (1 - p.soft);
-    if (edge > 0 && hash3(ix, 3, iz, p.seed) < ease(Math.min(1, edge / p.soft))) continue;
+    if (d > 0 && hash3(ix, 3, iz, p.seed) < ease(Math.min(1, d))) continue;
     if (p.cuts.some((c) => (c[0] - x) ** 2 + (c[1] - z) ** 2 < c[2] ** 2)) continue;
     list.push({ x, z, size: p.size * (1 + p.vary * 0.8 * (2 * hash3(ix, 4, iz, p.seed) - 1)), id: Math.floor(hash3(ix, 5, iz, p.seed) * 1e6) });
   }

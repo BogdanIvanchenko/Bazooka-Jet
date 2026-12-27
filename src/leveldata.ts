@@ -348,8 +348,9 @@ export function parseLevel(raw: unknown): LevelData {
   const material = (v: unknown): { ground?: GroundDef } => {
     if (!v) return {};
     const at = 'terrain.ground', g = obj(v, at), from = GROUNDS.Soil;
-    // older levels: soil gets its grass, other materials stay as they were
+    // older levels: soil gets its grass and has its stones below, other materials stay as they were
     if (g.turf === undefined && JSON.stringify(g.colors) !== JSON.stringify(from.colors)) g.turf = 0;
+    if (g.stoneDeep === undefined && JSON.stringify(g.colors) !== JSON.stringify(from.colors)) g.stoneDeep = 0;
     return {
       ground: {
         ...texture(g, at).tex!, stoneColor: hex(g.stoneColor ?? from.stoneColor, `${at}.stoneColor`), poolColor: hex(g.poolColor ?? from.poolColor, `${at}.poolColor`),
@@ -545,9 +546,9 @@ export function parseLevel(raw: unknown): LevelData {
       if (p.kind !== 'rock' && p.kind !== 'grass') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
       const k = p.kind;
       return {
-        kind: k, ...(p.nodes === true && { nodes: true as const }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
+        kind: k, ...(p.loops !== undefined && { loops: few(p.loops, `${at}.loops`, SCENERY.loops).map((s, i) => points(s, `${at}.loops[${i}]`, 3, SCENERY.loopPoints)) }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
         r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, k === 'grass' ? 0.1 : PATCH.rockDensity[0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
-        thick: num(p.thick ?? 0.03, `${at}.thick`, ...PATCH.thick), vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
+        wide: num(p.wide ?? (typeof p.thick === 'number' ? Math.min(0.2, (p.thick * 7) / 3) : 0.07), `${at}.wide`, ...PATCH.wide), vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
         push: num(p.push ?? REACT.push, `${at}.push`, 0, 1), reach: num(p.reach ?? REACT.reach, `${at}.reach`, ...PATCH.reach), wobble: num(p.wobble ?? REACT.wobble, `${at}.wobble`, 0, 1), pace: num(p.pace ?? REACT.pace, `${at}.pace`, ...PATCH.pace), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
         cuts: few(p.cuts ?? [], `${at}.cuts`, SCENERY.cuts).map((c, i): [number, number, number] => {
           const what = `${at}.cuts[${i}]`;

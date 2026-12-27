@@ -4,7 +4,7 @@ import { decodeAir, decodeCalm } from './bake';
 import { addBridges } from './bridges';
 import { addGap, fillGap, holeGaps, openColumn, roundLimit, sameGaps, type Gaps, type RoundDef } from './caves';
 import { cutaway } from './cutaway';
-import { GROUNDS, layGround, layTurf } from './ground';
+import { GROUNDS, STONES, layGround, layTurf, stoneAt } from './ground';
 import { PAINT, paintColor, paintNoise, paintUniforms, type TextureDef } from './paint';
 import { hash3, type RemovedVoxel } from './voxel';
 import { layPaths } from './paths';
@@ -57,6 +57,14 @@ export class Terrain {
   private readonly caves = new Map<number, Gaps>();
   /** Columns with a bridge over them. */
   private readonly bridged = new Set<number>();
+  /** Works out the height of one column again, as long as nothing but the sculpting changed; NaN if there is a baked bridge. */
+  private laid = new Float32Array(0); // before paths and bridges, not rounded
+  private plain = new Float32Array(0); // without sculpting
+  private before: Terrain | null = null; // until grow()
+  private overAir: number[] = []; // columns with baked bridges
+  private relay: ((i: number) => number) | null = null;
+  /** Where something else forms the ground after the sculpting: x from–to, z from–to. */
+  private busy: number[][] = [];
   /** Damage, once there is any. */
   private damage: {
     base: Float32Array;
@@ -71,16 +79,21 @@ export class Terrain {
   private loose = false; // damaged since the last collapse()
   private keep: Uint8Array | null = null; // how many standing objects hold each cell
 
-  /** `exact` leaves the heights unrounded. */
-  constructor(arena: number, readonly def: Pick<TerrainDef, 'res' | 'areas'> & Partial<TerrainDef>, sculpt: Sculpt | null, exact = false) {
+  /** `exact` leaves the heights unrounded. `before`: the same ground when only the sculpting outside of `rect` was as it is now. */
+  constructor(arena: number, readonly def: Pick<TerrainDef, 'res' | 'areas'> & Partial<TerrainDef>, sculpt: Sculpt | null, exact = false, before?: { from: Terrain; rect: number[] }) {
     this.half = arena / 2;
     this.cell = 1 / def.res;
     this.hard = Math.ceil(-ROCK_DEPTH * def.res) / def.res;
     this.n = Math.ceil(arena * def.res - 1e-6);
     this.h = new Float32Array(this.n * this.n);
     const layer = def.ground ? layGround(def.ground, this.half, def.res, this.n) : null;
-    if (layer) this.paint = new Uint8Array(layer.paint);
-    for (const a of def.areas) {
+    if (layer) this.paint = layer.paint;
+    const old = before && before.from.laid.length === this.h.length ? before.from : null;
+    if (old) { // areas and paths are the same
+      this.before = old;
+      this.paint = old.paint;
+      this.own = old.own;
+    } else for (const a of def.areas) {
       if (!a.h && !a.tex) continue;
       const m = this.mask(a);
       if (a.tex) this.layPaint(a.tex, m);
@@ -89,35 +102,66 @@ export class Terrain {
         for (let x = 0; x < m.w; x++) this.h[m.x0 + x + this.n * (m.z0 + z)] += a.h * m.f[x + m.w * z];
     }
     const limit = (v: number) => Math.min(GROUND_MAX, Math.max(GROUND_MIN, v));
-    const c = this.cell, extra = sculpt && !sculpt.empty ? sculpt : null;
+    const c = this.cell, extra = sculpt;
     // sculpting has its own grid: on another one it can't quite undo cliffs and relief, so ground made flat is looked up
     const coarse = extra && def.res !== Sculpt.RES && def.areas.length ? Terrain.areaHeights(def.areas) : null;
     const calm = def.calm && layer ? decodeCalm(def.calm) : null, air = decodeAir(def.air ?? ''), all = new Map<number, Gaps>();
     // the edges of baked bridges are cliffs: no in-betweens there
     const sharp = new Set<number>(), N = Sculpt.ARENA * Sculpt.RES;
     for (const i of air.keys()) for (const o of [0, 1, -1, N, -N, N + 1, N - 1, 1 - N, -1 - N]) sharp.add(i + o);
-    const round = (v: number) => (exact ? v : Math.round(v * def.res) / def.res), fine = def.paths?.length ? new Float32Array(this.h.length) : null;
-    for (let i = 0; i < this.h.length; i++) {
-      let v = limit(this.h[i]);
+    const round = (v: number) => (exact ? v : Math.round(v * def.res) / def.res), fine = old ? old.laid : new Float32Array(this.h.length), plain = old ? old.plain : this.h.slice();
+    this.laid = fine;
+    this.plain = plain;
+    let at = 0, near = false;
+    const height = (i: number) => {
+      let v = limit(plain[i]);
       const x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;
-      const at = sharp.size ? Sculpt.near(x, z) : 0, near = sharp.has(at);
-      if (extra) v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + (near ? extra.get(at) : extra.at(x, z)));
+      at = sharp.size ? Sculpt.near(x, z) : 0;
+      near = sharp.has(at);
+      if (extra && !extra.empty) v = coarse && extra.flatAt(x, z, coarse) ? 0 : limit(v + (near ? extra.get(at) : extra.at(x, z)));
       if (layer) v = limit(v + layer.rise[i] * (calm ? 1 - (near ? calm.get(at) : calm.at(x, z)) : 1));
+      return v;
+    };
+    this.relay = (i) => {
+      const v = height(i);
+      return near && air.has(at) ? NaN : v;
+    };
+    if (old) {
+      const [x0, x1, z0, z1] = before!.rect.map((v) => this.clampIndex(v));
+      for (let z = z0; z <= z1; z++) for (let i = x0 + this.n * z; i <= x1 + this.n * z; i++) fine[i] = height(i);
+      const { h } = this, { res } = def;
+      for (let i = 0; i < fine.length; i++) h[i] = Math.round(fine[i] * res) / res;
+      this.overAir = old.overAir;
+      for (const i of this.overAir) {
+        height(i);
+        all.set(i, air.get(at)!.slice());
+      }
+    } else
+    for (let i = 0; i < this.h.length; i++) {
+      const v = height(i);
       this.h[i] = round(v);
-      if (fine) fine[i] = v;
-      if (near && air.has(at)) all.set(i, air.get(at)!.slice());
+      fine[i] = v;
+      if (!near || !air.has(at)) continue;
+      this.overAir.push(i);
+      all.set(i, air.get(at)!.slice());
     }
-    if (def.paths && fine) {
-      const masks = layPaths(def.paths, fine, all, this.half, def.res, this.n, limit);
-      def.paths.forEach((p, i) => p.tex && this.layPaint({ ...p.tex, relief: 0 }, masks[i]));
+    if (def.paths?.length) {
+      const fine = this.laid.slice(), masks = layPaths(def.paths, fine, all, this.half, def.res, this.n, limit);
+      if (!old) def.paths.forEach((p, i) => p.tex && this.layPaint({ ...p.tex, relief: 0 }, masks[i]));
       for (const m of masks) m.f.forEach((f, o) => {
         const i = m.x0 + (o % m.w) + this.n * (m.z0 + Math.floor(o / m.w));
         if (f) this.h[i] = round(fine[i]);
       });
     }
-    let flat = true;
-    for (const v of this.h) if (v) flat = false;
-    this.flat = flat;
+    const keepOff = (a: number[], b: number[], r: number, bend = 0.3) => {
+      const e = r + 1 + bend * Math.hypot(b[0] - a[0], b[1] - a[1]);
+      this.busy.push([Math.min(a[0], b[0]) - e, Math.max(a[0], b[0]) + e, Math.min(a[1], b[1]) - e, Math.max(a[1], b[1]) + e]);
+    };
+    for (const p of def.paths ?? []) p.points.forEach((q, i) => keepOff(p.points[Math.max(0, i - 1)], q, p.w));
+    for (const p of def.holes ?? []) p.points.forEach((q, i) => keepOff([p.points[Math.max(0, i - 1)][0], p.points[Math.max(0, i - 1)][2]], [q[0], q[2]], p.r * 1.5));
+    for (const b of def.bridges ?? []) keepOff([b.a[0], b.a[2]], [b.b[0], b.b[2]], b.w * 1.6, 0);
+    for (const r of def.rounds ?? []) keepOff([r[0], r[2]], [r[0], r[2]], r[3]);
+    this.flat = !this.h.some((v) => v);
     for (const [i, g] of all) {
       // whole voxels, of which some stay above every gap that has ground above it
       const out: Gaps = [];
@@ -143,30 +187,74 @@ export class Terrain {
     this.dropLoose();
   }
 
-  /** Lets grass grow on the ground as it is now. */
-  grow() {
-    const g = this.def.ground, tops = new Uint16Array(this.h.length * 2);
-    if (!g?.turf) return;
-    let last = NaN, half = 0;
-    const { h, n } = this, none = THREE.DataUtils.toHalfFloat(-1000);
-    for (let z = 0, i = 0; z < n; z++)
-      for (let x = 0; x < n; x++, i++) {
+  /** The same ground, which stays as it is when resculpt() changes this one. */
+  frozen(): Terrain {
+    return Object.assign(Object.create(Terrain.prototype) as Terrain, this, { h: this.h.slice() });
+  }
+
+  /**
+   * Brings a rectangle in line with the sculpting, much faster than making all of the ground again.
+   * Returns the columns it covers, or null (and changes nothing) where a tunnel, bridge or path is in the way.
+   */
+  resculpt([ax, bx, az, bz]: number[]): [number, number, number, number] | null {
+    if (!this.relay || this.damage || this.busy.some((b) => b[0] < bx && b[1] > ax && b[2] < bz && b[3] > az)) return null;
+    const { n, h } = this, x0 = this.clampIndex(ax), x1 = this.clampIndex(bx), z0 = this.clampIndex(az), z1 = this.clampIndex(bz), w = x1 - x0 + 1;
+    const now = new Float32Array(w * (z1 - z0 + 1)), { res } = this.def;
+    for (let z = z0, o = 0; z <= z1; z++)
+      for (let x = x0; x <= x1; x++, o++) {
+        const i = x + n * z;
+        if (this.caves.size && this.caves.has(i)) return null;
+        now[o] = this.relay(i);
+        if (Number.isNaN(now[o])) return null;
+      }
+    for (let z = z0; z <= z1; z++) this.laid.set(now.subarray(w * (z - z0), w * (z - z0 + 1)), x0 + n * z);
+    for (let o = 0; o < now.length; o++) now[o] = Math.round(now[o] * res) / res;
+    for (let z = z0; z <= z1; z++) h.set(now.subarray(w * (z - z0), w * (z - z0 + 1)), x0 + n * z);
+    if (this.flat && now.some((v) => v)) this.flat = false;
+    if (this.turf) this.edges(this.turf.tops, Math.max(0, x0 - 1), Math.min(n - 1, x1 + 1), Math.max(0, z0 - 1), Math.min(n - 1, z1 + 1));
+    return [x0, x1, z0, z1];
+  }
+
+  /** Heights for `turf.tops`, but not those under bridges. */
+  private edges(tops: Uint16Array, x0: number, x1: number, z0: number, z1: number) {
+    const { h, n } = this, { res } = this.def, low = 2 * GROUND_MIN * res, half = Array.from({ length: (2 * GROUND_MAX * res) - low }, (_, i) => THREE.DataUtils.toHalfFloat((i + low) / res));
+    for (let z = z0; z <= z1; z++)
+      for (let x = x0, i = x0 + n * z; x <= x1; x++, i++) {
         // so that it also grows down the sides of steps
         const v = Math.min(h[i], x ? h[i - 1] : 99, x < n - 1 ? h[i + 1] : 99, z ? h[i - n] : 99, z < n - 1 ? h[i + n] : 99);
-        if (v !== last) half = THREE.DataUtils.toHalfFloat((last = v));
-        tops[2 * i] = half;
-        tops[2 * i + 1] = none;
+        tops[2 * i] = half[Math.round(v * res) - low];
       }
+  }
+
+  /** Lets grass grow on the ground as it is now. */
+  grow() {
+    const g = this.def.ground;
+    if (!g?.turf) return;
+    const { n, h, before } = this, none = THREE.DataUtils.toHalfFloat(-1000), old = before?.turf && before.h.length === h.length ? before : null;
+    this.before = null;
+    const tops = old ? old.turf!.tops : new Uint16Array(h.length * 2).fill(none);
+    if (old) { // only what is different
+      let x0 = n, x1 = -1, z0 = n, z1 = -1;
+      for (let z = 0, i = 0; z < n; z++) for (let x = 0; x < n; x++, i++) if (h[i] !== old.h[i]) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (z < z0) z0 = z;
+        z1 = z;
+      }
+      if (x1 >= 0) this.edges(tops, Math.max(0, x0 - 1), Math.min(n - 1, x1 + 1), Math.max(0, z0 - 1), Math.min(n - 1, z1 + 1));
+      for (const i of old.bridged) tops[2 * i + 1] = none;
+    } else this.edges(tops, 0, n - 1, 0, n - 1);
     for (const i of this.bridged) {
       const c = this.caves.get(i);
       if (c) tops[2 * i + 1] = THREE.DataUtils.toHalfFloat(c[c.length - 2]);
     }
-    this.turf = { paint: layTurf(g, this.half, this.def.res, this.n), tops };
+    this.turf = { paint: old ? old.turf!.paint : layTurf(g, this.half, this.def.res, n), tops };
   }
 
-  /** Colour of the grass in a voxel at height y, or -1. The shader of the ground does the same. */
+  /** Colour of the grass or buried stone in a voxel at height y, or -1. The shader of the ground does the same. */
   private turfAt(i: number, y: number): number {
     const g = this.def.ground, t = this.turf;
+    if (g?.stoneDeep && y < -g.stoneDeep && !(this.own && this.own[i] > 127)) return stoneAt(g, ((i % this.n) + 0.5) * this.cell - this.half, y, (Math.floor(i / this.n) + 0.5) * this.cell - this.half, this.cell);
     if (!g || !t || !t.paint[4 * i + 3] || y < -Math.max(g.turf, 0.6 * this.cell) || (this.own && this.own[i] > 127)) return -1;
     const thick = Math.max(g.turf, 0.6 * this.cell);
     const [deep, under] = [0, 1].map((k) => THREE.DataUtils.fromHalfFloat(t.tops[2 * i + k]) - y);
@@ -290,7 +378,7 @@ export class Terrain {
       Terrain.patterns.set(key, (noise = new Float32Array(m.w * m.d)));
       for (let z = 0; z < m.d; z++) for (let x = 0; x < m.w; x++) noise[x + m.w * z] = paintNoise(t, (m.x0 + x + 0.5) * c - this.half, 0, (m.z0 + z + 0.5) * c - this.half, cell);
     }
-    this.paint ??= new Uint8Array(n * n * 4);
+    if (!this.own) this.paint = this.paint ? this.paint.slice() : new Uint8Array(n * n * 4); // the material's is shared
     this.own ??= new Uint8Array(n * n);
     for (let z = 0; z < m.d; z++)
       for (let x = 0; x < m.w; x++) {
@@ -299,7 +387,7 @@ export class Terrain {
         this.h[i] += (v - 0.5) * t.relief * f;
         const k = t.blend * Math.min(1, Math.max(0, f * 2.2 - hash3(m.x0 + x, 3, m.z0 + z, t.seed)));
         if (k <= 0) continue;
-        const rgb = paintColor(t, v), p = this.paint, old = p[4 * i + 3] / 255, now = k + old * (1 - k);
+        const rgb = paintColor(t, v), p = this.paint!, old = p[4 * i + 3] / 255, now = k + old * (1 - k);
         const mix = (o: number, v: number) => Math.round((v * k + p[4 * i + o] * old * (1 - k)) / now);
         p[4 * i] = mix(0, rgb >> 16);
         p[4 * i + 1] = mix(1, (rgb >> 8) & 255);
@@ -973,11 +1061,29 @@ export class GroundMesh {
     return m;
   }
 
-  /** With `rim`, the arena has no walls around it and the floor goes on. */
-  sync(t: Terrain, rim: boolean) {
+  private changed({ n, h }: Terrain, a: number, b: number): boolean {
+    const old = this.built, x0 = Math.max(0, a * TILE - 1), x1 = Math.min(n, (a + 1) * TILE), z1 = Math.min(n, (b + 1) * TILE);
+    for (let z = Math.max(0, b * TILE - 1); z < z1; z++) for (let k = x0 + n * z; k < x1 + n * z; k++) if (old[k] !== h[k]) return true;
+    return false;
+  }
+  private renew(t: Terrain, a: number, b: number, rim: boolean) {
+    const m = this.tiles[a + Math.ceil(t.n / TILE) * b];
+    m.geometry.dispose();
+    m.geometry = t.geometry(a * TILE, Math.min(t.n, (a + 1) * TILE), b * TILE, Math.min(t.n, (b + 1) * TILE), rim);
+  }
+
+  /** With `rim`, the arena has no walls around it and the floor goes on. `part`: only these columns changed (x from–to, z from–to), and no tunnels. */
+  sync(t: Terrain, rim: boolean, part?: [number, number, number, number]) {
     const { n, h, half } = t;
     const layout = `${half}/${n}/${rim}`, fresh = layout !== this.layout;
     const across = Math.ceil(n / TILE);
+    if (part && !fresh) {
+      const [x0, x1, z0, z1] = part, last = (v: number) => Math.min(across - 1, Math.floor((v + 1) / TILE)); // a tile also draws the cliffs towards the cells before it
+      for (let b = Math.floor(z0 / TILE); b <= last(z1); b++)
+        for (let a = Math.floor(x0 / TILE); a <= last(x1); a++) if (this.changed(t, a, b)) this.renew(t, a, b, rim);
+      for (let z = z0; z <= z1; z++) this.built.set(h.subarray(x0 + n * z, x1 + 1 + n * z), x0 + n * z);
+      return;
+    }
     if (fresh) {
       for (const m of this.group.children) (m as THREE.Mesh).geometry.dispose();
       this.group.clear();
@@ -991,7 +1097,6 @@ export class GroundMesh {
       q.top(half, out, -half, half, 0);
       this.add(q.build()).castShadow = false;
     }
-    const old = this.built;
     const caves = new Set<number>(); // tiles with changed tunnels, and those that draw the sides towards them
     if (!fresh)
       for (const i of t.changedCaves(this.builtCaves)) {
@@ -1000,17 +1105,8 @@ export class GroundMesh {
         if (x + 1 < n) tile(x + 1, z);
         if (z + 1 < n) tile(x, z + 1);
       }
-    this.tiles.forEach((m, i) => {
-      const x0 = (i % across) * TILE, z0 = Math.floor(i / across) * TILE;
-      const x1 = Math.min(n, x0 + TILE), z1 = Math.min(n, z0 + TILE);
-      // a tile also draws the cliffs towards the cells before it
-      const changed = () => {
-        for (let z = Math.max(0, z0 - 1); z < z1; z++) for (let k = Math.max(0, x0 - 1) + n * z; k < x1 + n * z; k++) if (old[k] !== h[k]) return true;
-        return false;
-      };
-      if (!fresh && !caves.has(i) && !changed()) return;
-      m.geometry.dispose();
-      m.geometry = t.geometry(x0, x1, z0, z1, rim);
+    this.tiles.forEach((_, i) => {
+      if (fresh || caves.has(i) || this.changed(t, i % across, Math.floor(i / across))) this.renew(t, i % across, Math.floor(i / across), rim);
     });
     this.built = h.slice();
     this.builtCaves = new Map(t.gaps);
@@ -1110,7 +1206,7 @@ export class Quads {
  * ground also shows its voxels.
  */
 export function groundMaterial(map: THREE.Texture) {
-  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
+  const uniforms = { uHalf: { value: 22 }, uCell: { value: 0.25 }, uGrid: { value: 0 }, uPaint: { value: null as THREE.Texture | null }, uPainted: { value: 0 }, uPlain: { value: 0 }, uTurf: { value: null as THREE.Texture | null }, uTops: { value: null as THREE.Texture | null }, uTurfK: { value: new THREE.Vector3() }, uStones: { value: new THREE.Vector4() }, uStoneColor: { value: new THREE.Color() }, uOwn: { value: null as THREE.Texture | null }, uRock: { value: ROCK.colors.map((c) => new THREE.Color(c)) }, ...paintUniforms() };
   const mat = new THREE.MeshLambertMaterial({ map });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms, bounced);
@@ -1124,6 +1220,7 @@ export function groundMaterial(map: THREE.Texture) {
       .replace('#include <common>', `#include <common>
         varying vec3 vP; varying vec3 vN; uniform float uHalf, uCell, uGrid; uniform sampler2D uPaint; uniform int uPainted, uPlain; // cells per side; without lamp pools
         ${PAINT}
+        ${STONES}
         uniform sampler2D uTurf, uTops; uniform vec3 uTurfK; // grass: how deep, up to where, over how much it fades
         uniform sampler2D uOwn; uniform vec3 uRock[${ROCK.colors.length}];
         float gridLine(vec2 p) {
@@ -1154,6 +1251,8 @@ export function groundMaterial(map: THREE.Texture) {
           }
           diffuseColor.rgb = mix(diffuseColor.rgb, p.rgb, p.a);
           float y = (c.y + 0.5) * uCell;
+          vec4 stone = stoneAt((c + 0.5) * uCell - vec3(uHalf, 0.0, uHalf), uCell);
+          if (stone.a > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, stone.rgb * (vN.y < 0.5 ? 0.88 : 1.0), 1.0 - texelFetch(uOwn, clamp(ivec2(c.xz), ivec2(0), last), 0).r);
           if (uTurfK.x > 0.0 && y > -max(uTurfK.x, 0.6 * uCell) && y < uTurfK.y) {
             ivec2 at = clamp(ivec2(c.xz), ivec2(0), last);
             vec4 t = texelFetch(uTurf, at, 0);

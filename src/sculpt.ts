@@ -41,6 +41,9 @@ export class Sculpt {
 
   private readonly v = new Float32Array(N * N);
   empty = true;
+  /** What changed since takeTouched(): x from–to, z from–to in metres. Null if that is unknown. */
+  private touched: number[] | null = null;
+  private stroke: number[] | null = null; // the same since settle()
   /** Changes with every edit and is unique to this object. */
   version = ++versions;
 
@@ -90,6 +93,17 @@ export class Sculpt {
     this.v[i] = v;
   }
 
+  takeTouched(): number[] | null {
+    const t = this.touched;
+    this.touched = null;
+    return t;
+  }
+  private touch(r: number[]) {
+    const add = (a: number[] | null) => (a ? [Math.min(a[0], r[0]), Math.max(a[1], r[1]), Math.min(a[2], r[2]), Math.max(a[3], r[3])] : r);
+    this.touched = add(this.touched);
+    this.stroke = add(this.stroke);
+  }
+
   /** The sample nearest to a point. */
   static near(x: number, z: number): number {
     const at = (v: number) => clamp(Math.floor((v + HALF) / STEP), 0, N - 1);
@@ -105,6 +119,8 @@ export class Sculpt {
       if (this.v[i]) empty = false;
     }
     this.empty = empty;
+    this.touched = this.stroke; // rounding changes all of it a little
+    this.stroke = null;
     this.version = ++versions;
   }
 
@@ -139,6 +155,8 @@ export class Sculpt {
     const last = (c: number) => Math.min(hi, Math.ceil((c + b.radius + HALF) / STEP));
     const x0 = first(x), x1 = last(x), z0 = first(z), z1 = last(z);
     if (x1 < x0 || z1 < z0) return;
+    const edge = b.radius + 2 * STEP; // heights between samples change as well
+    this.touch([x - edge, x + edge, z - edge, z + edge]);
     const goal = b.mode === 'smooth' ? this.blurred(x0, x1, z0, z1, Math.max(1, Math.round(b.radius)), area, lo, hi, takes) : null;
     const step = b.mode === 'lower' ? -amount : amount;
     for (let k = z0; k <= z1; k++)

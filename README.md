@@ -132,7 +132,7 @@ direction, voxel size and colours, and *New shape* grows another one with the sa
 Only the trunk stops players. Trees break bit by bit, and what the trunk no longer holds falls; how tough they are, and how strongly all of them react to the wind, is set in the configurator (*Objects*, *Trees*).
 Leaves between the camera and the player open up.
 
-**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch shows orange dots like a wall: drag one to move the patch there, a small one adds a dot, Shift+click removes one. While painting, *Move dots* shows them.
+**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
@@ -158,7 +158,7 @@ away. This light casts no shadows and goes through other walls; the 48 nearest l
 
 **Ground material.** With nothing selected, *Material* in the Level group sets what all of the ground is made of: soil, sand, rocks, Mars soil,
 Moon soil, swamp, or the metal floor. Each is a texture (see below) plus *Dunes*, *Stones*, *Craters* and *Pools*, which shape the ground for
-real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. *Fill pools with water* turns on murky water.
+real: players walk over them, hide behind big stones and shoot them away. All of it can be changed. With a *Stone depth* the stones are buried that far below the baseline instead, seen only where someone digs; soil has them 50 cm deep. *Fill pools with water* turns on murky water.
 Soil has grass on top: *Grass depth* (30 cm; also the lowest it goes under the baseline), *Grass up to* (1.5 m) and *Grass fade*, over which it thins out towards that height. Dig, and the soil shows. Other materials can have it too; it has two colours.
 Ground areas, sculpting and holes work on top of it. From 1.5 m below the baseline (`ROCK_DEPTH` in `src/terrain.ts`) all ground is rock, whatever the
 material: the floor and sides of pits, and tunnels. Only an area with a texture of its own keeps it. In play, nothing from there down can be shot
@@ -264,7 +264,7 @@ exported level to change it.
   opens where one would hide the player (`updateCut` in `src/main.ts`).
 - **Paths and baking**: `src/curve.ts` turns drawn lines into Bézier curves, `src/paths.ts` forms the ground along them. `src/bake.ts` writes paths and
   bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
-- **Scattered things**: a level stores brush strokes, curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
+- **Scattered things**: a level stores the edges of patches (`src/outline.ts` makes them from brush strokes), curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
 - **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.

@@ -9,6 +9,7 @@ export interface GroundDef extends TextureDef {
   stones: number; // how many, 0–1
   stoneSize: number;
   stoneColor: string;
+  stoneDeep: number; // how far below y = 0 they are buried; 0 = they lie on the ground
   craters: number; // how many, 0–1
   craterSize: number;
   pools: number; // how many, 0–1
@@ -21,13 +22,13 @@ export interface GroundDef extends TextureDef {
   turfColor: string;
   turfColor2: string;
 }
-export const GROUND = { dunes: [0, 2], duneSize: [0.5, 15], stones: [0, 1], stoneSize: [0.3, 4], craters: [0, 1], craterSize: [1, 14], pools: [0, 1], poolSize: [1, 12], poolDepth: [0, 2], turf: [0, 1], turfTop: [0.3, 8], turfFade: [0.1, 8] } as const;
+export const GROUND = { dunes: [0, 2], duneSize: [0.5, 15], stones: [0, 1], stoneSize: [0.3, 4], stoneDeep: [0, 1.4], craters: [0, 1], craterSize: [1, 14], pools: [0, 1], poolSize: [1, 12], poolDepth: [0, 2], turf: [0, 1], turfTop: [0.3, 8], turfFade: [0.1, 8] } as const;
 export type GroundNumber = keyof typeof GROUND;
 
-const plain = { dunes: 0, duneSize: 4, stones: 0, stoneSize: 1, stoneColor: '#6f6a64', craters: 0, craterSize: 5, pools: 0, poolSize: 5, poolDepth: 0.5, poolColor: '#2c3420', turf: 0, turfTop: 1.5, turfFade: 1.2, turfColor: '#31431f', turfColor2: '#6f8040' };
+const plain = { dunes: 0, duneSize: 4, stones: 0, stoneSize: 1, stoneColor: '#6f6a64', stoneDeep: 0, craters: 0, craterSize: 5, pools: 0, poolSize: 5, poolDepth: 0.5, poolColor: '#2c3420', turf: 0, turfTop: 1.5, turfFade: 1.2, turfColor: '#31431f', turfColor2: '#6f8040' };
 /** Ready-made materials. */
 export const GROUNDS: Record<string, Omit<GroundDef, 'seed'>> = {
-  Soil: { ...plain, colors: ['#33241a', '#4a3424', '#62462f', '#7a5a3d'], size: 1.6, grain: 0.5, soft: 0.3, blend: 1, relief: 0.35, stones: 0.12, stoneSize: 0.6, stoneColor: '#7a7066', turf: 0.3 },
+  Soil: { ...plain, colors: ['#33241a', '#4a3424', '#62462f', '#7a5a3d'], size: 1.6, grain: 0.5, soft: 0.3, blend: 1, relief: 0.35, stones: 0.12, stoneSize: 0.6, stoneColor: '#7a7066', stoneDeep: 0.5, turf: 0.3 },
   Sand: { ...plain, colors: ['#b08f5a', '#c9aa70', '#dbc18a', '#e8d3a2'], size: 5, grain: 0.2, soft: 0.7, blend: 1, relief: 0.2, dunes: 0.45, duneSize: 5 },
   Rocks: { ...plain, colors: ['#3a3b3f', '#505257', '#696c71', '#85888c'], size: 2.5, grain: 0.25, soft: 0.2, blend: 1, relief: 0.35, stones: 0.6, stoneSize: 2, stoneColor: '#8a8d93' },
   'Mars soil': { ...plain, colors: ['#5e2716', '#87391d', '#ab5228', '#c97443'], size: 3, grain: 0.3, soft: 0.4, blend: 1, relief: 0.12, dunes: 0.25, duneSize: 5, stones: 0.2, stoneSize: 0.8, stoneColor: '#6d3420', craters: 0.12, craterSize: 6 },
@@ -39,9 +40,34 @@ for (const [name, g] of Object.entries(GROUNDS)) if (!['Soil', 'Sand', 'Rocks'].
 
 export interface GroundLayer {
   rise: Float32Array; // metres
-  paint: Uint8Array; // RGB, and how much of it
+  paint: Uint8Array<ArrayBuffer>; // don't change it; RGB, and how much of it
   bare: Uint8Array; // 1 where stones and pools are
 }
+
+/** Colour of a buried stone in the voxel at a point, or -1. The shader has the same, see STONES: keep both alike. */
+export function stoneAt(d: GroundDef, x: number, y: number, z: number, cell: number): number {
+  if (!d.stones || !d.stoneDeep || y > -d.stoneDeep) return -1;
+  // one at most in every cube of a grid, inside of it
+  const s = d.stoneSize * 1.5, q = [x / s, (-d.stoneDeep - y) / s, z / s], [i, j, k] = q.map(Math.floor), h = (n: number) => hash3(i, j, k, d.seed + n);
+  if (h(60) >= d.stones * 5) return -1;
+  const r = 0.5 * d.stoneSize * (0.5 + 0.5 * h(61)), room = 1 - (2 * r) / s, v = hash3(Math.floor(x / cell), Math.floor(y / cell), Math.floor(z / cell), d.seed + 66);
+  const away = Math.hypot(q[0] - i - 0.5 - (h(62) - 0.5) * room, q[1] - j - 0.5 - (h(63) - 0.5) * room, q[2] - k - 0.5 - (h(64) - 0.5) * room) * s;
+  if (away > r * (0.8 + 0.4 * v)) return -1;
+  return new THREE.Color(d.stoneColor).getHex();
+}
+export const STONES = /* glsl */ `
+  uniform vec4 uStones; uniform vec3 uStoneColor; // size, how many, how deep, seed
+  /** Colour of a buried stone at a point, and 1, or 0 where there is none. */
+  vec4 stoneAt(vec3 p, float cell) {
+    if (uStones.y <= 0.0 || uStones.z <= 0.0 || p.y > -uStones.z) return vec4(0.0);
+    float s = uStones.x * 1.5; int seed = int(uStones.w);
+    vec3 q = vec3(p.x, -uStones.z - p.y, p.z) / s; ivec3 i = ivec3(floor(q));
+    if (paintHash(i, seed + 60) >= uStones.y * 5.0) return vec4(0.0);
+    float r = 0.5 * uStones.x * (0.5 + 0.5 * paintHash(i, seed + 61)), v = paintHash(ivec3(floor(p / cell)), seed + 66);
+    vec3 off = vec3(paintHash(i, seed + 62), paintHash(i, seed + 63), paintHash(i, seed + 64)) - 0.5;
+    if (length(q - vec3(i) - 0.5 - off * (1.0 - 2.0 * r / s)) * s > r * (0.8 + 0.4 * v)) return vec4(0.0);
+    return vec4(uStoneColor * (0.75 + 0.4 * paintHash(i, seed + 65)) * (0.9 + 0.2 * v), 1.0);
+  }`;
 
 /** The texture of the grass on top. */
 export function turfTexture(d: GroundDef): TextureDef {
@@ -122,7 +148,7 @@ export function layGround(d: GroundDef, half: number, res: number, n: number): G
           if (in_ > 0.02) rgb = hash3(ix, 4, iz, s) < 0.06 ? paintColor(d, 0.95) : shade(pool, 0.85 + 0.3 * v);
         }
       }
-      if (d.stones) {
+      if (d.stones && !d.stoneDeep) {
         const f = 1.8 / d.stoneSize, bend = d.stoneSize * 0.35, wx = x + (noise(x * f, 3, z * f, s) - 0.5) * bend, wz = z + (noise(x * f, 7, z * f, s) - 0.5) * bend;
         let top = 0, id = 0;
         strewn(x, z, d.stoneSize * 1.3, d.stones, 40, (away, size, q) => {

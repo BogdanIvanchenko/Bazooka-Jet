@@ -288,7 +288,7 @@ export class Scenery {
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
         sway[i] = p.sway;
-        thick[i] = p.thick / wide;
+        thick[i] = p.wide / wide;
         this.reach = Math.max(this.reach, p.reach);
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);
@@ -301,6 +301,21 @@ export class Scenery {
       this.fields.push(mesh);
       this.group.add(mesh);
     }
+  }
+
+  /** The ground changed in a rectangle: grass goes along with it. True if there are other things, which have to be built again. */
+  reground([x0, x1, z0, z1]: number[], terrain: Terrain): boolean {
+    const p = new THREE.Vector3();
+    for (const t of this.tuftsNear((x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2)) {
+      const y = terrain.at(t.x, t.z);
+      if (y === t.y) continue;
+      t.y = y;
+      t.mesh.instanceMatrix.array[16 * t.i + 13] = y - 0.02;
+      t.mesh.instanceMatrix.needsUpdate = true;
+      const s = t.mesh.boundingSphere!;
+      s.radius = Math.max(s.radius, s.center.distanceTo(p.set(t.x, y, t.z)) + 2);
+    }
+    return this.pieces.some((q) => q.box.min.x < x1 && q.box.max.x > x0 && q.box.min.z < z1 && q.box.max.z > z0);
   }
 
   private cellOf(q: VoxelPiece, x: number, y: number, z: number): [number, number, number] {

@@ -191,13 +191,21 @@ export class Level {
     } })), this.flow);
   }
 
-  /** Hands the grass on the ground to its shader. */
+  /** Hands the grass on the ground, and the stones in it, to its shader. */
   private layTurf(t: Terrain) {
     const u = this.floor.uniforms, g = t.def.ground;
     t.grow();
+    if (g) {
+      u.uStones.value.set(g.stoneSize, g.stones, g.stoneDeep, g.seed);
+      u.uStoneColor.value.set(g.stoneColor);
+    } else u.uStones.value.set(0, 0, 0, 0);
+    u.uTurfK.value.set(t.turf && g ? g.turf : 0, g?.turfTop ?? 0, g?.turfFade ?? 1);
+    if (t.turf && u.uTops.value?.image.data === t.turf.tops) {
+      u.uTops.value.needsUpdate = true;
+      return;
+    }
     u.uTops.value?.dispose();
     u.uTops.value = null;
-    u.uTurfK.value.set(t.turf && g ? g.turf : 0, g?.turfTop ?? 0, g?.turfFade ?? 1);
     if (!t.turf) return;
     if (u.uTurf.value?.image.data !== t.turf.paint) {
       u.uTurf.value?.dispose();
@@ -211,28 +219,42 @@ export class Level {
     u.uTops.value = tops;
   }
 
-  /** Rebuilds the ground and outer walls. The editor uses this alone, on a level without objects. */
-  setTerrain(def: TerrainDef, sculpt = Sculpt.decode(def.sculpt), openTunnels = false) {
+  /** Only the sculpting changed, inside of a rectangle (metres: x from–to, z from–to). False if everything has to be made again. */
+  resculpt(rect: number[]): boolean {
+    const A = this.arena, t = this.terrain;
+    if (this.view !== t || (this.data.border && (rect[0] < 1 - A || rect[1] > A - 1 || rect[2] < 1 - A || rect[3] > A - 1))) return false;
+    const part = t.resculpt(rect);
+    if (!part) return false;
+    if (this.floor.uniforms.uTops.value) this.floor.uniforms.uTops.value.needsUpdate = true;
+    this.ground.sync(t, !this.data.border, part);
+    return true;
+  }
+
+  /** Rebuilds the ground and outer walls. The editor uses this alone, on a level without objects. With `touched` only the sculpting in this rectangle changed. */
+  setTerrain(def: TerrainDef, sculpt = Sculpt.decode(def.sculpt), openTunnels = false, touched?: number[]) {
     for (const o of this.outer.children) (o as THREE.Mesh).geometry.dispose();
     this.outer.clear();
     const A = this.arena;
-    const t = (this.terrain = new Terrain(A * 2, def, sculpt));
+    const t = (this.terrain = new Terrain(A * 2, def, sculpt, false, touched && { from: this.terrain, rect: touched }));
     this.floor.uniforms.uHalf.value = A;
     this.floor.uniforms.uCell.value = t.cell;
-    this.floor.uniforms.uPaint.value?.dispose();
-    this.floor.uniforms.uPaint.value = null;
-    this.floor.uniforms.uOwn.value?.dispose();
-    this.floor.uniforms.uOwn.value = null;
     this.floor.uniforms.uPainted.value = t.paint ? t.n : 0;
-    if (t.paint) {
+    const { uPaint, uOwn } = this.floor.uniforms;
+    if (t.paint && uPaint.value?.image.data !== t.paint) {
+      uPaint.value?.dispose();
       const p = new THREE.DataTexture(t.paint, t.n, t.n);
       p.colorSpace = THREE.SRGBColorSpace;
       p.needsUpdate = true;
-      this.floor.uniforms.uPaint.value = p;
+      uPaint.value = p;
+    }
+    const none = !t.own && uOwn.value?.userData.none && uOwn.value.image.width === t.n;
+    if (t.paint && !none && !(t.own && uOwn.value?.image.data === t.own)) {
+      uOwn.value?.dispose();
       const own = new THREE.DataTexture(t.own ?? new Uint8Array(t.n * t.n), t.n, t.n, THREE.RedFormat);
+      own.userData.none = !t.own;
       own.unpackAlignment = 1;
       own.needsUpdate = true;
-      this.floor.uniforms.uOwn.value = own;
+      uOwn.value = own;
     }
     this.layTurf(t);
     applyPaint(this.floor.uniforms, def.ground ? (def.ground.turf ? turfTexture(def.ground) : def.ground) : undefined); // for what is around the arena
