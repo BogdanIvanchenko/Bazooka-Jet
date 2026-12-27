@@ -7,6 +7,7 @@ import { boxDepth, boxRotation } from '../light';
 import { turnDoor } from '../door';
 import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
 import type { EditRule } from './rulecards';
+import type { SkyDef } from '../sky';
 import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type TerrainDef, type WallDef } from '../leveldata';
 
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
@@ -40,6 +41,7 @@ export interface Settings {
   times: Record<string, LightingDef>; // the other changed ones
   water: WaterDef | null;
   weather: WeatherDef | null;
+  sky: SkyDef | null;
 }
 
 let nextId = 1;
@@ -99,7 +101,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, .
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], trees: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, walls: [], targets: [], trees: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {

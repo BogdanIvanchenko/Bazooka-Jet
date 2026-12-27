@@ -104,7 +104,8 @@ export class Level {
   readonly banks: Banks;
   readonly sky = new Skyline();
   private skyWait = 0; // until it is worked out again, once something changed
-  private skyOld = true;
+  private skyOld = true; // all of it, or …
+  private skyArea: number[] | null = null; // … only here (metres: x from–to, z from–to)
   private skyFlow = 0;
   private readonly outer = new THREE.Group(); // outer walls
   private readonly group = new THREE.Group(); // inner walls
@@ -173,7 +174,8 @@ export class Level {
   touched(c: THREE.Vector3, r: number) {
     this.flow.invalidate(c, r);
     this.banks.invalidate(c, r);
-    this.skyOld = true;
+    const s = this.skyArea ?? [Infinity, -Infinity, Infinity, -Infinity];
+    this.skyArea = [Math.min(s[0], c.x - r), Math.max(s[1], c.x + r), Math.min(s[2], c.z - r), Math.max(s[3], c.z + r)];
   }
 
   /** Call every frame in play. */
@@ -181,16 +183,18 @@ export class Level {
     this.flow.update(dt);
     this.banks.update(dt);
     this.skyWait -= dt;
-    if (!this.weather || !(this.skyOld || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
+    if (!this.weather || !(this.skyOld || this.skyArea || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
     this.skyFlow = this.flow.version;
+    const area = this.skyOld ? undefined : this.skyArea;
     this.skyOld = false;
+    this.skyArea = null;
     this.skyWait = 0.3;
     const tops = [...this.walls, ...this.scenery.pieces.filter((p) => p.alive), ...this.targets.filter((t) => t.alive)];
     this.sky.build(this.arena, (x, z) => this.terrain.at(x, z), tops.map((t) => ({ box: t.box, top: (x: number, z: number) => {
       const runs: number[] = [];
       t.runs(x, z, runs);
       return runs.at(-1) ?? -Infinity;
-    } })), this.flow);
+    } })), this.flow, area);
   }
 
   /** Hands the grass on the ground, and the stones in it, to its shader. */
@@ -500,9 +504,9 @@ export class Level {
     const broke = this.terrain.takeBroken();
     if (broke) this.scenery.uproot(broke, this.terrain);
     if (fallen.length) {
-      this.flow.invalidate();
-      this.banks.invalidate();
-      this.skyOld = true;
+      const b = new THREE.Box3();
+      for (const v of fallen) b.expandByPoint(new THREE.Vector3(v.x, v.y, v.z));
+      this.touched(b.getCenter(new THREE.Vector3()), Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2 + 0.5);
     }
     return fallen;
   }

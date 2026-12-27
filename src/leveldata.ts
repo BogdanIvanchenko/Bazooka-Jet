@@ -11,6 +11,7 @@ import { PATH, type PathDef } from './paths';
 import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
+import { SKY, defaultSky, type SkyDef } from './sky';
 import { TREE, TREE_TYPES, defaultTree, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
@@ -92,9 +93,9 @@ export interface SoftBoxDef {
   off?: true; // until a rule turns it on
 }
 
-/** Rain, snow or a sandstorm over the whole level, with or without lightning. */
+/** Sunshine, rain, snow or a sandstorm over the whole level, with or without lightning. */
 export interface WeatherDef {
-  kind: 'rain' | 'snow' | 'sand';
+  kind: 'sun' | 'rain' | 'snow' | 'sand';
   amount: number; // 0–1
   size: number; // of the drops, flakes or grains; 1 = normal
   speed: number; // 1 = normal
@@ -113,6 +114,7 @@ export const WEATHER: Record<'amount' | 'size' | 'speed' | 'wind' | 'turn' | 'ha
 const still = { size: 1, speed: 1, turn: 60, bolts: 0, boltPower: 1, boltColor: '#cfdcff' };
 /** What each kind starts with. */
 export const WEATHERS: Record<string, WeatherDef> = {
+  Sunny: { ...still, kind: 'sun', amount: 0.8, wind: 1.5, color: '#fff1c4', haze: 0, cover: 0 },
   Rain: { ...still, kind: 'rain', amount: 0.5, wind: 2, color: '#b8cfe6', haze: 0.12, cover: 0.6 },
   Snow: { ...still, kind: 'snow', amount: 0.5, wind: 1, color: '#f2f6fc', haze: 0.12, cover: 0.7 },
   Sandstorm: { ...still, kind: 'sand', amount: 0.8, wind: 13, color: '#c99a5b', haze: 0.45, cover: 0.35 },
@@ -304,6 +306,7 @@ export interface LevelData {
   softBoxes: SoftBoxDef[];
   water: WaterDef | null;
   weather: WeatherDef | null;
+  sky: SkyDef | null; // the sky box; null for a plain background
   fires: FireDef[];
   springs: SpringDef[];
   zones: ZoneDef[];
@@ -428,8 +431,9 @@ export function parseLevel(raw: unknown): LevelData {
       throw new Error('terrain.air is damaged');
     }
   }
+  const box = l.sky === undefined ? { ...defaultSky() } as Record<string, unknown> : l.sky ? obj(l.sky, 'sky') : null; // older levels get one, too
   const sky = l.weather ? obj(l.weather, 'weather') : null;
-  if (sky && !['rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
+  if (sky && !['sun', 'rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
   for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
   few(l.trees ?? [], 'trees', TREE.most);
   const water = l.water ? obj(l.water, 'water') : null;
@@ -595,6 +599,9 @@ export function parseLevel(raw: unknown): LevelData {
       kind: sky.kind as WeatherDef['kind'], color: hex(sky.color, 'weather.color'), boltColor: hex(sky.boltColor, 'weather.boltColor'),
       ...(Object.fromEntries(Object.entries(WEATHER).map(([k, [lo, hi]]) => [k, num(sky[k], `weather.${k}`, lo, hi)])) as Record<keyof typeof WEATHER, number>),
     },
+    sky: box === null ? null : {
+      ...(Object.fromEntries(Object.entries(SKY).map(([k, [lo, hi]]) => [k, num(box[k], `sky.${k}`, lo, hi)])) as Record<keyof typeof SKY, number>), color: hex(box.color, 'sky.color'),
+    },
     fires: list(l.fires ?? [], 'fires', (f, at) => ({
       x: num(f.x, `${at}.x`, -C, C), z: num(f.z, `${at}.z`, -C, C), w: num(f.w, `${at}.w`, LIMITS.fireMin, LIMITS.fireMax), h: num(f.h, `${at}.h`, LIMITS.fireMin, LIMITS.fireMax),
       power: num(f.power, `${at}.power`, 0, 3), color: hex(f.color, `${at}.color`), light: num(f.light, `${at}.light`, 0, 3),
@@ -639,5 +646,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
 }

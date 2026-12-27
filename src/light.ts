@@ -129,6 +129,8 @@ export const bounced = {
   uBouncePx: { value: new THREE.Vector2() }, uBounceK: { value: 0 },
   // from skyline.ts and weather.ts: height of the topmost surfaces, and what lies on them
   uSky: { value: null as THREE.Texture | null }, uSkyK: { value: new THREE.Vector2() }, uCover: { value: new THREE.Vector4() }, uWet: { value: 0 },
+  // from sky.ts, for the shadows of the clouds: how far they moved + bumps per metre + when the pattern repeats; from where on it is a cloud + height + how dark + seed
+  uCloudA: { value: new THREE.Vector4() }, uCloudB: { value: new THREE.Vector4() },
 };
 // A texture isn't shared like the arrays above. Lambert materials with an onBeforeCompile of their own add it themselves.
 THREE.MeshLambertMaterial.prototype.onBeforeCompile = (s) => void Object.assign(s.uniforms, bounced);
@@ -178,6 +180,31 @@ vec3 covered(vec3 own, vec3 P, vec3 N) {
   n = n * 0.6 + coverHash(k) * 0.4;
   float on = smoothstep(n - 0.12, n + 0.12, uCover.w * 1.3 - 0.12);
   return uWet > 0.5 ? own * (1.0 - 0.55 * on) : mix(own, uCover.rgb * (0.8 + 0.15 * coverHash(k + 7.0)), on * 0.95);
+}
+
+uniform vec4 uCloudA, uCloudB;
+float cloudHash(ivec2 c, int part) {
+  uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u + uint(part * 1000 + int(uCloudB.w)) * 144665u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return float((h ^ (h >> 16)) & 65535u) / 65535.0;
+}
+/** How much of the sun's light the clouds let through to P. The same noise as in sky.ts. */
+float cloudShade(vec3 P) {
+  if (uCloudB.z <= 0.0) return 1.0;
+  vec3 D = uSun[3].xyz;
+  vec2 p = (P.xz - D.xz / min(D.y, -0.1) * (P.y - uCloudB.y) - uCloudA.xy) * uCloudA.z;
+  float sum = 0.0, share = 0.6;
+  int n = int(uCloudA.w);
+  p = mod(p, uCloudA.w);
+  for (int part = 0; part < 3; part++) {
+    ivec2 a = ivec2(floor(p)), b = (a + 1) % n;
+    vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    a = a % n;
+    sum += share * mix(mix(cloudHash(a, part), cloudHash(ivec2(b.x, a.y), part), f.x), mix(cloudHash(ivec2(a.x, b.y), part), cloudHash(b, part), f.x), f.y);
+    share = part == 0 ? 0.28 : 0.12;
+    p *= 2.0; n *= 2;
+  }
+  return 1.0 - uCloudB.z * smoothstep(uCloudB.x - 0.02, uCloudB.x + 0.06, sum);
 }
 
 vec3 boxEdge(vec3 a, vec3 b) {
@@ -343,7 +370,7 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
 #endif
 `;
   THREE.ShaderChunk.lights_fragment_begin = (chunk.slice(0, from) + boxes + chunk.slice(to))
-    .replace(sun, 'sunShadow( directionalShadowMap[ i ], worldP, worldN )');
+    .replace(sun, 'sunShadow( directionalShadowMap[ i ], worldP, worldN ) * cloudShade( worldP )');
 }
 
 // Alpha tells bounce.ts how much of the colour bounces on. Without this, a white room would light itself up more and more.

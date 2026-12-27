@@ -28,6 +28,8 @@ export class Post {
   private readonly blur = new Blur();
   /** How far the wind has carried the mist. */
   readonly drift = new THREE.Vector3();
+  /** Is there a sky box? */
+  sky = false;
   private readonly mixed: THREE.WebGLRenderTarget; // the picture before it is blurred
 
   private readonly aoMat = pass(/* glsl */ `
@@ -285,7 +287,7 @@ export class Post {
     const depth = this.scene.depthTexture, out = this.outMat.uniforms;
     let picture = this.scene;
     if (water) {
-      this.water.prepare(r, scene, camera, def, water, half, this.scene);
+      this.water.prepare(r, scene, camera, def, water, half, this.scene, this.sky);
       this.run(this.water.mat, this.wet);
       camera.layers.set(1);
       const { background } = scene, shadows = r.shadowMap.autoUpdate;

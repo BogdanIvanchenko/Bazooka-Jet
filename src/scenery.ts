@@ -26,6 +26,10 @@ export class VoxelPiece extends VoxelGrid {
   dirty = false;
   shaken = false; // the ground near it broke
   private own = false;
+  /** Of large ones only the blocks of voxels that were hit are made again: as meshes of their own, while they are left out of the first one. */
+  private readonly hit = new Set<number>();
+  private parts: Map<number, THREE.Mesh> | null = null;
+  private quads = new Uint32Array(0); // the block of every side of a voxel in the first mesh
 
   constructor(protected cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: { patch?: number; line?: number; tree?: number }, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
     super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
@@ -47,10 +51,74 @@ export class VoxelPiece extends VoxelGrid {
     }
     this.cells[this.idx(x, y, z)] = 0;
     this.dirty = true;
+    // the voxels next to it show now, or are lit differently
+    for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
+  }
+  private block(x: number, y: number, z: number): number {
+    return (x >> 4) + 64 * ((y >> 4) + 64 * (z >> 4));
   }
 
-  geometry(): THREE.BufferGeometry {
-    return this.surface(0, this.nx, 0, this.ny, 0, this.nz, true);
+  geometry(x0 = 0, x1 = this.nx, y0 = 0, y1 = this.ny, z0 = 0, z1 = this.nz): THREE.BufferGeometry {
+    return this.surface(x0, x1, y0, y1, z0, z1, true);
+  }
+
+  /** Brings the mesh in line with the voxels. False if it has to be made anew as a whole. */
+  patch(): boolean {
+    const m = this.mesh;
+    if (!m || this.cells.length < 8000) {
+      this.hit.clear();
+      return false;
+    }
+    if (!this.parts) {
+      // the same vertices, but an index of its own
+      const all = m.geometry, g = m.userData.own ? all : new THREE.BufferGeometry(), p = all.getAttribute('position').array, n = all.getAttribute('normal').array, c = this.cell;
+      for (const [name, a] of Object.entries(all.attributes)) g.setAttribute(name, a);
+      const index = all.index!.clone();
+      index.setUsage(THREE.DynamicDrawUsage);
+      g.setIndex(index);
+      g.boundingSphere = all.boundingSphere!.clone();
+      this.quads = new Uint32Array(index.count / 6);
+      for (let q = 0; q < this.quads.length; q++) {
+        const at = [0, 1, 2].map((k) => {
+          const i = 12 * q + k, s = c.getComponent(k); // the middle of the four corners, half a voxel inwards
+          return Math.floor((p[i] + p[i + 3] + p[i + 6] + p[i + 9]) / (4 * s) - n[i] * 0.5);
+        });
+        this.quads[q] = this.block(at[0], at[1], at[2]);
+      }
+      this.parts = new Map();
+      m.geometry = g;
+    }
+    const index = m.geometry.index!, fresh = [...this.hit].filter((b) => !this.parts!.has(b));
+    if (fresh.length) {
+      const gone = new Set(fresh);
+      for (let q = 0; q < this.quads.length; q++) if (gone.has(this.quads[q])) (index.array as Uint32Array).fill(0, 6 * q, 6 * q + 6);
+      index.needsUpdate = true;
+    }
+    for (const b of this.hit) {
+      const x = 16 * (b & 63), y = 16 * ((b >> 6) & 63), z = 16 * (b >> 12), geo = this.geometry(x, x + 16, y, y + 16, z, z + 16), old = this.parts.get(b);
+      if (old) {
+        old.geometry.dispose();
+        old.geometry = geo;
+        continue;
+      }
+      const part = new THREE.Mesh(geo, m.material);
+      part.castShadow = part.receiveShadow = true;
+      part.customDepthMaterial = m.customDepthMaterial;
+      m.add(part);
+      this.parts.set(b, part);
+    }
+    this.hit.clear();
+    return true;
+  }
+
+  /** Lets go of meshes that no other one shares. */
+  free() {
+    if (!this.mesh || !this.parts) return;
+    const g = this.mesh.geometry;
+    if (!this.mesh.userData.own) for (const name of Object.keys(g.attributes)) g.deleteAttribute(name); // others use them too
+    g.dispose();
+    for (const p of this.parts.values()) p.geometry.dispose();
+    this.parts = null;
   }
 
   /** Lets go of what is no longer connected to its bottom, or of all of it if the ground below is gone. */
@@ -75,7 +143,7 @@ export class VoxelPiece extends VoxelGrid {
       if (y < ny - 1) visit(i + nx * nz);
     }
     this.drop(seen, out);
-    this.alive = this.cells.some((c) => c !== 0);
+    this.alive = seen.includes(1);
   }
 
   private held(t: Terrain): boolean {
@@ -126,8 +194,8 @@ export class TreePiece extends VoxelPiece {
   sheds(look: TreeLook): Shedding {
     return { look, cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, origin: this.origin };
   }
-  geometry(): THREE.BufferGeometry {
-    return addSway(super.geometry(), this.shape, this.sway);
+  geometry(...range: number[]): THREE.BufferGeometry {
+    return addSway(super.geometry(...range), this.shape, this.sway);
   }
 }
 
@@ -191,7 +259,7 @@ export class Scenery {
   private reach = 0; // of characters in the grass, the longest
   private sea = -Infinity; // level of the water, which grass doesn't grow in
 
-  constructor(scene: THREE.Scene, private readonly mat: THREE.Material) {
+  constructor(scene: THREE.Scene, readonly mat: THREE.Material) {
     scene.add(this.group);
   }
 
@@ -396,6 +464,10 @@ export class Scenery {
       p.settle(terrain, out);
       if (!p.dirty) continue;
       p.dirty = false;
+      if (p.patch()) {
+        p.mesh!.visible = p.alive;
+        continue;
+      }
       if (p.slot && !p.mesh) { // from now on it is drawn on its own
         p.slot.mesh.setMatrixAt(p.slot.i, NONE);
         p.slot.mesh.instanceMatrix.needsUpdate = true;
@@ -461,6 +533,7 @@ export class Scenery {
   }
 
   clear() {
+    for (const p of this.pieces) p.free();
     for (const m of this.group.children as THREE.Mesh[]) {
       if (m.userData.own || (m instanceof THREE.InstancedMesh && m.material === this.grassMat)) m.geometry.dispose();
       if (m instanceof THREE.InstancedMesh) m.dispose();

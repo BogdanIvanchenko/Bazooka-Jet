@@ -68,12 +68,14 @@ export class Banks {
     const n = Math.ceil((2 * half) / Banks.CELL - 1e-6);
     if (n !== this.n) {
       this.solid = new Uint8Array(n * n);
-      this.away = new Float32Array(n * n);
     }
     Object.assign(this, { n, half, level });
+    this.map?.dispose();
+    this.map = null;
     this.scan(0, n - 1, 0, n - 1);
-    this.finish();
+    this.finish([0, n - 1, 0, n - 1]);
   }
+  private map: THREE.DataTexture | null = null;
   private look: (WaterLook & { color: string }) | null = null;
 
   /** Another look for the same water. */
@@ -92,34 +94,52 @@ export class Banks {
     if (!this.stale.length || this.wait > 0) return;
     this.wait = 0.12;
     const at = (v: number) => Math.min(this.n - 1, Math.max(0, Math.floor((v + this.half) / Banks.CELL)));
-    for (const [p, r] of this.stale.some((s) => s[1] >= 1000) ? [[new THREE.Vector3(), 1000] as const] : this.stale) this.scan(at(p.x - r), at(p.x + r), at(p.z - r), at(p.z + r));
+    const new_ = [this.n, -1, this.n, -1];
+    for (const [p, r] of this.stale.some((s) => s[1] >= 1000) ? [[new THREE.Vector3(), 1000] as const] : this.stale) {
+      const b = this.scan(at(p.x - r), at(p.x + r), at(p.z - r), at(p.z + r));
+      for (let k = 0; k < 4; k++) new_[k] = k & 1 ? Math.max(new_[k], b[k]) : Math.min(new_[k], b[k]);
+    }
     this.stale = [];
-    this.finish();
+    if (new_[1] >= 0) this.finish(new_); // most shots don't change the edge
   }
 
-  private scan(x0: number, x1: number, z0: number, z1: number) {
-    const { n, half, level } = this, c = Banks.CELL;
+  /** Returns where it changed: x from–to, z from–to, or from > to. */
+  private scan(x0: number, x1: number, z0: number, z1: number): number[] {
+    const { n, half, level } = this, c = Banks.CELL, b = [n, -1, n, -1];
     for (let z = z0; z <= z1; z++)
       for (let x = x0; x <= x1; x++) {
         const s = this.solids!((x + 0.5) * c - half, (z + 0.5) * c - half);
         let hit = 0;
         for (let i = 0; i < s.length; i += 2) if (s[i] < level - 0.01 && s[i + 1] > level - 0.01) hit = 1;
+        if (this.solid[x + n * z] === hit) continue;
         this.solid[x + n * z] = hit;
+        b[0] = Math.min(b[0], x);
+        b[1] = Math.max(b[1], x);
+        b[2] = Math.min(b[2], z);
+        b[3] = Math.max(b[3], z);
       }
+    return b;
   }
 
-  private finish() {
-    const { n, solid, away } = this, c = Banks.CELL;
-    for (let i = 0; i < away.length; i++) away[i] = solid[i] ? -c / 2 : FAR;
-    spread(away, n, c, (i) => !solid[i]);
-    const data = new Uint8Array(n * n);
-    for (let i = 0; i < data.length; i++) data[i] = Math.max(0, Math.min(255, Math.round((away[i] / FAR) * 255)));
-    const t = new THREE.DataTexture(data, n, n, THREE.RedFormat);
-    t.minFilter = t.magFilter = THREE.LinearFilter;
-    t.unpackAlignment = 1;
-    t.needsUpdate = true;
-    if (shoreMap.uShore.value !== none) shoreMap.uShore.value.dispose();
-    shoreMap.uShore.value = t;
+  /** Works out how far it is to the edge, around where that changed. */
+  private finish([x0, x1, z0, z1]: number[]) {
+    const { n, solid } = this, c = Banks.CELL, f = Math.ceil(FAR / c);
+    // what is up to FAR away can be different now, and that depends on what is as far away again
+    const m = Math.min(n, Math.max(x1 - x0, z1 - z0) + 1 + 4 * f), ax = Math.max(0, Math.min(n - m, x0 - 2 * f)), az = Math.max(0, Math.min(n - m, z0 - 2 * f));
+    if (this.away.length < m * m) this.away = new Float32Array(m * m);
+    const { away } = this, at = (i: number) => ax + (i % m) + n * (az + Math.floor(i / m));
+    for (let i = 0; i < m * m; i++) away[i] = solid[at(i)] ? -c / 2 : FAR;
+    spread(away, m, c, (i) => !solid[at(i)]);
+    if (!this.map) {
+      this.map = new THREE.DataTexture(new Uint8Array(n * n), n, n, THREE.RedFormat);
+      this.map.minFilter = this.map.magFilter = THREE.LinearFilter;
+      this.map.unpackAlignment = 1;
+    }
+    const data = this.map.image.data;
+    for (let z = Math.max(0, z0 - f); z <= Math.min(n - 1, z1 + f); z++)
+      for (let x = Math.max(0, x0 - f); x <= Math.min(n - 1, x1 + f); x++) data[x + n * z] = Math.max(0, Math.min(255, Math.round((away[x - ax + m * (z - az)] / FAR) * 255)));
+    this.map.needsUpdate = true;
+    shoreMap.uShore.value = this.map;
     shoreMap.uShoreK.value.set(this.half, n);
     this.drops();
   }

@@ -269,6 +269,12 @@ export class Projectiles {
     }
   }
 
+  /** Everything it draws with. */
+  materials(): THREE.Material[] {
+    for (const g of GUNS) this.tracer(g);
+    return [this.nadeMat, ...this.tracerMats.values()];
+  }
+
   clear() {
     for (const b of this.bullets) this.scene.remove(b.mesh);
     for (const n of this.nades) this.scene.remove(n.mesh);

@@ -16,6 +16,7 @@ import { bridgeAt, nearBridge, type BridgeDef } from '../bridges';
 import { bake, decodeAir } from '../bake';
 import { curvePoints, loopCurve } from '../curve';
 import { PATH, pathOutline, type PathDef } from '../paths';
+import { SKY, defaultSky, type SkyDef } from '../sky';
 import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
@@ -63,7 +64,7 @@ type Filter = (typeof FILTERS)[number];
 /** Where the browser remembers which groups of the panels are folded, and the filter. */
 const UI_STORE = 'voxel-shooter.editor.ui';
 /** Groups that start folded. */
-const FOLDED = ['Player camera', 'Weather', 'Water', 'Light', 'Fog', 'Picture'];
+const FOLDED = ['Player camera', 'Weather', 'Sky', 'Water', 'Light', 'Fog', 'Picture'];
 
 interface Preset {
   label: string;
@@ -206,7 +207,7 @@ const clamp = THREE.MathUtils.clamp;
 
 export class Editor {
   active = false;
-  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), time: 'Day', times: {}, water: null, weather: null };
+  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), time: 'Day', times: {}, water: null, weather: null, sky: defaultSky() };
   private items: Item[] = [];
   private selected = new Set<number>();
   private objects = new Map<number, THREE.Group>();
@@ -435,7 +436,7 @@ export class Editor {
   // ---------- state, history, saving ----------
 
   private setLevel(d: LevelData) {
-    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, time: d.time, times: structuredClone(d.times), water: d.water && { ...d.water }, weather: d.weather && { ...d.weather } };
+    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, time: d.time, times: structuredClone(d.times), water: d.water && { ...d.water }, weather: d.weather && { ...d.weather }, sky: d.sky && { ...d.sky } };
     this.items = itemsOf(d);
     this.setExtras({ ...d.terrain, patches: d.patches, lines: d.lines, designs: d.designs });
     this.rules = rulesOf(d, this.items);
@@ -2351,6 +2352,9 @@ export class Editor {
     return this.set.water;
   }
 
+  get sky(): SkyDef | null {
+    return this.set.sky;
+  }
   get weather(): WeatherDef | null {
     return this.set.weather;
   }
@@ -2725,6 +2729,7 @@ export class Editor {
       if (!this.groundTool) {
         this.cameraFields(p);
         this.weatherFields(p);
+        this.skyFields(p);
         this.waterFields(p);
         this.lightingFields(p);
       }
@@ -3177,6 +3182,14 @@ export class Editor {
     p.append(el('h3', { title: now ? names[now - 1] : 'Off' }, 'Weather'));
     this.choiceField(p, 'Weather', 'Starts with values that suit it; tune them below', ['Off', ...names], now, (i) => (this.set.weather = i ? { ...WEATHERS[names[i - 1]] } : null));
     if (!w) return;
+    if (w.kind === 'sun') {
+      this.percentField(p, 'Sunshine', 'Makes the sun brighter, shadows sharper and the air clearer, and takes away clouds. At night it only clears the air', w.amount, (v) => (w.amount = v));
+      this.colorField(p, 'Sun tint', '', w.color, (c) => (w.color = c));
+      this.rangeField(p, 'Wind', 'Moves clouds, grass, trees, smoke and flames', w.wind, WEATHER.wind[1], 0.5, 'm/s', (v) => (w.wind = v), true);
+      this.rangeField(p, 'Wind direction', 'Where it blows to', w.turn, 360, 5, '°', (v) => (w.turn = v), true);
+      this.percentField(p, 'In the air', 'Haze, as on a hot day', w.haze, (v) => (w.haze = v));
+      return;
+    }
     const what = { rain: 'drops', snow: 'flakes', sand: 'grains' }[w.kind];
     const percent = (label: string, title: string, key: Exclude<keyof typeof WEATHER, 'wind' | 'turn' | 'bolts'>) =>
       this.percentField(p, label, title, w[key], (v) => (w[key] = v), WEATHER[key][1] * 100, WEATHER[key][0] * 100);
@@ -3192,6 +3205,28 @@ export class Editor {
     if (!w.bolts) return;
     percent('Flash', 'How bright the lightning is', 'boltPower');
     this.colorField(p, 'Flash colour', '', w.boltColor, (c) => (w.boltColor = c));
+  }
+
+  /** The sky box and its clouds. */
+  private skyFields(p: HTMLElement) {
+    const s = this.set.sky;
+    p.append(el('h3', { title: s ? (s.amount ? 'Clouds' : 'Clear') : 'Off' }, 'Sky'));
+    this.choiceField(p, 'Sky box', 'Its colours follow the light and the weather. Without it the Background colour (under Picture) is all around. Tilt the view to see it', ['Off', 'On'], Number(!!s), (on) => (this.set.sky = on ? defaultSky() : null));
+    if (!s) return;
+    this.percentField(p, 'Clouds', 'How much of the sky they cover; 0 is none. Rain, snow and storms bring more and darker ones, sunny weather leaves fewer', s.amount, (v) => (s.amount = v));
+    if (!s.amount) return;
+    const metres = (label: string, title: string, key: 'size' | 'height' | 'thick' | 'voxel', step: number) => this.rangeField(p, label, title, s[key], SKY[key][1], step, 'm', (v) => (s[key] = v), true, SKY[key][0]);
+    metres('Cloud size', 'How wide they are, about', 'size', 2);
+    metres('Cloud height', 'Above the base line', 'height', 5);
+    metres('Thickness', 'From the bottom to the top of the thickest ones', 'thick', 1);
+    metres('Cloud voxels', 'Size of the blocks they are made of', 'voxel', 0.5);
+    this.percentField(p, 'Speed', '100 is as fast as the wind, which the weather sets. 0 keeps them still', s.speed, (v) => (s.speed = v), SKY.speed[1] * 100);
+    this.percentField(p, 'Cloud shadows', 'How much of the sunlight they keep off the ground; 0 is none', s.shade, (v) => (s.shade = v));
+    this.colorField(p, 'Cloud colour', 'Light and weather tint it', s.color, (c) => (s.color = c));
+    p.append(el('div', { className: 'ed-row' }, this.button('New pattern', () => {
+      s.seed = Math.floor(Math.random() * (SKY.seed[1] + 1));
+      this.commit();
+    }, 'Arranges the clouds anew')));
   }
 
   /** What the whole ground is made of. */

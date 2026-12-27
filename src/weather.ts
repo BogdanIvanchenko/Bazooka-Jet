@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingDef, WeatherDef } from './leveldata';
+import { nightOf } from './sky';
 import { LAMPS, bounced, hazeLamps } from './light';
 import { SKYLINE, type Skyline } from './skyline';
 
@@ -14,8 +15,11 @@ export function airLight(def: LightingDef, out: THREE.Color): THREE.Color {
   return out.set(def.ambientColor).multiplyScalar(0.6 * def.ambient).add(new THREE.Color(def.sunColor).multiplyScalar(0.5 * def.sun));
 }
 
+/** The air without weather. */
+export const BREEZE = { turn: 60, wind: 1.5 };
+
 /** Where the wind blows to, metres per second. */
-export function windOf(w: WeatherDef | null, out = new THREE.Vector3()): THREE.Vector3 {
+export function windOf(w: Pick<WeatherDef, 'turn' | 'wind'> | null, out = new THREE.Vector3()): THREE.Vector3 {
   if (!w) return out.set(0, 0, 0);
   const a = THREE.MathUtils.degToRad(w.turn);
   return out.set(Math.sin(a) * w.wind, 0, Math.cos(a) * w.wind);
@@ -136,11 +140,16 @@ ${end}
     this.drift.addScaledVector(this.wind, dt);
     const s = this.shared, cover = bounced.uCover.value;
     cover.w = w?.cover ?? 0;
-    this.drops.visible = !!w && w.amount > 0;
+    this.drops.visible = !!w && w.kind !== 'sun' && w.amount > 0;
     this.splashes.visible = !!w && w.kind === 'rain' && w.amount > 0;
     if (!w) {
       this.dropBolt();
       return def;
+    }
+    if (w.kind === 'sun') {
+      cover.w = 0;
+      this.dropBolt();
+      return this.mix(this.shine(def, w), w);
     }
     const c = new THREE.Color(w.kind === 'rain' ? 0 : w.color);
     cover.set(c.r, c.g, c.b, w.cover);
@@ -168,6 +177,15 @@ ${end}
     this.drops.geometry.instanceCount = Math.round(MOST * w.amount);
     this.splashes.geometry.instanceCount = Math.round(MOST_SPLASHES * w.amount);
     return now;
+  }
+
+  /** Bright and clear, with crisp shadows. At night it only clears the air. */
+  private shine(def: LightingDef, w: WeatherDef): LightingDef {
+    const k = w.amount * (1 - nightOf(def)), blend = (a: string, b: string, x: number) => `#${new THREE.Color(a).lerp(new THREE.Color(b), x).getHexString()}`;
+    return {
+      ...def, sun: def.sun * (1 + 0.5 * k), sunColor: blend(def.sunColor, w.color, 0.5 * k), ambient: def.ambient * (1 + 0.15 * k), ambientColor: blend(def.ambientColor, '#b4d2ff', 0.35 * k),
+      shadow: def.shadow * (1 - 0.6 * w.amount), fog: def.fog * (1 - w.amount), saturation: def.saturation + 0.12 * k,
+    };
   }
 
   /** Dust, or rain and snow in the air, as mist. */

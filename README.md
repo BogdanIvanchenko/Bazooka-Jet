@@ -208,10 +208,17 @@ that is lower than its level, tunnels too. Wading slows players down. Water deep
 Water is made of voxels. The level's water and every water block have their own *Water voxels* (size), *Waves*, *Foam* along the edges with
 its *Foam width* and *Foam colour*, and *Sprinkles*, drops that jump up along the edges and in waterfalls, with their *Sprinkle height*.
 
-**Weather.** With nothing selected, the Level panel offers rain, snow, a sandstorm and a thunderstorm. Each starts with
+**Weather.** With nothing selected, the Level panel offers sunny weather, rain, snow, a sandstorm and a thunderstorm. *Sunny*
+makes the sun brighter, shadows sharper and the air clearer (*Sunshine*, *Sun tint*); at night it only clears the air. The others start with
 values that suit it, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
 *Cover*. *Lightning* (strikes per minute) works with every kind. Rain and snow stay out of tunnels and off what is
 under a roof. Weather is only for the eye: lightning does no damage, and there is no sound.
+
+**Sky.** The sky box follows the light and the weather by itself: blue by day, warm around a low sun, dark with stars and a moon when the sun's colour
+is blue, grey in rain and snow, brown in a sandstorm. You see it with the camera behind the character, in the editor when you tilt the view, and
+mirrored in water. Its clouds are made of voxels. *Sky* in the Level panel sets how much they cover, their size, height, thickness, voxels, colour,
+speed (100 is as fast as the wind) and how dark their shadows on the ground are; *New pattern* arranges them anew. Rain, snow and storms bring more and
+darker clouds, sunny weather fewer. Without the sky box the *Background* colour is all around. Levels from before get a sky too.
 
 **Fire.** Its panel sets width, height, intensity, light and colour, and the height and amount of *Smoke* and *Particles* (0 = none).
 Fires light what is around them, sway in the wind and go out when water reaches them. They don't hurt or spread.
@@ -308,6 +315,11 @@ exported level to change it.
   mirror image. See-through things that don't write depth are drawn after it.
 - **Weather**: `src/weather.ts` moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
   topmost surface every 25 cm, for where they land and what gets covered.
+- **Sky**: `src/sky.ts`, a box drawn where nothing else is. Its shader follows each line of sight through a pattern of cloud columns that repeats every 256
+  voxels. `cloudShade` in `src/light.ts` works out the same noise for the shadows; keep both alike.
+- **Smooth shooting**: a hit only redoes what it touched. Large pieces such as trees are remade in blocks of 16³ voxels (`patch` in `src/scenery.ts`), and
+  the edge of the water and the skyline only around the hit. `src/main.ts` keeps one of each surface that fights need in the scene, so that no shader
+  has to be prepared in the middle of one.
 - **Fire**: `src/fire.ts`, cubes that the shader moves.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
   `course()` finds the way down from every block, and only the cells along it take water until it spreads at the end.

@@ -14,7 +14,7 @@ import { DEPTH, NOISE, pass } from './pass';
 export class Water {
   readonly mat = pass(/* glsl */ `
     varying vec2 vUv; uniform sampler2D tMap, tMirror, tMirrorDepth; uniform mat4 uWorld, uMirror;
-    uniform vec3 uEye, uTint, uSky, uSunLight, uSunWay; uniform float uLevel, uHalf, uMurk, uWaves, uShine, uTime, uVox, uFoam, uFoamWide;
+    uniform vec3 uEye, uTint, uSky, uSunLight, uSunWay; uniform float uOpen, uLevel, uHalf, uMurk, uWaves, uShine, uTime, uVox, uFoam, uFoamWide;
     uniform vec3 uFoamColor; uniform sampler2D uShore; uniform vec2 uShoreK;
     ${DEPTH}
     ${NOISE}
@@ -97,7 +97,7 @@ export class Water {
       vec4 m = uMirror * vec4(mid.x, uLevel, mid.y, 1.0);
       vec2 at = clamp(m.xy / m.w * 0.5 + 0.5 + slope * 0.09, 0.001, 0.999);
       vec3 image = min(textureLod(tMirror, at, 0.0).rgb, vec3(12.0));
-      if (textureLod(tMirrorDepth, at, 0.0).r >= 1.0) image += uSky * 1.6;
+      if (textureLod(tMirrorDepth, at, 0.0).r >= 1.0) image += uSky * uOpen;
       vec3 R = reflect(dir, N);
       // glints on single voxels
       float glint = foamHash(cell + floor(uTime * 1.5 + own * 7.0));
@@ -109,7 +109,7 @@ export class Water {
     }`, {
     tMap: { value: null }, tDepth: { value: null }, uInv: { value: null }, tMirror: { value: null }, tMirrorDepth: { value: null },
     uWorld: { value: null }, uMirror: { value: new THREE.Matrix4() }, uEye: { value: null }, uTint: { value: new THREE.Color() }, uSky: { value: new THREE.Color() },
-    uSunLight: { value: new THREE.Color() }, uSunWay: { value: new THREE.Vector3() }, uLevel: { value: 0 }, uHalf: { value: 0 }, uMurk: { value: 1 }, uWaves: { value: 1 },
+    uSunLight: { value: new THREE.Color() }, uSunWay: { value: new THREE.Vector3() }, uOpen: { value: 0 }, uLevel: { value: 0 }, uHalf: { value: 0 }, uMurk: { value: 1 }, uWaves: { value: 1 },
     uShine: { value: 1 }, uTime: { value: 0 }, uLamp: { value: hazeLamps.data }, uCount: { value: 0 },
     ...shoreMap, uVox: { value: 0.25 }, uFoam: { value: 0 }, uFoamWide: { value: 1 }, uFoamColor: { value: new THREE.Color() },
   });
@@ -126,7 +126,7 @@ export class Water {
   }
 
   /** Draws the mirror image and sets the material up. Call after the scene itself, which draws the shadows. */
-  prepare(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef, half: number, from: THREE.WebGLRenderTarget) {
+  prepare(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef, half: number, from: THREE.WebGLRenderTarget, open: boolean) {
     const eye = this.eye, u = this.mat.uniforms, flip = (v: THREE.Vector3) => v.setY(2 * water.level - v.y);
     camera.updateMatrixWorld();
     const p = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
@@ -164,6 +164,7 @@ export class Water {
     u.uSky.value.set(def.ambientColor).multiplyScalar(0.16 * def.ambient);
     u.uSunLight.value.set(def.sunColor).multiplyScalar(0.16 * def.sun);
     sunWay(def, u.uSunWay.value).negate();
+    u.uOpen.value = open ? 0 : 1.6; // without a sky, some light comes from where nothing is
     u.uLevel.value = water.level;
     u.uHalf.value = half;
     u.uMurk.value = 3.5 * 0.05 ** water.clarity;

@@ -8,26 +8,37 @@ export class Skyline {
   n = 0;
   half = 0;
   data = new Float32Array(0);
+  private base = new Float32Array(0); // without flowing water
   private tex: THREE.DataTexture | null = null;
 
-  /** `ground` gives the height of the ground; `tops` calls back for every other surface. */
-  build(half: number, ground: (x: number, z: number) => number, tops: { box: THREE.Box3; top?: (x: number, z: number) => number }[], flow: Flow) {
+  /**
+   * `ground` gives the height of the ground; `tops` calls back for every other surface.
+   * `area` (metres: x from–to, z from–to): only there something changed, apart from flowing water. Null: nowhere.
+   */
+  build(half: number, ground: (x: number, z: number) => number, tops: { box: THREE.Box3; top?: (x: number, z: number) => number }[], flow: Flow, area: number[] | null = [-half, half, -half, half]) {
     const c = Skyline.CELL, n = Math.ceil((2 * half) / c);
-    if (n !== this.n || !this.tex) {
+    if (n !== this.n || half !== this.half || !this.tex) {
+      area = [-half, half, -half, half];
       this.tex?.dispose();
       this.data = new Float32Array(n * n);
+      this.base = new Float32Array(n * n);
       this.tex = new THREE.DataTexture(this.data, n, n, THREE.RedFormat, THREE.FloatType);
     }
     this.n = n;
     this.half = half;
     const at = (i: number) => (i + 0.5) * c - half, index = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + half) / c)));
-    for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) this.data[x + n * z] = ground(at(x), at(z));
-    for (const { box, top } of tops)
-      for (let z = index(box.min.z + 0.01); z <= index(box.max.z - 0.01); z++)
-        for (let x = index(box.min.x + 0.01); x <= index(box.max.x - 0.01); x++) {
-          const h = top ? top(at(x), at(z)) : box.max.y, i = x + n * z;
-          if (h > this.data[i]) this.data[i] = h;
-        }
+    const { base } = this;
+    if (area) {
+      const [x0, x1, z0, z1] = area.map(index);
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) base[x + n * z] = ground(at(x), at(z));
+      for (const { box, top } of tops)
+        for (let z = Math.max(z0, index(box.min.z + 0.01)); z <= Math.min(z1, index(box.max.z - 0.01)); z++)
+          for (let x = Math.max(x0, index(box.min.x + 0.01)); x <= Math.min(x1, index(box.max.x - 0.01)); x++) {
+            const h = top ? top(at(x), at(z)) : box.max.y, i = x + n * z;
+            if (h > base[i]) base[i] = h;
+          }
+    }
+    this.data.set(base);
     // a bit above water, so nothing lies on the ground under it
     flow.surfaces((x, z, y) => {
       const i = index(x) + n * index(z);

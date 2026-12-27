@@ -92,6 +92,7 @@ class CubeParticles {
   }
 
   update(dt: number, ground: Ground) {
+    if (!this.n && !this.mesh.count) return;
     const { p, v, r, life, o } = this;
     const damp = Math.exp(-o.drag * dt);
     for (let i = 0; i < this.n; i++) {
@@ -173,8 +174,12 @@ class CubeParticles {
       }
     }
     this.mesh.count = this.n;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
+    // only those in use go to the graphics card
+    for (const [a, k] of [[this.mesh.instanceMatrix, 16], [this.mesh.instanceColor!, 3]] as const) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.n * k);
+      a.needsUpdate = this.n > 0;
+    }
   }
 
   get active() {
@@ -250,7 +255,7 @@ export class Effects {
   /** What cases and magazines fall on: also walls, rocks and objects. */
   surface: ((x: number, z: number, y: number) => number) | null = null;
   private scene: THREE.Scene;
-  private scorchTex = scorchTexture();
+  readonly scorchMat = new THREE.MeshBasicMaterial({ map: scorchTexture(), transparent: true, depthWrite: false }); // of all scorch marks
   private scorches: { mesh: THREE.Mesh; x: number; y: number; z: number; size: number; lift: number; dirty: boolean }[] = [];
   private scorchCount = 0;
   private flashes: FlashLight[];
@@ -375,8 +380,7 @@ export class Effects {
     this.blasts.fire(pos, radius, this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
     this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), 60, 0xffa040);
     // scorch mark (kept, oldest recycled)
-    const scMat = new THREE.MeshBasicMaterial({ map: this.scorchTex, transparent: true, depthWrite: false });
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), scMat);
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.scorchMat);
     mesh.renderOrder = 1;
     this.scene.add(mesh);
     mesh.userData.underWater = true; // it is on the ground, not on the surface
@@ -399,7 +403,6 @@ export class Effects {
   private dropScorch(m: THREE.Mesh) {
     this.scene.remove(m);
     m.geometry.dispose();
-    (m.material as THREE.Material).dispose();
   }
 
   clearScorches() {

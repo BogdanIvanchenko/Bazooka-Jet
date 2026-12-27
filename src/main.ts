@@ -5,7 +5,8 @@ import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
-import { Weather, airLight, windOf } from './weather';
+import { Sky, type SkyDef } from './sky';
+import { BREEZE, Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
 import { RulePlay } from './ruleplay';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
@@ -56,17 +57,19 @@ const level = new Level(scene, DEFAULT_LEVEL);
 const effects = new Effects(scene);
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
+const sky = new Sky(scene);
 weather.onStrike = (p) => effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), 40, 0xcfe0ff);
 const fires = new Fires(scene);
 fires.onOut = (f) => effects.dustBurst(new THREE.Vector3(f.x, f.y + 0.2, f.z), new THREE.Vector3(0, 1.2, 0), 40, 3, 0xc8ccd0, 0.12);
 /** Weather for this frame. Returns the light with what it does to it. */
-function updateWeather(dt: number, w: WeatherDef | null, light: LightingDef, focus: THREE.Vector3, reach: number, sea: number): LightingDef {
+function updateWeather(dt: number, w: WeatherDef | null, box: SkyDef | null, light: LightingDef, focus: THREE.Vector3, reach: number, sea: number): LightingDef {
   const now = weather.update(dt, w, light, focus, reach, level.sky, sea);
   post.drift.copy(weather.drift);
   fireAir.uTime.value += dt;
   windOf(w, fireAir.uWind.value);
   airLight(now, fireAir.uLit.value);
-  return now;
+  post.sky = !!box;
+  return sky.update(dt, camera, box, w, windOf(w ?? BREEZE), now);
 }
 
 let softBoxes: PlacedBox[] = [];
@@ -93,7 +96,19 @@ let nadeCooldown = 0;
 let nadeCounter = 0;
 
 const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+// The graphics card needs up to a quarter of a second to get ready for a new kind of surface. That would be in the middle
+// of a fight: the first bullet, grenade, scorch mark or broken rock. So there is always one of each, too small to see.
+{
+  const dot = new THREE.BufferGeometry();
+  for (const [name, n] of [['position', 3], ['normal', 3], ['color', 3], ['uv', 2]] as const) dot.setAttribute(name, new THREE.Float32BufferAttribute(new Float32Array(3 * n), n));
+  for (const m of [...projectiles.materials(), effects.scorchMat, level.scenery.mat]) {
+    const one = new THREE.Mesh(dot, m);
+    one.frustumCulled = false;
+    one.position.y = -500;
+    scene.add(one);
+  }
+}
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 const pendingExplosions: { t: VoxelTarget; delay: number }[] = [];
@@ -1066,7 +1081,7 @@ function frame() {
     editor.update(dt);
     level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
     leaves.update(dt, editor.shedding(), leafFloor);
-    const light = updateWeather(dt, editor.weather, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
+    const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
     lighting.update(dt, light, editor.softBoxes, editor.panels, editor.cameraFocus, 34);
     level.scenery.shadeGrass(null, 0);
     post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
@@ -1220,7 +1235,7 @@ function frame() {
   }
   camera.updateMatrixWorld();
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
-  const light = updateWeather(dt, level.weather, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
+  const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...fires.lights], level.panels, camFocus, shadowReach);
