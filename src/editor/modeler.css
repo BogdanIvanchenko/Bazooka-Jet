@@ -40,7 +40,7 @@
 #md-left { left: 10px; width: 136px; padding: 8px; }
 #md-left h3 { margin: 0 0 6px; font-size: 13px; }
 #md-left .ed-tools button { width: 100%; }
-#md-left .ed-tools + h3 { margin-top: 10px; }
+#md-left .ed-tools + h3, #md-left .ed-tools + div h3 { margin-top: 10px; }
 #md-side { right: 10px; width: 304px; padding: 0 12px 10px; }
 #md-side h3 { margin: 10px 0 6px; font-size: 13px; }
 

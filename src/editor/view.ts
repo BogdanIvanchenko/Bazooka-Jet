@@ -9,6 +9,7 @@ import { wallPieces, type DesignDef } from '../scatter';
 import { VoxelPiece } from '../piece';
 import type { CraftDef } from '../craft';
 import { glassMat, shiningMat } from '../craftmat';
+import { poseOf } from '../moves';
 import { madeCraft, madeHouse, madeVehicle } from '../placed';
 import { treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
@@ -77,11 +78,39 @@ function numberTexture(n: number): THREE.Texture {
   return t;
 }
 
-function craftMesh(d: CraftDef, turn: number): THREE.Mesh {
-  const { geo, glass, glows } = madeCraft(d, turn), m = new THREE.Mesh(geo, glows ? shiningMat : voxelMat);
-  m.castShadow = m.receiveShadow = true;
-  if (glass) m.add(new THREE.Mesh(glass, glassMat));
-  return m;
+/** Shows a model, `up` metres above the ground: what stands still, and what moves where it is at a time in seconds, or where it was built. */
+function showCraft(g: THREE.Group, d: CraftDef, turn: number, up: number, secs: number | null) {
+  const made = madeCraft(d, turn), all = [made, ...made.movers];
+  if (g.userData.made !== made) { // it was turned, or changed in the model editor
+    g.userData.made = made;
+    if (g.userData.ghost) for (const m of g.children) for (const o of [m, ...m.children]) ((o as THREE.Mesh).material as THREE.Material).dispose();
+    g.clear();
+    for (const { geo, glass, glows } of all) {
+      const m = new THREE.Mesh(geo, glows ? shiningMat : voxelMat);
+      m.castShadow = m.receiveShadow = true;
+      if (glass) m.add(new THREE.Mesh(glass, glassMat));
+      g.add(m);
+    }
+    if (g.userData.ghost) seeThrough(g);
+  }
+  all.forEach(({ shape, group }, i) => {
+    const m = g.children[i];
+    m.position.set(-shape.x, up - shape.y, -shape.z);
+    if (!group || secs === null) return;
+    m.matrixAutoUpdate = false;
+    poseOf(d.moves, group, secs, turn, m.matrix).premultiply(step.makeTranslation(0, up - made.lift, 0)).multiply(step.makeTranslation(m.position.x, m.position.y - up + made.lift, m.position.z));
+    m.matrixWorldNeedsUpdate = true;
+  });
+}
+const step = new THREE.Matrix4();
+function seeThrough(g: THREE.Object3D) {
+  g.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const own = o.material as THREE.Material;
+    o.material = own.clone();
+    Object.assign(o.material, { transparent: true, opacity: Math.min(own.opacity, 0.6) });
+    o.castShadow = false;
+  });
 }
 
 /** Mesh for an item; call placeObject to position it. */
@@ -103,7 +132,7 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
     g.children[0].customDepthMaterial = treeShadow;
   } else if (i.kind === 'house') add(madeHouse(i, 0).geo, voxelMat);
   else if (i.kind === 'vehicle') add(madeVehicle(i).geo, voxelMat);
-  else if (i.kind === 'craft') g.add(craftMesh(library.get(i.model)!, i.turn));
+  else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, null);
   else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
@@ -165,10 +194,11 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
     m.geometry = geo;
     m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
-  } else if (i.kind === 'house' || i.kind === 'vehicle' || i.kind === 'craft') {
-    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : i.kind === 'vehicle' ? madeVehicle(i) : madeCraft(library.get(i.model)!, i.turn);
+  } else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, performance.now() / 1000);
+  else if (i.kind === 'house' || i.kind === 'vehicle') {
+    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
     m.geometry = geo;
-    m.position.set(-shape.x, (i.kind === 'craft' ? i.up : 0) - shape.y, -shape.z);
+    m.position.set(-shape.x, -shape.y, -shape.z);
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
@@ -239,14 +269,10 @@ export function disposeObject(g: THREE.Group) {
 export function makeGhost(i: Exclude<Prop, ZoneItem>, objectRes: number): THREE.Group {
   const g = makeObject(i, objectRes);
   if (i.kind === 'fire') return g; // it is see-through as it is, and a copy wouldn't move
-  g.traverse((o) => {
-    if (!(o instanceof THREE.Mesh)) return;
-    const own = o.material as THREE.Material;
-    o.material = own.clone();
-    if (i.kind === 'wall' && own !== trimMat) own.dispose();
-    Object.assign(o.material, { transparent: true, opacity: Math.min(own.opacity, 0.6) });
-    o.castShadow = false;
-  });
+  const own = i.kind === 'wall' ? (g.children[0] as THREE.Mesh).material as THREE.Material : null;
+  seeThrough(g);
+  own?.dispose();
+  g.userData.ghost = true;
   return g;
 }
 
@@ -291,8 +317,9 @@ export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
 /** Pictures of models. */
 export function craftPictures(defs: CraftDef[]): string[] {
   return pictures(defs.map((d) => () => {
-    const { shape: s } = madeCraft(d, 0), g = craftMesh(d, 0);
-    return { g, box: new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(s.nx, s.ny, s.nz).multiplyScalar(s.voxel)), done: () => {} };
+    const { whole: s } = madeCraft(d, 0), g = new THREE.Group();
+    showCraft(g, d, 0, 0, null);
+    return { g, box: new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(s.nx, s.ny, s.nz).multiplyScalar(s.voxel)).translate(new THREE.Vector3(-s.x, -s.y, -s.z)), done: () => {} };
   }));
 }
 

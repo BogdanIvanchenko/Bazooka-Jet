@@ -84,6 +84,9 @@ wss.on('connection', (ws) => {
     // sent before a restart that this player didn't know about yet
     if (['impact', 'act', 'rules'].includes(msg.t) && msg.n !== round) return;
     switch (msg.t) {
+      case 'clock':
+        ws.send(JSON.stringify({ t: 'clock', c: msg.c, s: Math.round(performance.now()) }));
+        break;
       case 'state':
       case 'shot':
       case 'nade':

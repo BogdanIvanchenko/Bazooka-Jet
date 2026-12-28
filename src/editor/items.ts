@@ -157,7 +157,7 @@ export const craftsIn = (items: Item[]): string[] => [...new Set(items.filter((i
 export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind) && (!f.doors || (i.kind === 'wall' && !!i.door));
 
 /** The voxels of a tree, house, vehicle or model; undefined for other things. */
-export const modelOf = (i: Item): Model | undefined => (i.kind === 'tree' ? treeModel(i).shape : i.kind === 'house' ? madeHouse(i, 0).shape : i.kind === 'vehicle' ? madeVehicle(i).shape : i.kind === 'craft' ? madeCraft(library.get(i.model)!, i.turn).shape : undefined);
+export const modelOf = (i: Item): Model | undefined => (i.kind === 'tree' ? treeModel(i).shape : i.kind === 'house' ? madeHouse(i, 0).shape : i.kind === 'vehicle' ? madeVehicle(i).shape : i.kind === 'craft' ? madeCraft(library.get(i.model)!, i.turn).whole : undefined);
 /** Is it turned by a quarter, so that its width runs along z? */
 export const sideways = (h: HouseDef) => h.rot % 2 === 1;
 

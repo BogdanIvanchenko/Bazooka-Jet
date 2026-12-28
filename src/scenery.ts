@@ -12,7 +12,7 @@ import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
 import { VoxelPiece } from './piece';
-import { CraftBlock, CraftPiece, Fragile, HousePiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
+import { CraftBlock, CraftPart, CraftPiece, Fragile, HousePiece, MoverPiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
 import { hash3, type RemovedVoxel } from './voxel';
@@ -271,8 +271,10 @@ export class Scenery {
   readonly felled: Felled[] = [];
   /** The trees among the pieces. */
   readonly trees: TreePiece[] = [];
-  /** Vehicles and poles, which have health of their own. */
-  readonly fragile: Fragile[] = [];
+  /** Everything with health of its own: vehicles, poles, models and parts of them. Parts come before the whole. */
+  readonly fragile: (Fragile | CraftPart)[] = [];
+  /** Parts of models that move. */
+  readonly movers: MoverPiece[] = [];
   /** The lamps on poles that still stand. */
   lamps: PlacedBox[] = [];
   /** Voxels of models that light up what is around them, and the number of their lamp. */
@@ -367,24 +369,30 @@ export class Scenery {
     const models = new Map(d.models.map((m) => [m.id, m]));
     const high: (CraftBlock | CraftPiece)[] = [];
     if (d.drawTrees !== false) d.crafts.forEach((s, i) => {
-      const def = models.get(s.model)!, { geo, glass, glows, lights } = madeCraft(def, s.turn), piece = placeCraft(def, s, i, terrain, d.houses);
-      this.show(piece, geo, glows ? this.shiningMat : this.mat);
-      if (glass) {
-        const m = (piece.glass = new THREE.Mesh(glass, this.glassMat));
-        m.receiveShadow = true;
-        piece.mesh!.add(m);
+      const def = models.get(s.model)!, made = madeCraft(def, s.turn), { piece, movers, parts } = placeCraft(def, s, i, terrain, d.houses);
+      let no = 0;
+      for (const [p, { geo, glass, glows, lights }] of [[piece, made], ...movers.map((m) => [m, m.made] as const)] as const) {
+        this.show(p, geo, glows ? this.shiningMat : this.mat);
+        if (glass) {
+          const m = (p.glass = new THREE.Mesh(glass, this.glassMat));
+          m.receiveShadow = true;
+          p.mesh!.add(m);
+        }
+        for (const { cells } of lights) this.glowing.push({ p, id: CRAFT_LIGHT + i * CRAFT.lights + no++, cells, changes: 0 });
+        put(p);
       }
-      lights.forEach(({ cells }, k) => this.glowing.push({ p: piece, id: CRAFT_LIGHT + i * CRAFT.lights + k, cells, changes: 0 }));
+      this.movers.push(...movers);
+      this.fragile.push(...parts);
       if (piece instanceof CraftPiece) this.fragile.push(piece);
       if (piece.lifted) high.push(piece);
-      put(piece);
     });
     d.crafts.forEach((s, i) => {
-      const def = models.get(s.model)!, { lights } = madeCraft(def, s.turn), at = lights.length ? craftCorner(def, s, terrain, d.houses) : null;
-      if (at) lights.forEach((l, k) => this.lamps.push({ id: CRAFT_LIGHT + i * CRAFT.lights + k, x: at.x + l.x, y: at.y + l.y, z: at.z + l.z, up: 0, w: 0.3, d: 0.3, turn: 0, tilt: 0, color: l.color, power: l.power, range: l.range, soft: 1, lantern: true, plain: true }));
+      const def = models.get(s.model)!, made = madeCraft(def, s.turn), all = [made, ...made.movers].flatMap((g) => g.lights.map((l) => ({ l, g }))), at = all.length ? craftCorner(def, s, terrain, d.houses) : null;
+      if (at) all.forEach(({ l, g: { shape } }, k) => this.lamps.push({ id: CRAFT_LIGHT + i * CRAFT.lights + k, x: at.x + made.shape.x - shape.x + l.x, y: at.y + made.shape.y - shape.y + l.y, z: at.z + made.shape.z - shape.z + l.z, up: 0, w: 0.3, d: 0.3, turn: 0, tilt: 0, color: l.color, power: l.power, range: l.range, soft: 1, lantern: true, plain: true }));
     });
+    for (const g of this.glowing) if (g.p instanceof MoverPiece) g.p.carry(this.lamps.find((b) => b.id === g.id)!);
     this.stacks = high.flatMap((p) => {
-      const on = this.near((p.box.min.x + p.box.max.x) / 2, (p.box.min.z + p.box.max.z) / 2, Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2).filter((q) => q !== p && restsOn(p, q));
+      const on = this.near((p.box.min.x + p.box.max.x) / 2, (p.box.min.z + p.box.max.z) / 2, Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2).filter((q) => q !== p && !(q instanceof MoverPiece) && restsOn(p, q));
       return on.length ? [{ p, on, key: this.stackKey(on) }] : [];
     });
     const posts: { x: number; z: number; r: number }[] = [];
@@ -540,8 +548,34 @@ export class Scenery {
   }
 
   /** Those that do something when their health is gone. */
-  get bursting(): (VehiclePiece | CraftPiece)[] {
-    return this.fragile.filter((p) => p instanceof VehiclePiece || p instanceof CraftPiece);
+  get bursting(): (VehiclePiece | CraftPiece | CraftPart)[] {
+    return this.fragile.filter((p) => p instanceof VehiclePiece || p instanceof CraftPiece || p instanceof CraftPart);
+  }
+
+  private moved = NaN; // when the moving parts were drawn last, seconds
+  /** Takes the moving parts to where they are at a time in seconds. Call every frame in play, before anything else. */
+  move(secs: number) {
+    if (Math.abs(secs - this.moved) < 0.3) for (const p of this.movers) p.show(secs);
+    else for (const p of this.movers) { // they jumped, and nobody goes along with that
+      p.show(secs);
+      p.show(secs);
+    }
+    this.moved = secs;
+  }
+  /** When that was, for others: they put the moving parts back there to apply the same damage. */
+  get moment(): number | undefined {
+    return this.movers.length && Number.isFinite(this.moved) ? Math.round(this.moved * 1000) / 1000 : undefined;
+  }
+  /** Does something with the moving parts where they were at a time. */
+  at(secs: number | undefined, run: () => void) {
+    const now = this.moved, go = (t: number) => {
+      this.moved = t;
+      if (Number.isFinite(t)) for (const p of this.movers) p.pose(t);
+    };
+    if (secs === undefined || !this.movers.length || secs === now) return run();
+    go(secs);
+    run();
+    go(now);
   }
   /** Height of the road or the floor of a house that is left at a place, or −Infinity. */
   slabAt(x: number, z: number, indoors = false): number {
@@ -574,7 +608,7 @@ export class Scenery {
         if (ground) p.shaken = true;
         continue;
       }
-      const h = p instanceof TreePiece ? inTree : p instanceof HousePiece || p instanceof CraftBlock ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
+      const h = p instanceof TreePiece ? inTree : p instanceof HousePiece || p instanceof CraftBlock || p instanceof MoverPiece ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
       if (!p.alive || !h || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
       if (p instanceof TreePiece) {
         p.strike(c, r, h, seed, out);
@@ -613,8 +647,9 @@ export class Scenery {
     }
     const now = performance.now() / 1000;
     for (const p of this.pieces) {
+      if (p instanceof MoverPiece) p.watch();
       if (!p.alive || !(p.dirty || p.shaken)) continue;
-      if (p instanceof TreePiece || p instanceof HousePiece || p instanceof CraftBlock || p instanceof Fragile) {
+      if (p instanceof TreePiece || p instanceof HousePiece || p instanceof CraftBlock || p instanceof MoverPiece || p instanceof Fragile) {
         if (p instanceof PolePiece && p.felled.length) this.felled.push(...p.felled.splice(0)); // broken by a shot
         if (now < p.wait) continue;
         p.wait = now + REMESH;
@@ -707,7 +742,8 @@ export class Scenery {
     }
     this.group.clear();
     this.pieces.length = 0;
-    this.trees.length = this.felled.length = this.fragile.length = this.poleCount = 0;
+    this.trees.length = this.felled.length = this.fragile.length = this.movers.length = this.poleCount = 0;
+    this.moved = NaN;
     this.lamps = [];
     this.glowing = [];
     this.tiles.clear();

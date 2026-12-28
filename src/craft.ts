@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { CLEAR, glowBits, rgbOf, tone, type Model } from './model';
 import { hash3 } from './voxel';
+import { MOVES, MOVE_KINDS, newMover, type MoverDef } from './moves';
+import { VOX, readVox, voxTag } from './vox';
+import { WARP, bent, bumps, newWarp, warpBox, warpOf, type Warp, type WarpDef } from './warp';
 
 /** Models that players build themselves: simple shapes that are joined, cut and repeated, and then turned into voxels. */
 export const PART_KINDS = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'ring', 'wedge', 'extrude', 'lathe', 'sweep'] as const;
-export type PartKind = (typeof PART_KINDS)[number];
-export const PART_NAMES: Record<PartKind, string> = { box: 'Box', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', capsule: 'Capsule', ring: 'Ring', wedge: 'Wedge', extrude: 'Extrude', lathe: 'Lathe', sweep: 'Sweep' };
+export type PartKind = (typeof PART_KINDS)[number] | 'voxels'; // the last from a file
+export const PART_NAMES: Record<PartKind, string> = { box: 'Box', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', capsule: 'Capsule', ring: 'Ring', wedge: 'Wedge', extrude: 'Extrude', lathe: 'Lathe', sweep: 'Sweep', voxels: 'Voxels' };
 /** Shapes that are drawn: an outline that is made thick, half a profile that is spun round, a line that a pipe follows. */
 export const isDrawn = (k: PartKind): k is 'extrude' | 'lathe' | 'sweep' => k === 'extrude' || k === 'lathe' || k === 'sweep';
 export const PART_MATS = ['plain', 'glass', 'glow'] as const;
@@ -40,9 +43,16 @@ export interface PartDef {
   loop: boolean; // of a sweep: its end is joined to its start
   thick: number; // of a sweep, metres
   square: boolean; // of a sweep: it isn't round
+  warp: WarpDef;
+  mover: number; // the movement it takes part in: number in the list of the model, from 1. 0: it stays
+  hp: number; // health of each of its copies, or 0: they are a part of the whole like any other
+  gone: PartGone; // what happens when that is used up
+  vox?: string; // the voxels of one from a file, see readVox. Colour, softness, rounding and bumps don't matter to it
   off?: true; // left out for now
 }
 
+export const PART_GONE = ['falls', 'explodes'] as const;
+export type PartGone = (typeof PART_GONE)[number];
 /** What happens to it when it is shot. */
 export const CRAFT_BREAKS = ['bits', 'falls', 'explodes', 'never'] as const;
 export type CraftBreaks = (typeof CRAFT_BREAKS)[number];
@@ -57,6 +67,7 @@ export interface CraftDef {
   hp: number;
   pass: boolean; // players go through it
   parts: PartDef[];
+  moves: MoverDef[];
   dots?: string; // voxels that were changed by hand, see readTouch
 }
 /** One that stands in a level. */
@@ -74,17 +85,17 @@ export const CRAFT = {
   at: 15, size: [0.02, 20], round: 5, soft: 2, wall: 2, gap: 10, hp: [5, 5000],
   voxels: [0.02, 0.025, 0.04, 0.05, 0.0625, 0.08, 0.1, 0.125, 0.167],
   up: [-5, 30], models: 60, most: 200, cells: 1200000,
-  pts: 40, thick: [0.02, 3], radius: 10, light: 12, lights: 8, dots: 30000, text: 600000,
+  pts: 40, thick: [0.02, 3], radius: 10, light: 12, lights: 8, dots: 30000, text: 600000, units: 900,
 } as const;
 
-export const newCraft = (name = 'New model'): CraftDef => ({ id: Math.random().toString(36).slice(2, 10).padEnd(8, '0'), name, voxel: 0.05, grain: 0.15, breaks: 'bits', hp: 75, pass: false, parts: [] });
+export const newCraft = (name = 'New model'): CraftDef => ({ id: Math.random().toString(36).slice(2, 10).padEnd(8, '0'), name, voxel: 0.05, grain: 0.15, breaks: 'bits', hp: 75, pass: false, parts: [], moves: [] });
 /** Ten voxels large, so that it fits between them. */
 export const newPartDef = (kind: PartKind, voxel = 0.05, color = '#9aa3ad'): PartDef => {
   const mm = (n: number) => Math.round(n * voxel * 1000) / 1000, size: PartDef['size'] = kind === 'ring' ? [mm(12), mm(4), mm(12)] : kind === 'capsule' ? [mm(6), mm(14), mm(6)] : [mm(10), mm(10), mm(10)];
   return {
   kind, name: PART_NAMES[kind], op: 'add', at: [0, size[1] / 2, 0], turn: [0, 0, 0], size, round: 0, soft: 0, wall: 0, top: 0,
   count: [1, 1, 1], gap: [mm(16), mm(16), mm(16)], mirror: [false, false], circle: [1, mm(10), 360], axis: 1, color,
-  mat: 'plain', glow: 4, light: 0, pts: [], smooth: false, loop: false, thick: mm(3), square: false,
+  mat: 'plain', glow: 4, light: 0, pts: [], smooth: false, loop: false, thick: mm(3), square: false, warp: { ...newWarp(), grain: Math.max(0.02, mm(6)) }, mover: 0, hp: 0, gone: 'falls',
   };
 };
 
@@ -221,16 +232,21 @@ export function tidyPart(p: PartDef) {
 /** The largest radius that the edges of a part can have. */
 export function roundest(p: Pick<PartDef, 'kind' | 'size' | 'square' | 'thick'>): number {
   const [w, h, d] = p.size;
-  if (p.kind === 'sphere' || p.kind === 'capsule' || p.kind === 'ring' || p.kind === 'lathe') return 0;
+  if (p.kind === 'voxels' || p.kind === 'sphere' || p.kind === 'capsule' || p.kind === 'ring' || p.kind === 'lathe') return 0;
   if (p.kind === 'sweep') return p.square ? p.thick / 2 : 0;
   if (p.kind === 'wedge') return min(w / 2, (h + d - hypot(h, d)) / 2) * 0.95;
   return min(w, h, d) / 2;
 }
 
+/** Half of its size, straight. Nothing gets so thin that it falls between the voxels. */
+const halfOf = (p: PartDef, voxel: number) => p.size.map((s) => max(s, bent(p.warp) ? THIN * voxel : voxel) / 2);
+/** The same bend for places of a part that isn't turned, or null if it is straight. */
+export const partWarp = (p: PartDef, voxel = 0): Warp | null => (bent(p.warp) ? warpOf(p.warp, halfOf(p, voxel)) : null);
+
 /** Distance to the surface of a part that isn't turned, from a place seen from its middle. Negative inside. */
 export function partShape(p: PartDef, voxel = 0): Sdf {
-  // nothing gets so thin that it falls between the voxels
-  const w = max(p.size[0], voxel) / 2, h = max(p.size[1], voxel) / 2, d = max(p.size[2], voxel) / 2, r = min(p.round, roundest(p));
+  if (p.kind === 'voxels') return voxShape(p, voxel);
+  const [w, h, d] = halfOf(p, voxel), r = min(p.round, roundest(p));
   const f = ((): Sdf => {
     switch (p.kind) {
       case 'box':
@@ -290,20 +306,78 @@ export function partShape(p: PartDef, voxel = 0): Sdf {
       }
     }
   })();
-  const t = max(p.wall, THIN * voxel);
-  return p.wall > 0 && p.kind !== 'sweep' ? (x, y, z) => {
-    const q = f(x, y, z);
+  const t = max(p.wall, THIN * voxel), hollow = p.wall > 0 && p.kind !== 'sweep', all = bent(p.warp) || p.warp.rough ? bentShape(p, f, voxel, hollow ? t : 0) : f;
+  return hollow ? (x, y, z) => {
+    const q = all(x, y, z);
     return max(q, -q - t);
-  } : f;
+  } : all;
 }
+
+/** The cell of a part from a file that its shape met last. */
+let met = 0;
+/** For one from a file: each place looks up which voxel is there. */
+function voxShape(p: PartDef, voxel: number): Sdf {
+  const { n: [nx, ny, nz], at, cells } = readVox(p.vox!), [w, h, d] = halfOf(p, voxel), warp = partWarp(p, voxel), kx = nx / (2 * w), ky = ny / (2 * h), kz = nz / (2 * d);
+  return (x, y, z) => {
+    if (warp) {
+      warp.back(x, y, z);
+      [x, y, z] = warp.out;
+    }
+    const i = Math.floor((x + w) * kx), j = Math.floor((y + h) * ky), k = Math.floor((z + d) * kz), c = i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz ? 0 : at[i + nx * (k + nz * j)];
+    if (!c) return FAR;
+    met = cells[c - 1];
+    return -FAR;
+  };
+}
+
+/** A shape bent out of its form. `deep`: so far inside distances have to be right as well. */
+function bentShape(p: PartDef, f: Sdf, voxel: number, deep: number): Sdf {
+  const { rough, grain, seed } = p.warp, warp = partWarp(p, voxel), size = max(voxel, 0.02), e = size / 4, band = deep + p.soft + 2 * size, make = (g: Sdf): Sdf => {
+    const at = (x: number, y: number, z: number) => {
+      if (warp) {
+        warp.back(x, y, z);
+        [x, y, z] = warp.out;
+      }
+      const q = g(x, y, z);
+      return rough && abs(q) < rough + band ? q - rough * bumps(x / grain, y / grain, z / grain, seed) : q;
+    };
+    return (x, y, z) => {
+      const q = at(x, y, z);
+      if (abs(q) > band) return q > 0 ? max(band, q / 2) : min(-band, q / 2);
+      // it is squeezed or stretched here: by how much tells how far it really is
+      const steep = hypot(at(x + e, y, z) - q, at(x, y + e, z) - q, at(x, y, z + e) - q) / e;
+      return q / min(50, max(0.3, steep));
+    };
+  };
+  const all = make(f);
+  if (f.near) all.near = (x, y, z, far) => {
+    let reach = far;
+    if (warp) {
+      warp.back(x, y, z);
+      const c = [...warp.out];
+      reach = 0;
+      for (const [a, b, o] of AROUND) {
+        warp.back(x + a * far, y + b * far, z + o * far);
+        reach = max(reach, 1.4 * hypot(warp.out[0] - c[0], warp.out[1] - c[1], warp.out[2] - c[2]));
+      }
+      [x, y, z] = c;
+    }
+    const some = f.near!(x, y, z, reach + rough + e);
+    return some && make(some);
+  };
+  return all;
+}
+const AROUND = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [0.58, 0.58, 0.58], [-0.58, 0.58, 0.58], [0.58, -0.58, 0.58], [0.58, 0.58, -0.58]];
 
 /** One copy of a part: `a` turns a place in the model, seen from `at`, into one seen from the part. */
 export interface Copy {
   a: number[]; // 3 × 3, row by row
   at: [number, number, number];
-  half: [number, number, number]; // of the box around it, along the axes of the model
+  mid: [number, number, number]; // of the box around it: beside `at` if it is bent
+  half: [number, number, number]; // of that box, along the axes of the model
 }
 
+const ROUND: PartKind[] = ['sphere', 'cylinder', 'cone', 'capsule', 'ring', 'lathe'];
 /** Where a part and its copies are, with the whole model turned by `turn` degrees. */
 export function copies(p: PartDef, turn = 0, voxel = 0): Copy[] {
   const out: Copy[] = [], own = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...p.turn.map((v) => (v * Math.PI) / 180) as [number, number, number]));
@@ -312,7 +386,7 @@ export function copies(p: PartDef, turn = 0, voxel = 0): Copy[] {
     return { e: m.clone().multiply(own).elements, by: many > 1 ? new THREE.Vector3().setComponent(p.axis ? 0 : 1, radius).applyMatrix4(m) : new THREE.Vector3() };
   });
   const q = ((turn % 360) + 360) % 360, cos = q % 90 ? Math.cos((q * Math.PI) / 180) : [1, 0, -1, 0][q / 90], sin = q % 90 ? Math.sin((q * Math.PI) / 180) : [0, 1, 0, -1][q / 90];
-  const half = p.size.map((s) => max(s, voxel) / 2);
+  const [low, high] = warpBox(p.warp, halfOf(p, voxel), ROUND.includes(p.kind)), half = low.map((q, k) => (high[k] - q) / 2), off = low.map((q, k) => (high[k] + q) / 2);
   let n = 0;
   for (let k = 0; k < p.count[2]; k++) for (let j = 0; j < p.count[1]; j++) for (let i = 0; i < p.count[0]; i++) for (const { e, by } of round) {
     if (n++ >= CRAFT.all) return out;
@@ -325,8 +399,8 @@ export function copies(p: PartDef, turn = 0, voxel = 0): Copy[] {
         a[3 * r + 1] = e[4 * r + 1];
         a[3 * r + 2] = z * cos - x * sin;
       }
-      const x = cx * sx, z = cz * sz;
-      out.push({ a, at: [x * cos + z * sin, cy, z * cos - x * sin], half: [0, 1, 2].map((c) => abs(a[c]) * half[0] + abs(a[3 + c]) * half[1] + abs(a[6 + c]) * half[2]) as [number, number, number] });
+      const x = cx * sx, z = cz * sz, at: Copy['at'] = [x * cos + z * sin, cy, z * cos - x * sin];
+      out.push({ a, at, mid: at.map((v, c) => v + a[c] * off[0] + a[3 + c] * off[1] + a[6 + c] * off[2]) as Copy['mid'], half: [0, 1, 2].map((c) => abs(a[c]) * half[0] + abs(a[3 + c]) * half[1] + abs(a[6 + c]) * half[2]) as [number, number, number] });
     }
   }
   return out;
@@ -398,12 +472,14 @@ export interface Crafted extends Model {
   count: number; // voxels
   /** Which part each voxel comes from, if that was asked for; `BY_HAND` for others. */
   owner: Uint8Array | null;
+  /** Which part with health of its own each voxel belongs to: number in `unitsOf`, from 1. */
+  unit: Uint16Array | null;
   /** How high its lowest voxel is above y = 0. */
   low: number;
 }
 export const BY_HAND = 255;
 /** The voxels that the parts make, before any are changed by hand. */
-export interface Shaped { cells: Uint32Array; owner: Uint8Array; lo: number[]; n: number[]; voxel: number }
+export interface Shaped { cells: Uint32Array; owner: Uint8Array; unit: Uint16Array | null; lo: number[]; n: number[]; voxel: number }
 
 const FAR = 1e3;
 /** Joins two distances; `k` is how far they melt into each other. */
@@ -435,15 +511,24 @@ function touchBox(t: Touch, turn: number, v: number, all: boolean): number[][] |
   return lo[0] === Infinity ? null : [lo.map((q) => q * v), hi.map((q) => q * v)];
 }
 
-/** The parts as voxels. `room` is a box that has to fit in as well. Null if there is nothing. */
-export function shapeModel(def: CraftDef, turn = 0, voxel = def.voxel, room: number[][] | null = null): Shaped | null {
-  const parts = def.parts.map((p, i) => ({ p, i })).filter(({ p }) => !p.off), melts = parts.reduce((m, { p }) => max(m, p.soft), 0);
+/** Parts with health of their own, each of their copies for itself. */
+export interface CraftUnit { part: number; hp: number; gone: PartGone }
+export function unitsOf(def: CraftDef): CraftUnit[] {
+  return def.parts.flatMap((p, part) => (p.hp && p.op === 'add' && !p.off ? copies(p).map(() => ({ part, hp: p.hp, gone: p.gone })) : [])).slice(0, CRAFT.units);
+}
+
+/** The groups of parts that move together: 0 for those that stay, then the numbers of movements. */
+export const groupsOf = (def: CraftDef) => [...new Set(def.parts.filter((p) => !p.off).map((p) => p.mover))].sort((a, b) => a - b);
+
+/** The parts as voxels, or those of one group. `room` is a box that has to fit in as well. Null if there is nothing. */
+export function shapeModel(def: CraftDef, turn = 0, voxel = def.voxel, room: number[][] | null = null, group: number | null = null): Shaped | null {
+  const parts = def.parts.map((p, i) => ({ p, i })).filter(({ p }) => !p.off && (group === null || p.mover === group)), melts = parts.reduce((m, { p }) => max(m, p.soft), 0);
   let v = voxel, lo = [0, 0, 0], n = [0, 0, 0];
   for (let k = 0; k < 6; k++) {
     const a = room ? [...room[0]] : [Infinity, Infinity, Infinity], b = room ? [...room[1]] : [-Infinity, -Infinity, -Infinity];
     for (const { p } of parts) if (p.op === 'add') for (const c of copies(p, turn, v)) for (let q = 0; q < 3; q++) {
-      a[q] = min(a[q], c.at[q] - c.half[q] - melts / 4);
-      b[q] = max(b[q], c.at[q] + c.half[q] + melts / 4);
+      a[q] = min(a[q], c.mid[q] - c.half[q] - melts / 4);
+      b[q] = max(b[q], c.mid[q] + c.half[q] + melts / 4);
     }
     if (a[0] === Infinity) return null;
     lo = a.map((q) => Math.floor(q / v + 1e-4));
@@ -452,12 +537,14 @@ export function shapeModel(def: CraftDef, turn = 0, voxel = def.voxel, room: num
     if (all <= CRAFT.cells) break;
     v *= Math.cbrt(all / CRAFT.cells) * 1.01; // a big one gets larger voxels, so that shooting at it stays quick
   }
-  const [nx, ny, nz] = n, size = nx * ny * nz, far = new Float32Array(size).fill(FAR), own = new Uint8Array(size), margin = melts + 2 * v;
-  /** Calls f with every cell near a copy, and how far it is from it. */
-  const walk = (p: PartDef, reach: number, f: (i: number, d: number) => void) => {
+  const [nx, ny, nz] = n, size = nx * ny * nz, own = parts.some(({ p }) => p.kind === 'voxels') ? new Uint32Array(size) : null, margin = melts + 2 * v, units = unitsOf(def), first = def.parts.map((_, i) => units.findIndex((u) => u.part === i) + 1);
+  /** Calls f with every cell near a copy, how far it is from it, and the number of the copy. */
+  const walk = (p: PartDef, reach: number, f: (i: number, d: number, copy: number) => void) => {
+    let no = -1;
     const whole = partShape(p, v), step = whole.near ? BLOCK : 1e9;
-    for (const { a, at, half } of copies(p, turn, v)) {
-      const [x0, y0, z0] = [0, 1, 2].map((q) => max(0, Math.floor((at[q] - half[q] - reach) / v) - lo[q])), [x1, y1, z1] = [0, 1, 2].map((q) => min(n[q] - 1, Math.ceil((at[q] + half[q] + reach) / v) - lo[q]));
+    for (const { a, at, mid, half } of copies(p, turn, v)) {
+      no++;
+      const [x0, y0, z0] = [0, 1, 2].map((q) => max(0, Math.floor((mid[q] - half[q] - reach) / v) - lo[q])), [x1, y1, z1] = [0, 1, 2].map((q) => min(n[q] - 1, Math.ceil((mid[q] + half[q] + reach) / v) - lo[q]));
       for (let by = y0; by <= y1; by += step) for (let bz = z0; bz <= z1; bz += step) for (let bx = x0; bx <= x1; bx += step) {
         let shape: Sdf | null = whole;
         if (whole.near) {
@@ -469,49 +556,100 @@ export function shapeModel(def: CraftDef, turn = 0, voxel = def.voxel, room: num
           const Y = (lo[1] + y + 0.5) * v - at[1], Z = (lo[2] + z + 0.5) * v - at[2];
           for (let x = bx; x <= min(x1, bx + step - 1); x++) {
             const X = (lo[0] + x + 0.5) * v - at[0];
-            f(x + nx * (z + nz * y), shape(a[0] * X + a[1] * Y + a[2] * Z, a[3] * X + a[4] * Y + a[5] * Z, a[6] * X + a[7] * Y + a[8] * Z));
+            f(x + nx * (z + nz * y), shape(a[0] * X + a[1] * Y + a[2] * Z, a[3] * X + a[4] * Y + a[5] * Z, a[6] * X + a[7] * Y + a[8] * Z), no);
           }
         }
       }
     }
   };
-  for (const { p, i: no } of parts) {
-    if (p.op === 'add') walk(p, margin, (i, d) => {
-      if (d < far[i] || d <= EDGE) own[i] = no; // where parts overlap, the later one shows
+  const build = (group: typeof parts) => {
+   const far = new Float32Array(size).fill(FAR), from = new Uint8Array(size), unit = units.length ? new Uint16Array(size) : null;
+   for (const { p: q, i: no } of group) {
+    const filed = q.kind === 'voxels', p = filed && q.soft ? { ...q, soft: 0 } : q;
+    if (p.op === 'add') walk(p, margin, (i, d, copy) => {
+      if (d < far[i] || d <= EDGE) { // where parts overlap, the later one shows
+        from[i] = no;
+        if (filed) own![i] = met;
+        if (unit) unit[i] = first[no] && Math.min(units.length, first[no] + copy);
+      }
       far[i] = melt(far[i], d, p.soft);
     });
     else if (p.op === 'cut') walk(p, margin, (i, d) => (far[i] = -melt(-far[i], d, p.soft)));
-    else if (p.op === 'paint') walk(p, v, (i, d) => d <= EDGE && (own[i] = no));
+    else if (p.op === 'paint') walk(p, v, (i, d) => {
+      if (d > EDGE) return;
+      from[i] = no;
+      if (filed) own![i] = met;
+    });
     else {
       const all = new Float32Array(size).fill(FAR);
       walk(p, margin, (i, d) => (all[i] = min(all[i], d)));
       for (let i = 0; i < size; i++) far[i] = -melt(-far[i], -all[i], p.soft);
     }
+   }
+   return { far, from, unit };
+  };
+  // what moves on its own isn't cut or painted by the others
+  const [{ far, from, unit }, ...more] = [...new Set(parts.map(({ p }) => p.mover))].map((g) => build(parts.filter(({ p }) => p.mover === g)));
+  for (const q of more) for (let i = 0; i < size; i++) {
+    if (q.far[i] > EDGE || (far[i] <= EDGE && from[i] > q.from[i])) continue;
+    far[i] = q.far[i];
+    from[i] = q.from[i];
+    if (unit) unit[i] = q.unit![i];
   }
   const cells = new Uint32Array(size), colors = def.parts.map((p) => rgbOf(p.color)), extra = def.parts.map(shine);
   for (let i = 0, y = 0; y < ny; y++) for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++, i++) {
-    if (far[i] <= EDGE) cells[i] = tone(colors[own[i]], 1 + def.grain * (hash3(lo[0] + x, lo[1] + y, lo[2] + z, 5) - 0.5)) | extra[own[i]];
+    if (far[i] > EDGE) continue;
+    const no = from[i], filed = def.parts[no].kind === 'voxels', c = filed ? own![i] : colors[no];
+    cells[i] = tone(c & 0xffffff, 1 + def.grain * (hash3(lo[0] + x, lo[1] + y, lo[2] + z, 5) - 0.5)) | (filed ? c & ~0xffffff : extra[no]);
   }
-  return { cells, owner: own, lo, n, voxel: v };
+  return { cells, owner: from, unit, lo, n, voxel: v };
 }
 const BLOCK = 8;
 
-/** The voxels of a model. Null if there is nothing of it. */
-export function craftModel(def: CraftDef, turn = 0, voxel = def.voxel, owners = false): Crafted | null {
-  const touch = readTouch(def.dots), shaped = shapeModel(def, turn, voxel, touchBox(touch, turn, def.voxel, false));
+/** The voxels of a model, or of one group of its parts. Null if there is nothing of it. */
+export function craftModel(def: CraftDef, turn = 0, voxel = def.voxel, owners = false, group: number | null = null, touch = readTouch(def.dots)): Crafted | null {
+  const shaped = shapeModel(def, turn, voxel, touchBox(touch, turn, def.voxel, false), group);
   return shaped && finishModel(def, shaped, touch, turn, owners);
+}
+/** Which group each voxel belongs to that was changed by hand: added ones move along with what they are on. */
+export function shareTouch(def: CraftDef, groups: number[]): Touch[] {
+  const touch = readTouch(def.dots), all = groups.map((): Touch => new Map());
+  if (groups.length < 2 || !touch.size) return groups.map(() => touch);
+  const made = groups.map((g) => shapeModel(def, 0, def.voxel, null, g)), added = new Set<number>(), queue: [number, number][] = [];
+  for (const [k, c] of touch) if (!c || c & RECOLOUR) all.forEach((t) => t.set(k, c));
+  else added.add(k);
+  const there = (s: Shaped | null, x: number, y: number, z: number) => {
+    if (!s) return false;
+    const a = x - s.lo[0], b = y - s.lo[1], c = z - s.lo[2];
+    return a >= 0 && b >= 0 && c >= 0 && a < s.n[0] && b < s.n[1] && c < s.n[2] && s.cells[a + s.n[0] * (c + s.n[2] * b)] !== 0;
+  };
+  const steps = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  for (const k of added) {
+    const [x, y, z] = touchSpot(k), g = made.findIndex((s) => steps.some(([a, b, c]) => there(s, x + a, y + b, z + c)));
+    if (g >= 0) queue.push([k, g]);
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const [k, g] = queue[i];
+    if (!added.delete(k)) continue;
+    all[g].set(k, touch.get(k)!);
+    const [x, y, z] = touchSpot(k);
+    for (const [a, b, c] of steps) if (added.has(touchAt(x + a, y + b, z + c))) queue.push([touchAt(x + a, y + b, z + c), g]);
+  }
+  for (const k of added) all[0].set(k, touch.get(k)!);
+  return all;
 }
 /** The same with room for the voxels from lo to hi. Null if that is too large. */
 export function widen(s: Shaped | null, lo: number[], hi: number[], voxel: number): Shaped | null {
   const a = s ? s.lo.map((v, k) => min(v, lo[k])) : lo, b = s ? s.lo.map((v, k) => max(v + s.n[k] - 1, hi[k])) : hi, n = a.map((v, k) => b[k] - v + 1), size = n[0] * n[1] * n[2];
   if (size > CRAFT.cells) return null;
-  const cells = new Uint32Array(size), owner = new Uint8Array(size);
+  const cells = new Uint32Array(size), owner = new Uint8Array(size), unit = s?.unit ? new Uint16Array(size) : null;
   if (s) for (let y = 0; y < s.n[1]; y++) for (let z = 0; z < s.n[2]; z++) {
     const i = s.n[0] * (z + s.n[2] * y), j = s.lo[0] - a[0] + n[0] * (z + s.lo[2] - a[2] + n[2] * (y + s.lo[1] - a[1]));
     cells.set(s.cells.subarray(i, i + s.n[0]), j);
     owner.set(s.owner.subarray(i, i + s.n[0]), j);
+    unit?.set(s.unit!.subarray(i, i + s.n[0]), j);
   }
-  return { cells, owner, lo: a, n, voxel };
+  return { cells, owner, unit, lo: a, n, voxel };
 }
 /** Room for all voxels that were added by hand to one that isn't turned. */
 export const touchRoom = (def: CraftDef, touch: Touch) => touchBox(touch, 0, def.voxel, false);
@@ -519,14 +657,16 @@ export const touchRoom = (def: CraftDef, touch: Touch) => touchBox(touch, 0, def
 /** Puts in what was changed by hand, and cuts off the empty layers around it. */
 export function finishModel(def: CraftDef, s: Shaped, touch: Touch, turn = 0, owners = false): Crafted | null {
   const [nx, ny, nz] = s.n, { lo, voxel: v } = s;
-  let { cells, owner: own } = s;
+  let { cells, owner: own, unit: units } = s;
   if (touch.size) {
     cells = cells.slice();
     own = own.slice();
+    units = units && units.slice();
     const put = (x: number, y: number, z: number, c: number) => {
       if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return;
       const i = x + nx * (z + nz * y);
       if (c & RECOLOUR && !cells[i]) return;
+      if (units && !cells[i]) units[i] = 0;
       cells[i] = c && (tone(c & 0xffffff, 1 + def.grain * (hash3(lo[0] + x, lo[1] + y, lo[2] + z, 5) - 0.5)) | (c & ~(0xffffff | RECOLOUR)));
       own[i] = BY_HAND;
     };
@@ -556,15 +696,16 @@ export function finishModel(def: CraftDef, s: Shaped, touch: Touch, turn = 0, ow
     if (z > b[2]) b[2] = z;
   }
   if (!count) return null;
-  const [mx, my, mz] = [0, 1, 2].map((q) => b[q] - a[q] + 1), out = new Uint32Array(mx * my * mz), owner = owners ? new Uint8Array(out.length) : null;
+  const [mx, my, mz] = [0, 1, 2].map((q) => b[q] - a[q] + 1), out = new Uint32Array(mx * my * mz), owner = owners ? new Uint8Array(out.length) : null, unit = units && new Uint16Array(out.length);
   for (let i = 0, y = 0; y < my; y++) for (let z = 0; z < mz; z++) {
     const j = a[0] + nx * (z + a[2] + nz * (y + a[1]));
     out.set(cells.subarray(j, j + mx), i);
     owner?.set(own.subarray(j, j + mx), i);
+    unit?.set(units!.subarray(j, j + mx), i);
     i += mx;
   }
   const low = (lo[1] + a[1]) * v;
-  return { cells: out, owner, count, low, nx: mx, ny: my, nz: mz, voxel: v, x: -(lo[0] + a[0]) * v, y: max(0, -low), z: -(lo[2] + a[2]) * v };
+  return { cells: out, owner, unit, count, low, nx: mx, ny: my, nz: mz, voxel: v, x: -(lo[0] + a[0]) * v, y: max(0, -low), z: -(lo[2] + a[2]) * v };
 }
 /** The middle of a voxel may be this far outside a shape, so that rounding errors don't matter. */
 const EDGE = 1e-4;
@@ -572,9 +713,9 @@ const EDGE = 1e-4;
 /** So many of the lowest layers stand on the ground or in it. */
 export const roots = (m: Model) => Math.round(m.y / m.voxel) + 1;
 
-/** How many voxels nothing connects to those on the ground: they fall when the model is hit. */
-export function looseVoxels(m: Model): number {
-  const { cells, nx, ny, nz } = m;
+/** How many voxels nothing connects to those on the ground: they fall when the model is hit. Those that `skip` says yes to don't count. */
+export function looseVoxels(m: Model, skip: ((i: number) => boolean) | null = null): number {
+  const { nx, ny, nz } = m, cells = skip ? m.cells.map((c, i) => (c && !skip(i) ? c : 0)) : m.cells;
   const seen = new Uint8Array(cells.length), queue: number[] = [], area = nx * nz;
   const visit = (i: number) => {
     if (cells[i] && !seen[i]) {
@@ -601,7 +742,7 @@ const keys = new WeakMap<CraftDef, string>();
 /** Tells models apart that look different. */
 export function craftKey(d: CraftDef): string {
   let k = keys.get(d);
-  if (k === undefined) keys.set(d, (k = JSON.stringify([d.voxel, d.grain, d.parts, d.dots ?? ''])));
+  if (k === undefined) keys.set(d, (k = JSON.stringify([d.voxel, d.grain, d.parts.map((p) => (p.vox ? { ...p, vox: voxTag(p.vox) } : p)), d.moves, d.dots ?? ''])));
   return k;
 }
 
@@ -630,24 +771,42 @@ export function parseCraft(raw: unknown, at = 'model'): CraftDef {
   if (d.dots !== undefined && typeof d.dots !== 'string') throw new Error(`${at}.dots is damaged`);
   readTouch(d.dots);
   if (!Array.isArray(d.parts) || d.parts.length > CRAFT.parts) throw new Error(`${at}.parts is missing or has more than ${CRAFT.parts} entries`);
+  let long = 0;
+  const vox = (v: unknown, w: string) => {
+    if (typeof v !== 'string' || (long += v.length) > VOX.text + 4000 * VOX.parts) throw new Error(`${w}.vox is missing or too long`);
+    readVox(v);
+    return v;
+  };
+  const moves = d.moves === undefined ? [] : d.moves;
+  if (!Array.isArray(moves) || moves.length > MOVES.most) throw new Error(`${at}.moves has more than ${MOVES.most} entries`);
   return {
     id: d.id, name: name(d.name, 'Model'), voxel: num(d.voxel, `${at}.voxel`, CRAFT.voxels[0], CRAFT.voxels[CRAFT.voxels.length - 1]), grain: num(d.grain ?? 0, `${at}.grain`, 0, 1),
     breaks: one(d.breaks, `${at}.breaks`, CRAFT_BREAKS), hp: num(d.hp, `${at}.hp`, ...CRAFT.hp), pass: d.pass === true, ...(d.dots && { dots: d.dots }),
+    moves: moves.map((q, i): MoverDef => {
+      const w = `${at}.moves[${i}]`, m = obj(q, w), kind = one(m.kind, `${w}.kind`, MOVE_KINDS), [least, most] = kind === 'slide' ? MOVES.slide : MOVES.swing;
+      return {
+        name: name(m.name, `Movement ${i + 1}`), kind, axis: Math.round(num(m.axis ?? 1, `${w}.axis`, 0, 2)) as 0 | 1 | 2, at: three(m.at, `${w}.at`, ...MOVES.at), by: num(m.by, `${w}.by`, least, most),
+        secs: num(m.secs, `${w}.secs`, ...MOVES.secs), hold: num(m.hold ?? 0, `${w}.hold`, ...MOVES.hold), both: m.both === true, phase: num(m.phase ?? 0, `${w}.phase`, ...MOVES.phase), on: Math.round(num(m.on ?? 0, `${w}.on`, 0, i)),
+      };
+    }),
     parts: d.parts.map((q, i): PartDef => {
-      const w = `${at}.parts[${i}]`, p = obj(q, w), kind = one(p.kind, `${w}.kind`, PART_KINDS), mirror = Array.isArray(p.mirror) ? p.mirror : [], ring = p.circle === undefined ? [1, 0.5, 360] : p.circle, deep = kind === 'sweep' ? 3 : 2;
+      const w = `${at}.parts[${i}]`, p = obj(q, w), kind = one<PartKind>(p.kind, `${w}.kind`, [...PART_KINDS, 'voxels']), mirror = Array.isArray(p.mirror) ? p.mirror : [], ring = p.circle === undefined ? [1, 0.5, 360] : p.circle, deep = kind === 'sweep' ? 3 : 2;
       if (!Array.isArray(ring) || ring.length !== 3) throw new Error(`${w}.circle must have 3 numbers`);
       if (isDrawn(kind) && (!Array.isArray(p.pts) || p.pts.length < (kind === 'extrude' ? 3 : 2) || p.pts.length > CRAFT.pts)) throw new Error(`${w}.pts is missing, or has too few or too many points`);
       const pts = isDrawn(kind) ? (p.pts as unknown[]).map((q) => {
         if (!Array.isArray(q) || q.length !== deep) throw new Error(`${w}.pts must have ${deep} numbers each`);
         return q.map((v) => num(v, `${w}.pts`, -1, 1));
       }) : [];
+      const wp = p.warp === undefined ? newWarp() : obj(p.warp, `${w}.warp`), wn = (k: keyof typeof WARP) => num(wp[k] ?? newWarp()[k], `${w}.warp.${k}`, WARP[k][0], WARP[k][1]);
       if (typeof p.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(p.color)) throw new Error(`${w}.color is not a colour`);
       return {
-        kind, name: name(p.name, PART_NAMES[kind]), op: one(p.op, `${w}.op`, PART_OPS), at: three(p.at, `${w}.at`, -CRAFT.at, CRAFT.at), turn: three(p.turn, `${w}.turn`, -360, 360), size: three(p.size, `${w}.size`, ...CRAFT.size),
+        kind, ...(kind === 'voxels' && { vox: vox(p.vox, w) }), name: name(p.name, PART_NAMES[kind]), op: one(p.op, `${w}.op`, PART_OPS), at: three(p.at, `${w}.at`, -CRAFT.at, CRAFT.at), turn: three(p.turn, `${w}.turn`, -360, 360), size: three(p.size, `${w}.size`, ...CRAFT.size),
         round: num(p.round ?? 0, `${w}.round`, 0, CRAFT.round), soft: num(p.soft ?? 0, `${w}.soft`, 0, CRAFT.soft), wall: num(p.wall ?? 0, `${w}.wall`, 0, CRAFT.wall), top: num(p.top ?? 0, `${w}.top`, 0, 1),
         count: three(p.count ?? [1, 1, 1], `${w}.count`, 1, CRAFT.copies).map(Math.round) as [number, number, number], gap: three(p.gap ?? [1, 1, 1], `${w}.gap`, -CRAFT.gap, CRAFT.gap), mirror: [mirror[0] === true, mirror[1] === true], circle: [Math.round(num(ring[0], `${w}.circle`, 1, CRAFT.copies)), num(ring[1], `${w}.circle`, 0, CRAFT.radius), num(ring[2], `${w}.circle`, -360, 360)], axis: Math.round(num(p.axis ?? 1, `${w}.axis`, 0, 2)) as 0 | 1 | 2, color: p.color,
         mat: one(p.mat ?? 'plain', `${w}.mat`, PART_MATS), glow: Math.round(num(p.glow ?? 4, `${w}.glow`, 1, 7)), light: num(p.light ?? 0, `${w}.light`, 0, CRAFT.light),
-        pts, smooth: p.smooth === true, loop: p.loop === true, thick: num(p.thick ?? 0.1, `${w}.thick`, ...CRAFT.thick), square: p.square === true, ...(p.off === true && { off: true as const }),
+        pts, smooth: p.smooth === true, loop: p.loop === true, thick: num(p.thick ?? 0.1, `${w}.thick`, ...CRAFT.thick), square: p.square === true,
+        warp: { along: Math.round(num(wp.along ?? 1, `${w}.warp.along`, 0, 2)) as 0 | 1 | 2, bend: wn('bend'), way: wn('way'), twist: wn('twist'), taper: wn('taper'), rough: wn('rough'), grain: wn('grain'), seed: Math.round(wn('seed')) },
+        mover: Math.round(num(p.mover ?? 0, `${w}.mover`, 0, moves.length)), hp: num(p.hp ?? 0, `${w}.hp`, 0, CRAFT.hp[1]), gone: one(p.gone ?? 'falls', `${w}.gone`, PART_GONE), ...(p.off === true && { off: true as const }),
       };
     }),
   };
@@ -691,6 +850,15 @@ export const CRAFT_SAMPLES: (() => CraftDef)[] = [
       part('lathe', 'Shade', [0.4, 0.4, 0.4], [0.6, 1.48, 0], '#a8d8e8', { pts: [[0.5, -1], [1, -0.4], [1, 1]], wall: 0.04, mat: 'glass' }),
       part('sphere', 'Bulb', [0.2, 0.24, 0.2], [0.6, 1.56, 0], '#ffd890', { mat: 'glow', glow: 5, light: 6 }),
       part('extrude', 'Leaves', [0.24, 0.4, 0.04], [0, 0.42, 0], '#5f8f45', { pts: [[-1, -1], [0.5, -0.3], [1, 1], [-0.3, 0.4]], smooth: true, circle: [4, 0.14, 360] }),
+    ],
+  }),
+  () => ({
+    ...newCraft('Windmill'), voxel: 0.0625, hp: 150, moves: [{ ...newMover('Sails', [0, 3, 0.8]), axis: 2, secs: 8 }], parts: [
+      part('cylinder', 'Tower', [1.75, 3, 1.75], [0, 1.5, 0], '#e8e4da', { warp: { ...newWarp(), taper: 0.35 } }),
+      part('cone', 'Roof', [1.5, 0.75, 1.5], [0, 3.35, 0], '#8a5a34'),
+      part('box', 'Door', [0.5, 1, 0.5], [0, 0.5, 0.75], '#6f4526', { op: 'paint' }),
+      part('cylinder', 'Axle', [0.25, 0.5, 0.25], [0, 3, 0.75], '#4a5059', { turn: [90, 0, 0], mover: 1 }),
+      part('box', 'Sail', [1.5, 0.375, 0.0625], [0, 3, 0.95], '#c8965a', { circle: [4, 0.8, 360], axis: 2, mover: 1, hp: 40, warp: { ...newWarp(), along: 0, twist: 25 } }),
     ],
   }),
 ];

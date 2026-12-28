@@ -4,6 +4,32 @@ import { CLEAR, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
 
+/** Which voxels hang together: each has the number of its lump, from 1. */
+export function lumps(cells: Uint32Array, nx: number, ny: number, nz: number): { of: Uint32Array; sizes: number[] } {
+  const of = new Uint32Array(cells.length), sizes = [0], area = nx * nz, queue: number[] = [];
+  for (let i = 0; i < cells.length; i++) {
+    if (!cells[i] || of[i]) continue;
+    const no = sizes.length, visit = (k: number) => {
+      if (!cells[k] || of[k]) return;
+      of[k] = no;
+      queue.push(k);
+    };
+    queue.length = 0;
+    visit(i);
+    for (let q = 0; q < queue.length; q++) {
+      const j = queue[q], x = j % nx, z = Math.floor(j / nx) % nz;
+      if (x) visit(j - 1);
+      if (x < nx - 1) visit(j + 1);
+      if (z) visit(j - nx);
+      if (z < nz - 1) visit(j + nx);
+      if (j >= area) visit(j - area);
+      if (j < area * (ny - 1)) visit(j + area);
+    }
+    sizes.push(queue.length);
+  }
+  return { of, sizes };
+}
+
 /** What a piece belongs to: its number in one of the lists of the level. */
 export type Origin = { patch?: number; line?: number; tree?: number; house?: number; vehicle?: number; road?: number; pole?: number; craft?: number };
 
@@ -20,6 +46,8 @@ export class VoxelPiece extends VoxelGrid {
   /** Voxels with this mark break along with the ones next to them. */
   protected brittle = 0;
   private cracked: number[] = [];
+  /** While it is set, only voxels that it says yes to can be shot away. */
+  mask: ((i: number) => boolean) | null = null;
   /** The part of it that one sees through; a child of the mesh. */
   glass: THREE.Mesh | null = null;
   private own = false;
@@ -53,6 +81,34 @@ export class VoxelPiece extends VoxelGrid {
     return this.glassy ? this.surface(x0, x1, y0, y1, z0, z1, true, true) : null;
   }
 
+  /** A place in the world as the grid sees it: only another one if it moves. */
+  rest(p: THREE.Vector3): THREE.Vector3 {
+    return p;
+  }
+  world(p: THREE.Vector3): THREE.Vector3 {
+    return p;
+  }
+  /** How far a place is from the box around it, metres. */
+  gap(p: THREE.Vector3): number {
+    return this.bounds.distanceToPoint(this.rest(p));
+  }
+  /** The numbers of the voxels right at a place. */
+  *around(p: THREE.Vector3): Generator<number> {
+    if (!this.alive || this.gap(p) > 0.1) return;
+    const { origin: o, cell: s } = this, q = this.rest(p), x = Math.floor((q.x - o.x) / s.x), y = Math.floor((q.y - o.y) / s.y), z = Math.floor((q.z - o.z) / s.z);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) if (this.solid(x + a, y + b, z + c)) yield this.idx(x + a, y + b, z + c);
+  }
+  /** Lets go of all voxels that `goes` says yes to. */
+  release(goes: (i: number) => boolean, out?: RemovedVoxel[]) {
+    const { nx, nz } = this;
+    for (let i = 0; i < this.cells.length; i++) {
+      if (!this.cells[i] || !goes(i)) continue;
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      out?.push(this.removedAt(x, y, z));
+      this.empty(x, y, z);
+    }
+  }
+
   protected idx(x: number, y: number, z: number): number {
     return x + this.nx * (z + this.nz * y);
   }
@@ -78,6 +134,9 @@ export class VoxelPiece extends VoxelGrid {
     // the voxels next to it show now, or are lit differently
     for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
   }
+  protected yields(x: number, y: number, z: number): boolean {
+    return !this.mask || this.mask(this.idx(x, y, z));
+  }
   carve(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): number {
     // glass gives way even where walls hardly do
     const n = super.carve(c, this.brittle ? Math.max(r, this.cell.x * 0.8) : r, seed, out), { nx, ny, nz } = this;
@@ -85,7 +144,7 @@ export class VoxelPiece extends VoxelGrid {
       const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
       for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
         const X = x + a, Y = y + b, Z = z + d;
-        if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz || !(this.cells[this.idx(X, Y, Z)] & this.brittle)) continue;
+        if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz || !(this.cells[this.idx(X, Y, Z)] & this.brittle) || !this.yields(X, Y, Z)) continue;
         out?.push(this.removedAt(X, Y, Z));
         this.empty(X, Y, Z);
       }
@@ -220,13 +279,6 @@ export class VoxelPiece extends VoxelGrid {
   }
 
   protected drop(keep: Uint8Array | null, out: RemovedVoxel[]) {
-    const { nx, nz } = this;
-    for (let i = 0; i < this.cells.length; i++) {
-      if (!this.cells[i] || keep?.[i]) continue;
-      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
-      if (!this.filled(x, y, z)) continue;
-      out.push(this.removedAt(x, y, z));
-      this.empty(x, y, z);
-    }
+    this.release((i) => !keep?.[i], out);
   }
 }

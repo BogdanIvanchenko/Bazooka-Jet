@@ -54,6 +54,11 @@ export abstract class VoxelGrid {
     this.box = new THREE.Box3(origin.clone(), new THREE.Vector3(nx, ny, nz).multiply(cell).add(origin));
   }
 
+  /** The box around its voxels where the grid is, which is somewhere else for one that moves. */
+  protected get bounds(): THREE.Box3 {
+    return this.box;
+  }
+
   /** Adds the heights from–to that are filled at a place in the world. */
   runs(px: number, pz: number, out: number[]) {
     const { origin: o, cell: s } = this, x = Math.floor((px - o.x) / s.x), z = Math.floor((pz - o.z) / s.z);
@@ -78,6 +83,11 @@ export abstract class VoxelGrid {
   }
   /** How much light of its own colour each voxel gives. Null if none does. */
   protected shine: ((x: number, y: number, z: number) => number) | null = null;
+
+  /** May this voxel be shot away now? */
+  protected yields(_x: number, _y: number, _z: number): boolean {
+    return true;
+  }
 
   solid(x: number, y: number, z: number): boolean {
     return x >= 0 && y >= 0 && z >= 0 && x < this.nx && y < this.ny && z < this.nz && this.filled(x, y, z);
@@ -237,7 +247,7 @@ export abstract class VoxelGrid {
     for (let y = y0; y <= y1; y++)
       for (let z = z0; z <= z1; z++)
         for (let x = x0; x <= x1; x++) {
-          if (!this.filled(x, y, z)) continue;
+          if (!this.filled(x, y, z) || !this.yields(x, y, z)) continue;
           const dx = (x + 0.5) * s.x - cx, dy = (y + 0.5) * s.y - cy, dz = (z + 0.5) * s.z - cz;
           const lim = radius * (0.8 + 0.4 * hash3(x, y, z, seed));
           if (dx * dx + dy * dy + dz * dz > lim * lim) continue;
@@ -251,7 +261,7 @@ export abstract class VoxelGrid {
   /** Does a horizontal circle (the player) overlap any solid voxel column? */
   blocksCircle(px: number, pz: number, radius: number, yMin: number, yMax: number): boolean {
     if (!this.alive) return false;
-    const b = this.box;
+    const b = this.bounds;
     if (px + radius < b.min.x || px - radius > b.max.x || pz + radius < b.min.z || pz - radius > b.max.z) return false;
     const s = this.cell;
     const x0 = Math.max(0, Math.floor((px - radius - this.origin.x) / s.x));
@@ -278,7 +288,7 @@ export abstract class VoxelGrid {
    */
   supportUnder(px: number, pz: number, radius: number, maxY: number): number {
     if (!this.alive) return -Infinity;
-    const b = this.box;
+    const b = this.bounds;
     if (px + radius < b.min.x || px - radius > b.max.x || pz + radius < b.min.z || pz - radius > b.max.z) return -Infinity;
     const s = this.cell;
     const x0 = Math.max(0, Math.floor((px - radius - this.origin.x) / s.x));

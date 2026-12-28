@@ -7,6 +7,8 @@ export type NetMsg =
   | { t: 'welcome'; id: number; color: number; n: number; level: unknown; config: unknown; log: (ImpactMsg | ActMsg)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
   | { t: 'join'; id: number; color: number }
   | { t: 'leave'; id: number }
+  /** What the clock of the server says, for the one who asked at c. */
+  | { t: 'clock'; c: number; s: number }
   | { t: 'reset'; from: number; n: number }
   /** A player brought another level. */
   | { t: 'level'; from: number; n: number; data: unknown; config?: unknown }
@@ -27,6 +29,7 @@ export interface ActMsg {
   from?: number;
   p: Part;
   m?: DoorSpot[]; // where the door is that it blows up
+  w?: number; // when, for models with moving parts
 }
 
 export interface PlayerState {
@@ -48,6 +51,7 @@ export interface PlayerState {
 /**
  * k: 'b' bullet, 'g' grenade, 'r' slide ram, 'x' target blast (local only).
  * m tells where the doors around it were for the one who shot.
+ * w is when that was, on the clock of all players, for models with moving parts.
  * gid links a grenade impact to its flight; d is the ram direction (effects only).
  */
 export interface ImpactMsg {
@@ -59,6 +63,7 @@ export interface ImpactMsg {
   k: 'b' | 'g' | 'r' | 'x';
   gid?: string;
   m?: DoorSpot[];
+  w?: number;
   d?: Vec3;
   h?: [target: number, damage: number][]; // what it hurts
 }
@@ -81,6 +86,12 @@ export class Net {
     const q = new URLSearchParams(location.search).get('server');
     this.url = q ?? `ws://${location.hostname || 'localhost'}:8787`;
     this.connect();
+  }
+
+  private ahead = 0; // how far the clock of the server is ahead of the one here, ms
+  /** Seconds on a clock that is the same for all players. */
+  get time(): number {
+    return (performance.now() + this.ahead) / 1000;
   }
 
   /** Leaves co-op (level editor and playtests) until open() is called. */
@@ -111,6 +122,14 @@ export class Net {
         this.color = m.color;
         this.online = true;
         this.lead = m.lead;
+        this.asked = 0;
+        this.askTime();
+      }
+      if (m.t === 'clock') {
+        const now = performance.now(), way = (now - m.c) / 2;
+        if (way < this.way) [this.way, this.ahead] = [way, m.s + way - now]; // the quickest answer tells it best
+        if (this.asked < 5) this.askTime();
+        return;
       }
       if (m.t === 'lead') this.lead = m.id;
       if (m.t === 'welcome' || m.t === 'reset' || m.t === 'level' || m.t === 'config') this.round = m.n;
@@ -122,6 +141,13 @@ export class Net {
       this.onStatus(was ? 'Disconnected — retrying…' : 'Offline (solo) — start the server for co-op');
       this.retry = window.setTimeout(() => this.connect(), 3000);
     };
+  }
+
+  private asked = 0;
+  private way = Infinity; // how long the best answer about the time took, ms
+  private askTime() {
+    if (!this.asked++) this.way = Infinity;
+    this.send({ t: 'clock', c: performance.now() });
   }
 
   send(msg: object) {

@@ -2,13 +2,17 @@ import * as THREE from 'three';
 import './modeler.css';
 import { Character } from '../character';
 import {
-  CRAFT, CRAFT_BREAKS, CRAFT_SAMPLES, PART_KINDS, PART_MATS, PART_NAMES, PART_OPS, RECOLOUR, copies, craftKey, finishModel, isDrawn, lineOf, looseVoxels, metres, newCraft, newPartDef, parseCraft, partShape,
+  CRAFT, CRAFT_BREAKS, CRAFT_SAMPLES, PART_GONE, PART_KINDS, PART_MATS, PART_NAMES, PART_OPS, RECOLOUR, copies, craftKey, finishModel, isDrawn, lineOf, looseVoxels, metres, newCraft, newPartDef, parseCraft, partShape, partWarp,
   readTouch, resizeTouch, roundest, setPoints, shapeModel, tidyPart, touchAt, touchFits, touchRoom, touchSpot, widen, writeTouch,
   type Copy, type CraftDef, type Crafted, type PartDef, type PartKind, type PartMat, type PartOp, type Shaped, type Touch,
 } from '../craft';
 import { glassMat, shiningMat } from '../craftmat';
 import { CLEAR, FULL, glowBits, rgbOf } from '../model';
+import { MOVES, newMover, poseOf, tidyMoves, type MoveKind, type MoverDef } from '../moves';
 import { VoxelPiece } from '../piece';
+import { madeCraft } from '../placed';
+import { pack, parseVox, readVox, unpack } from '../vox';
+import { WARP, bent, newWarp } from '../warp';
 import { Arrows, Dots, Pulls, Rings, type Axis } from './gizmo';
 
 export const BREAK_NAMES = ['Breaks bit by bit', 'Falls apart', 'Explodes', 'Unbreakable'];
@@ -18,7 +22,7 @@ const OPS: Record<PartOp, { label: string; sign: string; color: number; title: s
   keep: { label: 'Overlap', sign: '∩', color: 0x5ab8ff, title: 'Of the parts above it in the list, only what is inside its shape stays' },
   paint: { label: 'Paint', sign: '●', color: 0xc58bff, title: 'Colours what is inside its shape, and adds nothing' },
 };
-const ICONS: Record<PartKind, string> = {
+const ICONS: Record<Exclude<PartKind, 'voxels'>, string> = {
   box: '<path d="M31 5 52 14v17L31 40 10 31V14z"/><path class="solid" d="M10 14l21 9 21-9M31 23v17"/>',
   sphere: '<circle cx="31" cy="22" r="18"/><path class="solid" d="M13 22c4 6 32 6 36 0"/>',
   cylinder: '<path d="M14 9v26c0 7 34 7 34 0V9"/><ellipse cx="31" cy="9" rx="17" ry="5"/>',
@@ -36,6 +40,11 @@ const PIVOTS = ['Middle', 'Bottom', 'Model'];
 const HISTORY = 200;
 const CHUNK = 16; // voxels: the picture is made of blocks, so that a brush changes only some of them
 const MATS: Record<PartMat, string> = { plain: 'Plain', glass: 'Glass', glow: 'Glows' };
+const MOVE_NAMES: Record<MoveKind, { label: string; title: string }> = {
+  spin: { label: 'Spins', title: 'Round and round' },
+  swing: { label: 'Swings', title: 'Turns there and back' },
+  slide: { label: 'Slides', title: 'Goes straight there and back' },
+};
 type Stroke = 'add' | 'cut' | 'color';
 const STROKES: Record<Stroke, { label: string; title: string }> = {
   add: { label: 'Add', title: 'Puts voxels on what is under the mouse, or on the ground' },
@@ -86,7 +95,7 @@ function anglesOf(q: THREE.Quaternion): [number, number, number] {
 /** The box around a part and its circle, without its other copies. */
 function partBox(p: PartDef): THREE.Box3 {
   const b = new THREE.Box3();
-  for (const { at, half } of copies({ ...p, count: [1, 1, 1], mirror: [false, false] })) b.expandByPoint(new THREE.Vector3(at[0] - half[0], at[1] - half[1], at[2] - half[2])).expandByPoint(new THREE.Vector3(at[0] + half[0], at[1] + half[1], at[2] + half[2]));
+  for (const { mid, half } of copies({ ...p, count: [1, 1, 1], mirror: [false, false] })) b.expandByPoint(new THREE.Vector3(mid[0] - half[0], mid[1] - half[1], mid[2] - half[2])).expandByPoint(new THREE.Vector3(mid[0] + half[0], mid[1] + half[1], mid[2] + half[2]));
   return b;
 }
 
@@ -120,6 +129,9 @@ export class Modeler {
   private readonly dots = new Dots();
   private readonly draftLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff9a3c, depthTest: false, transparent: true }));
   private readonly cursor = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true }));
+  private readonly live = new THREE.Group(); // the model with its movements, in place of `body`
+  private liveKey = '';
+  private playing = true;
   private readonly lines = new THREE.Group();
   private readonly grid = new THREE.Group();
   private readonly sun = new THREE.DirectionalLight(0xfff0dc, 3);
@@ -164,6 +176,11 @@ export class Modeler {
     this.figureOn = !this.figureOn;
     this.showTools();
   }, 'A player beside the model, to see how large it is');
+  private readonly playBtn = this.button('Play', () => {
+    this.playing = !this.playing;
+    this.showTools();
+  }, 'Shows how its parts move. While you change something, they are where they were built');
+  private readonly playBox = el('div', { hidden: true }, el('h3', {}, 'Movements'), el('div', { className: 'ed-tools' }, this.playBtn));
   private readonly list = el('div', { className: 'md-list', role: 'listbox', ariaLabel: 'Parts' });
   private readonly props = el('div');
   private readonly modelProps = el('div');
@@ -173,8 +190,9 @@ export class Modeler {
   private readonly hint = el('div', { id: 'md-hint', hidden: true });
   private readonly brushBtn = this.button('', () => this.setTool(this.tool === 'brush' ? 'move' : 'brush'), 'Add, remove or recolour single voxels (B)');
   private readonly toastEl = el('div', { id: 'md-toast', role: 'status' });
-  private readonly file = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  private readonly folded = new Set<string>();
+  private adding = false; // what is chosen goes into this model
+  private readonly file = el('input', { type: 'file', accept: '.json,.vox,application/json', hidden: true });
+  private readonly folded = new Set<string>(['Bend and bumps', 'Movement', 'Health']);
   private toastTimer = 0;
   private fields: { input: HTMLInputElement; get: () => number }[] = [];
   private moving: PartDef | null = null; // in the list, by dragging
@@ -211,7 +229,7 @@ export class Modeler {
     this.sel = [];
     this.undoStack = [];
     this.redoStack = [];
-    this.last = JSON.stringify(d);
+    this.last = pack(d);
     this.drag = this.draft = null;
     this.tool = 'move';
     this.modelKey = '-';
@@ -244,7 +262,8 @@ export class Modeler {
 
   /** Call after every finished change. */
   private commit(redraw = true) {
-    const s = JSON.stringify(this.def);
+    tidyMoves(this.def);
+    const s = pack(this.def);
     if (s !== this.last) {
       this.undoStack.push(this.last);
       if (this.undoStack.length > HISTORY) this.undoStack.shift();
@@ -268,7 +287,7 @@ export class Modeler {
     to.push(this.last);
     this.last = s;
     const at = this.sel.map((p) => this.def.parts.indexOf(p));
-    this.def = JSON.parse(s) as CraftDef;
+    this.def = unpack(s) as CraftDef;
     this.sel = at.flatMap((i) => this.def.parts[i] ?? []);
     this.keep();
     this.refresh();
@@ -375,16 +394,39 @@ export class Modeler {
     el('a', { href: url, download: `${slug}.model.json` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
+  /** Opens a file as a model, or puts the voxels of one into this model. */
   private async importFile() {
-    const f = this.file.files?.[0];
+    const f = this.file.files?.[0], here = this.adding;
     this.file.value = '';
     if (!f) return;
     try {
+      if (/\.vox$/i.test(f.name)) return this.addVoxels(await f.arrayBuffer(), f.name.replace(/\.vox$/i, '').trim().slice(0, 32) || 'Voxels', here);
       const d = parseCraft(JSON.parse(await f.text()));
       this.other({ ...d, id: newCraft().id }, `Opened “${d.name}”`);
     } catch (e) {
       this.toast(`Can’t open ${f.name}: ${(e as Error).message}`, true);
     }
+  }
+
+  private addVoxels(file: ArrayBuffer, name: string, here: boolean) {
+    const found = parseVox(file), old = here && this.filled ? this.def : null, far = Math.max(...found.flatMap(({ lo, n }) => [...n.map((q) => q / 2), ...lo.flatMap((q, k) => [Math.abs(q), Math.abs(q + n[k])])]));
+    // one voxel of the file for each here. Large ones get smaller, so that they fit
+    const fits = CRAFT.voxels.filter((q) => q >= 0.05 && far * q <= 10), v = old?.voxel ?? fits[0];
+    if (!v || far * v > CRAFT.at || Math.max(...found.flatMap((q) => q.n)) * v > CRAFT.size[1]) throw new Error(old ? `with voxels of ${cm(old.voxel)} it is too large for a model` : 'it is too large for a model');
+    if ((old?.parts.length ?? 0) + found.length > CRAFT.parts) throw new Error(`a model can have ${CRAFT.parts} parts`);
+    const exact = (q: number) => Math.round(q * 1e5) / 1e5, parts = found.map(({ name: own, lo, n, vox, color, glow }): PartDef => ({
+      ...newPartDef('voxels', v, color), name: found.length > 1 ? own : name, vox, size: n.map((q) => Math.max(CRAFT.size[0], exact(q * v))) as PartDef['size'], at: lo.map((q, k) => exact((q + n[k] / 2) * v)) as PartDef['at'],
+      ...(glow && { mat: 'glow' as const, glow }),
+    }));
+    if (old) old.parts.push(...parts);
+    else if (here) Object.assign(this.def, { name, parts, voxel: v, grain: 0 });
+    else this.other({ ...newCraft(name), voxel: v, grain: 0, parts }, '');
+    this.setTool('move');
+    this.sel = parts;
+    this.commit();
+    this.remake(true);
+    this.frameOn(null);
+    this.toast(`Added “${name}”${parts.length > 1 ? `: ${parts.length} parts` : ''}`);
   }
 
   // ---------- the picture ----------
@@ -410,7 +452,7 @@ export class Modeler {
       new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-6, 0, 0, 6, 0, 0, 0, 0, -6, 0, 0, 6], 3)).setAttribute('color', new THREE.Float32BufferAttribute([1, 0.2, 0.15, 1, 0.2, 0.15, 0.15, 0.4, 1, 0.15, 0.4, 1], 3)),
       new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 }));
     this.grid.add(fine, rough, axes);
-    s.add(new THREE.HemisphereLight(0xc8d8f0, 0x4a4640, 2.6), this.sun, this.sun.target, ground, this.grid, this.body, this.lines, this.arrows.group, this.rings.group, this.pulls.group, this.dots.group, this.draftLine, this.cursor);
+    s.add(new THREE.HemisphereLight(0xc8d8f0, 0x4a4640, 2.6), this.sun, this.sun.target, ground, this.grid, this.body, this.live, this.lines, this.arrows.group, this.rings.group, this.pulls.group, this.dots.group, this.draftLine, this.cursor);
     const f = (this.figure = new Character(0x8f98a3));
     f.yaw = Math.PI;
     for (let i = 0; i < 40; i++) f.animate(0.05, { moving: false, air: false, sprint: false, slide: false, low: 0, slope: 0 });
@@ -424,7 +466,7 @@ export class Modeler {
     const rough = !whole && this.took > 45 ? Math.cbrt(this.took / 30) : 1, key = `${craftKeyOf(this.def)}/${rough}`;
     if (key === this.modelKey) return;
     this.modelKey = key;
-    const t = performance.now(), touch = readTouch(this.def.dots), room = touchRoom(this.def, touch), shapes = JSON.stringify([rough, this.def.voxel, this.def.grain, this.def.parts, room]);
+    const t = performance.now(), touch = readTouch(this.def.dots), room = touchRoom(this.def, touch), shapes = pack([rough, this.def.voxel, this.def.grain, this.def.parts, room]);
     if (shapes !== this.shapedKey) this.shaped = shapeModel(this.def, 0, this.def.voxel * rough, room);
     this.shapedKey = shapes;
     this.draw(this.shaped && finishModel(this.def, this.shaped, touch, 0, true), null);
@@ -527,6 +569,7 @@ export class Modeler {
 
   update(_dt: number) {
     if (this.drag?.mode !== 'paint') this.remake(!this.drag || this.drag.mode === 'orbit' || this.drag.mode === 'pan');
+    this.showLive();
     this.aimCamera();
     const { camera: cam, zoom } = this, one = this.tool === 'brush' || this.draft ? null : this.one, idle = this.over && !this.drag;
     this.showDots(idle);
@@ -559,6 +602,33 @@ export class Modeler {
     this.renderer!.render(this.scene, cam);
   }
 
+  /** Its parts where their movements take them, unless something is being changed right now. */
+  private showLive() {
+    const { mode } = this.drag ?? {}, on = this.playing && this.def.moves.length > 0 && !this.draft && this.tool !== 'brush' && (!mode || mode === 'orbit' || mode === 'pan');
+    if (on || this.live.visible) this.dirty = true;
+    this.live.visible = on;
+    this.body.visible = !on;
+    if (!on) return;
+    const key = craftKeyOf({ ...this.def, moves: [] }), secs = performance.now() / 1000, made = key === this.liveKey ? null : madeCraft({ ...structuredClone(this.def) }, 0);
+    this.liveKey = key;
+    if (made) {
+      this.live.clear();
+      for (const { shape, geo, glass, glows, group } of [made, ...made.movers]) {
+        const m = new THREE.Mesh(geo, glows ? shiningMat : this.mat);
+        m.castShadow = m.receiveShadow = true;
+        if (glass) m.add(new THREE.Mesh(glass, glassMat));
+        m.matrixAutoUpdate = false;
+        m.userData = { group, at: new THREE.Vector3(-shape.x, made.lift - shape.y, -shape.z) };
+        this.live.add(m);
+      }
+    }
+    for (const m of this.live.children) {
+      const { group, at } = m.userData as { group: number; at: THREE.Vector3 };
+      poseOf(this.def.moves, group, secs, 0, m.matrix).multiply(new THREE.Matrix4().makeTranslation(at));
+      m.matrixWorldNeedsUpdate = true;
+    }
+  }
+
   /** Outlines of the selected parts, and of those that aren't there as voxels. */
   private outline() {
     const shown = this.def.parts.flatMap((p): [PartDef, number, number][] => {
@@ -567,7 +637,7 @@ export class Modeler {
       if (p === this.hot) return [[p, 0xffffff, 0.6]];
       return p.op !== 'add' && !p.off ? [[p, OPS[p.op].color, 0.35]] : [];
     });
-    const key = JSON.stringify(shown);
+    const turns = this.tool !== 'brush' && this.one?.mover ? this.def.moves[this.one.mover - 1] : null, key = pack([shown, turns]);
     if (key === this.linesKey) return;
     this.linesKey = key;
     for (const l of this.lines.children as THREE.LineSegments[]) {
@@ -575,9 +645,11 @@ export class Modeler {
       (l.material as THREE.Material).dispose();
     }
     this.lines.clear();
-    for (const [p, color, opacity] of shown) {
-      const shape = wires(p);
-      copies(p).slice(0, 120).forEach(({ a, at }, i) => {
+    const all = shown.map(([p, color, opacity]) => ({ p, color, opacity, shape: wires(p), most: 120 })), { one } = this;
+    // its points lie where they would without the bend
+    if (one && isDrawn(one.kind) && bent(one.warp) && this.sel.length === 1) all.push({ p: one, color: 0xffd9a8, opacity: 0.3, shape: straightWires(one), most: 1 });
+    for (const { p, color, opacity, shape, most } of all) {
+      copies(p).slice(0, most).forEach(({ a, at }, i) => {
         const pos: number[] = [];
         for (const [x, y, z] of shape) pos.push(a[0] * x + a[3] * y + a[6] * z + at[0], a[1] * x + a[4] * y + a[7] * z + at[1], a[2] * x + a[5] * y + a[8] * z + at[2]);
         const l = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)), new THREE.LineBasicMaterial({ color, transparent: true, opacity: opacity * (i ? 0.45 : 1), depthTest: false }));
@@ -586,6 +658,15 @@ export class Modeler {
         this.lines.add(l);
       });
     }
+    if (!turns) return;
+    // the axis that it turns around, or the way that it slides
+    const dir = new THREE.Vector3().setComponent(turns.axis, 1), at = new THREE.Vector3(...turns.at), long = turns.kind === 'slide' ? turns.by : Math.max(0.5, this.modelBox.getSize(new THREE.Vector3()).length() * 0.35), from = turns.kind !== 'slide' || turns.both ? -long : 0, side = new THREE.Vector3().setComponent((turns.axis + 1) % 3, 1), pts = [at.clone().addScaledVector(dir, from), at.clone().addScaledVector(dir, long)], k = 0.05;
+    for (const [end, back] of turns.kind === 'slide' ? [[pts[1], -Math.sign(long)], ...(turns.both ? [[pts[0], Math.sign(long)] as const] : [])] as const : []) for (const s of [k, -k]) pts.push(end, end.clone().addScaledVector(dir, back * k * 1.6).addScaledVector(side, s));
+    if (turns.kind !== 'slide') pts.push(at.clone().addScaledVector(side, k), at.clone().addScaledVector(side, -k));
+    const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x6fd8ff, transparent: true, opacity: 0.9, depthTest: false }));
+    l.renderOrder = 910;
+    l.frustumCulled = false;
+    this.lines.add(l);
   }
 
   // ---------- mouse ----------
@@ -617,7 +698,7 @@ export class Modeler {
       if (p.op !== 'cut' || p.off) continue;
       const shape = partShape(p);
       for (const c of copies(p).slice(0, 40)) {
-        const t = march(shape, c, o, d, best);
+        const t = march(shape, c, o, d, best, p.kind === 'voxels' ? Math.min(...p.size.map((q, k) => q / readVox(p.vox!).n[k])) / 2 : Infinity);
         if (t < best) {
           best = t;
           part = p;
@@ -830,7 +911,7 @@ export class Modeler {
     this.drag = null;
     this.tip.hidden = true;
     const at = this.sel.map((p) => this.def.parts.indexOf(p));
-    this.def = JSON.parse(this.last) as CraftDef;
+    this.def = unpack(this.last) as CraftDef;
     this.sel = at.flatMap((i) => this.def.parts[i] ?? []);
     this.modelKey = '';
     this.refresh();
@@ -901,6 +982,7 @@ export class Modeler {
     else if (e.code === 'KeyR') this.setTool('turn');
     else if (e.code === 'KeyT') this.setTool('size');
     else if (e.code === 'KeyB') this.setTool(this.tool === 'brush' ? 'move' : 'brush');
+    else if (e.code === 'KeyP' && this.def.moves.length) this.playBtn.click();
     else if (e.code === 'KeyF') this.frameOn(this.sel);
     else if (e.code === 'Delete' || e.code === 'Backspace') this.remove();
     else if (e.code === 'Escape' && this.tool === 'brush') this.setTool('move');
@@ -1040,7 +1122,7 @@ export class Modeler {
     this.hotDot = idle ? this.dotAt() : null;
     const hot = this.hotDot, i = list.findIndex((q) => (d?.mode === 'dot' ? !q.mid && q.i === d.i : q.i === hot?.i && q.mid === hot.mid));
     if (i >= 0) show(i);
-    this.dotsKey = JSON.stringify([list, i, this.draft && [this.mouse, this.snap, this.over]]);
+    this.dotsKey = pack([list, i, this.draft && [this.mouse, this.snap, this.over]]);
   }
   private grabDot(dot: Dot, take: boolean) {
     const p = this.one!, pts = metres(p), { at, q } = this.dotFrame(p);
@@ -1248,7 +1330,10 @@ export class Modeler {
       this.menu([
         ['New', 'An empty model. This one is saved', () => this.other(newCraft(), 'New model. The one before is saved')],
         ['Copy', 'A new model that starts like this one', () => this.other({ ...structuredClone(this.def), id: newCraft().id, name: `${this.def.name.slice(0, 27)} copy` }, 'This is a copy. The one before is saved')],
-        ['Import', 'Open a model file', () => this.file.click()],
+        ['Import', 'Open a model file, or a .vox file from MagicaVoxel', () => {
+          this.adding = false;
+          this.file.click();
+        }],
         ['Export', 'Save the model as a file', () => this.exportFile()],
         ['Delete', 'Take it out of your models', () => {
           if (this.filled && !confirm(`Delete “${this.def.name}” from this browser? Those that stand in the level stay.`)) return;
@@ -1262,6 +1347,12 @@ export class Modeler {
       views, this.figureBtn, el('span', { className: 'md-fill' }),
       place);
     const shapes = el('div', { className: 'ed-tools' });
+    const fromFile = this.button('', () => {
+      this.adding = true;
+      this.file.click();
+    }, 'Adds a .vox file from MagicaVoxel to this model');
+    fromFile.innerHTML = '<svg viewBox="0 0 62 44" aria-hidden="true"><path d="M31 18 43 24v11l-12 6-12-6V24zM19 24l12 6 12-6M31 30v11"/><path class="solid" d="M31 2v11M26 8l5 5 5-5"/></svg>';
+    fromFile.append(el('span', {}, 'From file'));
     PART_KINDS.forEach((k, i) => {
       const b = this.button('', () => this.add(k), `Add a ${PART_NAMES[k].toLowerCase()} (${(i + 1) % 10})`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${ICONS[k]}</svg>`;
@@ -1271,10 +1362,12 @@ export class Modeler {
     this.brushBtn.innerHTML = '<svg viewBox="0 0 62 44" aria-hidden="true"><path d="M14 24 26 18l12 6v12l-12 6-12-6zM14 24l12 6 12-6M26 30v12"/><path class="solid" d="M52 4 38 18M34 22l4-4"/></svg>';
     this.brushBtn.append(el('span', {}, 'Brush'), el('kbd', {}, 'B'));
     this.brushBtn.ariaLabel = 'Voxel brush';
+    this.playBtn.innerHTML = '<svg viewBox="0 0 62 44" aria-hidden="true"><path d="M22 8 44 22 22 36z"/></svg>';
+    this.playBtn.append(el('span', {}, 'Play'), el('kbd', {}, 'P'));
     this.empty.append(el('p', {}, 'Pick a shape on the left to begin, or look at how one of these is made:'), el('div', {}, ...CRAFT_SAMPLES.map((make) => this.button(make().name, () => this.other(make(), 'Change whatever you like. It is in your models now')))));
     const key = (k: string, t: string) => el('span', {}, el('b', {}, k), ` ${t}`);
     this.file.addEventListener('change', () => void this.importFile());
-    this.root.append(top, el('div', { id: 'md-left' }, el('h3', {}, 'Shapes'), shapes, el('h3', {}, 'By hand'), el('div', { className: 'ed-tools' }, this.brushBtn)),
+    this.root.append(top, el('div', { id: 'md-left' }, el('h3', {}, 'Shapes'), shapes, el('h3', {}, 'By hand'), el('div', { className: 'ed-tools' }, this.brushBtn, fromFile), this.playBox),
       el('div', { id: 'md-side' }, el('h3', {}, 'Parts'), this.list, this.props, this.modelProps),
       el('div', { id: 'md-foot' }, this.stats, key('E R T', 'move, turn, size'), key('Drag', 'move a part'), key('Ctrl+drag', 'copy'), key('Shift', 'select more'), key('Right-drag', 'orbit'), key('Middle-drag', 'pan'), key('F', 'focus'), key('Alt', 'no snapping')),
       this.empty, this.hint, this.tip, this.toastEl, this.file);
@@ -1289,7 +1382,8 @@ export class Modeler {
       b.classList.toggle('active', t === this.tool);
       b.ariaPressed = String(t === this.tool);
     }
-    for (const [b, on] of [[this.snapBtn, this.snapOn], [this.figureBtn, this.figureOn], [this.brushBtn, this.tool === 'brush']] as const) {
+    this.playBox.hidden = !this.def.moves.length;
+    for (const [b, on] of [[this.playBtn, this.playing], [this.snapBtn, this.snapOn], [this.figureBtn, this.figureOn], [this.brushBtn, this.tool === 'brush']] as const) {
       b.classList.toggle('active', on);
       b.ariaPressed = String(on);
     }
@@ -1302,7 +1396,7 @@ export class Modeler {
     const parts: (string | Node)[] = [`${m.count.toLocaleString('en')} voxels · ${[m.nx, m.ny, m.nz].map((n) => +(n * m.voxel).toFixed(2)).join(' × ')} m`], bad = (t: string, title: string) => parts.push(' · ', el('span', { className: 'bad', title }, t));
     if (m.voxel > this.def.voxel * 1.001) bad(`too large for ${cm(this.def.voxel)} voxels, so it has ${cm(m.voxel)}`, 'Choose larger voxels, or make it smaller');
     else if (m.count > HEAVY) bad('heavy', 'Many of these in a level may make the game slower. Larger voxels help');
-    const loose = this.def.breaks === 'never' ? 0 : looseVoxels(m);
+    const loose = this.def.breaks === 'never' ? 0 : looseVoxels(m, this.def.moves.length ? (i) => !!this.def.parts[m.owner![i]]?.mover : null);
     if (loose) bad(`${loose.toLocaleString('en')} voxels hang in the air`, 'Nothing connects them to the ground, so they fall at the first hit');
     this.stats.append(...parts);
   }
@@ -1312,6 +1406,7 @@ export class Modeler {
     this.undoBtn.disabled = !this.undoStack.length;
     this.redoBtn.disabled = !this.redoStack.length;
     this.empty.hidden = this.filled || !!this.draft || this.tool === 'brush';
+    this.playBox.hidden = !this.def.moves.length;
     this.fields = [];
     this.showList();
     this.props.replaceChildren(...(this.tool === 'brush' ? this.brushPanel() : this.one ? this.partPanel(this.one) : this.def.parts.length ? [el('div', { className: 'md-note' }, 'Click a part to change it.')] : []));
@@ -1332,7 +1427,7 @@ export class Modeler {
       const swatch = el('i');
       swatch.style.background = p.color;
       if (p.op === 'cut' || p.op === 'keep') swatch.className = 'none';
-      const row = el('div', { className: `md-part${this.sel.includes(p) ? ' active' : ''}${p.off ? ' off' : ''}`, draggable: true, tabIndex: 0, role: 'option' }, on, swatch, el('span', {}, p.name), el('small', { title }, `${sign} ${label}`));
+      const row = el('div', { className: `md-part${this.sel.includes(p) ? ' active' : ''}${p.off ? ' off' : ''}`, draggable: true, tabIndex: 0, role: 'option' }, on, swatch, el('span', {}, p.name), el('small', { title }, `${p.mover ? '↻ ' : ''}${p.hp ? '♥ ' : ''}${sign} ${label}`));
       row.ariaSelected = String(this.sel.includes(p));
       row.addEventListener('click', (e) => this.select(p, e.shiftKey || e.ctrlKey));
       row.addEventListener('keydown', (e) => e.key === 'Enter' && this.select(p, e.shiftKey));
@@ -1403,7 +1498,7 @@ export class Modeler {
   }
   /** A slider with a number beside it, which may go further. */
   private slider(label: string, title: string, get: () => number, set: (v: number) => void, range: readonly number[], most: number, step: number, unit: string): HTMLElement {
-    const n = this.number(label, get, set, range, step), r = el('input', { type: 'range', min: String(range[0]), max: String(most), step: String(step), value: String(get()) });
+    const n = this.number(label, get, set, range, step), r = el('input', { type: 'range', min: String(Math.max(range[0], -most)), max: String(most), step: String(step), value: String(get()) });
     r.ariaLabel = label;
     r.addEventListener('input', () => {
       set(r.valueAsNumber);
@@ -1473,9 +1568,19 @@ export class Modeler {
       f(q);
       if (pts.length) setPoints(q, pts);
     };
-    const shape: Node[] = [
+    const filed = this.sel.every((q) => q.kind === 'voxels'), shape: Node[] = filed ? [
+      el('div', { className: 'md-note' }, `${readVox(p.vox!).n.join(' × ')} voxels from a file.`),
+      el('div', { className: 'md-acts two' }, act('One voxel for each', () => {
+        const k = readVox(p.vox!).n[0] * v / p.size[0];
+        all((q) => {
+          q.size = readVox(q.vox!).n.map((c) => clamp(Math.round(c * v * 1e5) / 1e5, ...CRAFT.size)) as PartDef['size'];
+          q.at = q.at.map((c) => clamp(Math.round(c * k * 1e5) / 1e5, -CRAFT.at, CRAFT.at)) as PartDef['at'];
+        });
+        this.commit();
+      }, 'Makes it as large as it has to be for that, with the voxels that the model has now')),
+    ] : [
       ...(isDrawn(p.kind) ? [
-        el('div', { className: 'md-note' }, 'Drag its orange dots. A small one adds a point, Shift+click takes one away.'),
+        el('div', { className: 'md-note' }, `Drag its orange dots. A small one adds a point, Shift+click takes one away.${bent(p.warp) ? ' They show the shape before it is bent.' : ''}`),
         tick('Smooth', 'A curve goes through the points', p.smooth, (q, on) => isDrawn(q.kind) && keep((o) => (o.smooth = on))(q)),
       ] : []),
       ...(p.kind === 'sweep' ? [
@@ -1487,6 +1592,15 @@ export class Modeler {
       this.slider('Hollow', 'Thickness of its walls; 0 is solid. Cut a hole into it to see inside', () => p.wall, (x) => all((q) => (q.wall = x)), [0, CRAFT.wall], mm((p.kind === 'sweep' ? p.thick : Math.min(...p.size)) / 2), 0.005, 'm'),
       ...(p.kind === 'cone' ? [this.slider('Top', 'How wide its top is, compared to its bottom', () => p.top, (x) => all((q) => (q.top = x)), [0, 1], 1, 0.05, '')] : []),
     ];
+    const w = p.warp, length = el('div', { className: 'md-ops three', role: 'group', ariaLabel: 'Its length is along' }, ...['Along X', 'Along Y', 'Along Z'].map((t, k) => {
+      const b = act(t, () => {
+        all((q) => (q.warp.along = k as PartDef['axis']));
+        this.commit();
+      }, 'The axis of the part, before it is turned, that is bent and twisted from one end to the other');
+      b.classList.toggle('active', w.along === k);
+      b.ariaPressed = String(w.along === k);
+      return b;
+    }));
     const solid = p.op === 'add' || p.op === 'paint', axis = el('div', { className: 'md-ops three', role: 'group', ariaLabel: 'The circle goes around' }, ...['Around X', 'Around Y', 'Around Z'].map((t, k) => {
       const b = act(t, () => {
         all((q) => (q.axis = k as PartDef['axis']));
@@ -1499,8 +1613,8 @@ export class Modeler {
     return [
       el('h3', {}, many ? `${this.sel.length} parts` : PART_NAMES[p.kind]),
       ...(many ? [] : [el('div', { className: 'md-row md-text' }, name)]),
-      this.group('Combine', ops, ...(p.op === 'paint' ? [] : [this.slider('Softness', 'How far it melts into the others', () => p.soft, (x) => all((q) => (q.soft = x)), [0, CRAFT.soft], mm(Math.max(0.2, 10 * v)), 0.01, 'm')])),
-      ...(solid ? [this.group('Colour and material', this.row('Colour', '', color), swatches, ...this.matFields(p, (f) => all(f), () => this.commit()),
+      this.group('Combine', ops, ...(p.op === 'paint' || filed ? [] : [this.slider('Softness', 'How far it melts into the others', () => p.soft, (x) => all((q) => (q.soft = x)), [0, CRAFT.soft], mm(Math.max(0.2, 10 * v)), 0.01, 'm')])),
+      ...(solid ? [this.group('Colour and material', ...(filed ? [el('div', { className: 'md-note' }, `It has the colours of the file${p.mat === 'glow' ? '' : '. Another part with Paint changes them'}.`)] : [this.row('Colour', '', color), swatches, ...this.matFields(p, (f) => all(f), () => this.commit())]),
         ...(p.mat === 'glow' ? [this.slider('Lights up', 'How far its light reaches; 0 only makes it glow. A model can have 8 such lights', () => p.light, (x) => all((q) => (q.light = x)), [0, CRAFT.light], CRAFT.light, 0.5, 'm')] : []))] : []),
       this.group('Placement', heads(),
         this.triple('Position', 'Of its middle', (k) => p.at[k], (k, x) => {
@@ -1530,6 +1644,22 @@ export class Modeler {
       ...(many ? [this.group('Align', el('div', { className: 'md-note' }, 'With the part selected last.'), el('div', { className: 'md-acts' },
         ...([['Left', 0, 0], ['Centre', 0, 1], ['Right', 0, 2], ['Bottom', 1, 0], ['Middle', 1, 1], ['Top', 1, 2], ['Back', 2, 0], ['Centre', 2, 1], ['Front', 2, 2]] as const).map(([label, axis, side]) => act(label, () => this.align(axis, side), `Along ${'XYZ'[axis]}`))))] : []),
       this.group('Shape', ...shape),
+      this.group('Bend and bumps', length,
+        this.slider('Bend', 'From one end to the other; the lower end stays in its place', () => w.bend, (x) => all((q) => (q.warp.bend = x)), WARP.bend, 180, 5, '°'),
+        this.slider('Direction', 'Which way it bends', () => w.way, (x) => all((q) => (q.warp.way = x)), WARP.way, 360, 15, '°'),
+        this.slider('Twist', 'From one end to the other', () => w.twist, (x) => all((q) => (q.warp.twist = x)), WARP.twist, 360, 5, '°'),
+        this.slider('Taper', 'More makes the far end narrower, less than 0 the near one', () => Math.round(w.taper * 100), (x) => all((q) => (q.warp.taper = x / 100)), [-100, 100], 100, 5, '%'),
+        ...(filed ? [] : [
+          this.slider('Bumps', 'How far they move its surface in and out', () => w.rough, (x) => all((q) => (q.warp.rough = x)), WARP.rough, mm(Math.max(0.2, Math.min(...p.size) / 2)), 0.005, 'm'),
+          this.slider('Bump size', '', () => w.grain, (x) => all((q) => (q.warp.grain = x)), WARP.grain, mm(Math.max(1, ...p.size)), 0.01, 'm'),
+          this.slider('Variation', 'Other bumps of the same kind', () => w.seed, (x) => all((q) => (q.warp.seed = Math.round(x))), WARP.seed, 99, 1, ''),
+        ]),
+        el('div', { className: 'md-acts two' }, act('Straight and smooth', () => {
+          all((q) => (q.warp = { ...newWarp(), grain: q.warp.grain }));
+          this.commit();
+        }, 'Takes all of this back'))),
+      this.group('Movement', ...this.movePanel(p, all)),
+      ...(p.op === 'add' ? [this.group('Health', ...this.healthPanel(p, all))] : []),
       this.group('Repeat', flip(0), flip(1), heads(),
         this.triple('Row of', 'How many there are along each axis', (k) => p.count[k], (k, x) => all((q) => (q.count[k] = Math.round(x))), [1, CRAFT.copies], 1, ''),
         this.triple('Spacing', 'From one to the next', (k) => p.gap[k], (k, x) => all((q) => (q.gap[k] = x)), [-CRAFT.gap, CRAFT.gap], fine, 'm'),
@@ -1540,6 +1670,93 @@ export class Modeler {
           axis,
         ] : [])),
       el('div', { className: 'md-acts' }, act('Up', () => this.shift(-1), 'Earlier in the list'), act('Down', () => this.shift(1), 'Later in the list: it then also acts on those above it'), act('Duplicate', () => this.duplicate(), 'Ctrl+D'), act('Delete', () => this.remove(), 'Del')),
+    ];
+  }
+
+  /** The movement of the selected parts, and their own health. */
+  private movePanel(p: PartDef, all: (f: (q: PartDef) => void) => void): Node[] {
+    const { moves } = this.def, m: MoverDef | undefined = moves[p.mover - 1], choice = (label: string, title: string, options: [string, string][], now: string, set: (v: string) => void) => {
+      const s = el('select', {}, ...options.map(([value, text]) => el('option', { value }, text)));
+      s.value = now;
+      s.addEventListener('change', () => {
+        set(s.value);
+        s.blur();
+        this.commit();
+      });
+      return this.row(label, title, s);
+    }, buttons = (aria: string, of: readonly (readonly [label: string, title: string, on: boolean, run: () => void])[]) => el('div', { className: 'md-ops three', role: 'group', ariaLabel: aria }, ...of.map(([label, title, on, run]) => {
+      const b = this.button(label, () => {
+        run();
+        this.commit();
+      }, title);
+      b.classList.toggle('active', on);
+      b.ariaPressed = String(on);
+      return b;
+    })), tick = (label: string, title: string, on: boolean, set: (on: boolean) => void) => {
+      const c = el('input', { type: 'checkbox', checked: on });
+      c.addEventListener('change', () => {
+        set(c.checked);
+        this.commit();
+      });
+      return this.row(label, title, c);
+    };
+    const out: Node[] = [choice('Moves with', 'Parts with the same movement stay together', [['0', 'Nothing, it stays'], ...moves.map((q, i): [string, string] => [String(i + 1), q.name]), ...(moves.length < MOVES.most ? [['new', 'New movement…'] as [string, string]] : [])], String(p.mover), (v) => {
+      let no = Number(v);
+      if (v === 'new') {
+        const at = this.sel.length > 1 ? this.selBox.getCenter(new THREE.Vector3()).toArray().map(mm) as MoverDef['at'] : [...p.at] as MoverDef['at'], names = moves.map((q) => q.name);
+        let k = 1;
+        while (names.includes(`Movement ${k}`)) k++;
+        no = moves.push({ ...newMover(`Movement ${k}`, at.map((q) => clamp(q, ...MOVES.at)) as MoverDef['at']), axis: p.circle[0] > 1 ? p.axis : 1 });
+        this.playing = true;
+        this.folded.delete('Movement');
+      }
+      all((q) => (q.mover = no));
+      this.showTools();
+    })];
+    if (!m) return out;
+    const name = el('input', { type: 'text', maxLength: 32, value: m.name });
+    name.ariaLabel = 'Name of the movement';
+    name.addEventListener('change', () => {
+      m.name = name.value.trim() || m.name;
+      this.commit();
+    });
+    const lead = p.mover - 1, ends = m.kind !== 'spin';
+    out.push(this.row('Name', '', name),
+      buttons('How it moves', (Object.keys(MOVE_NAMES) as MoveKind[]).map((k) => [MOVE_NAMES[k].label, MOVE_NAMES[k].title, m.kind === k, () => {
+        if (m.kind !== k) m.by = { spin: 360, swing: 45, slide: 1 }[k];
+        m.kind = k;
+      }] as const)),
+      buttons('Its axis', ['X', 'Y', 'Z'].map((t, k) => [`${ends && m.kind === 'slide' ? 'Along' : 'Around'} ${t}`, 'The blue line shows it', m.axis === k, () => (m.axis = k as MoverDef['axis'])] as const)),
+      ...(m.kind === 'slide' ? [] : [
+        this.triple('Pivot', 'It turns around this place', (k) => m.at[k], (k, x) => (m.at[k] = x), MOVES.at, this.def.voxel, 'm'),
+        el('div', { className: 'md-acts two' }, this.button('Pivot to the part', () => {
+          m.at = [...p.at];
+          this.commit();
+        }, 'To the middle of the part selected last, or of its circle')),
+      ]),
+      this.slider('Time', m.kind === 'spin' ? 'For one turn' : 'There and back', () => m.secs, (x) => (m.secs = x), MOVES.secs, 20, 0.1, 's'));
+    if (m.kind === 'swing') out.push(this.slider('Angle', 'Less than 0 is the other way', () => m.by, (x) => (m.by = x), MOVES.swing, 180, 5, '°'));
+    if (m.kind === 'slide') out.push(this.slider('Distance', 'Less than 0 is the other way', () => m.by, (x) => (m.by = x), MOVES.slide, 5, 0.05, 'm'));
+    if (ends) out.push(
+      tick('To both sides', 'Where it was built is in the middle, not at one end', m.both, (on) => (m.both = on)),
+      this.slider('Rest', 'How much of the time it waits at the ends', () => Math.round(m.hold * 100), (x) => (m.hold = x / 100), [0, 90], 90, 5, '%'));
+    else out.push(tick('Other way round', '', m.by < 0, (on) => (m.by = on ? -360 : 360)));
+    out.push(this.slider('Begins at', 'So that several movements don’t all do the same at once', () => Math.round(m.phase * 100), (x) => (m.phase = x / 100), [0, 100], 100, 5, '%'));
+    if (lead) out.push(choice('Carried by', 'It goes along with another movement', [['0', 'Nothing'], ...moves.slice(0, lead).map((q, i): [string, string] => [String(i + 1), q.name])], String(m.on), (v) => (m.on = Number(v))));
+    out.push(el('div', { className: 'md-note' }, 'Cut, Overlap and Paint only act on parts with the same movement.'));
+    return out;
+  }
+  private healthPanel(p: PartDef, all: (f: (q: PartDef) => void) => void): Node[] {
+    const s = el('select', {}, el('option', { value: 'falls' }, 'It falls off'), el('option', { value: 'explodes' }, 'It explodes'));
+    s.value = p.gone;
+    s.addEventListener('change', () => {
+      all((q) => (q.gone = PART_GONE.find((g) => g === s.value)!));
+      s.blur();
+      this.commit();
+    });
+    return [
+      this.slider('Own health', 'A rifle bullet does 10. Each copy has as much. 0: it is hurt together with the rest', () => p.hp, (x) => all((q) => (q.hp = Math.round(x))), [0, CRAFT.hp[1]], 500, 5, 'HP'),
+      ...(p.hp ? [this.row('When it is gone', '', s)] : []),
     ];
   }
 
@@ -1632,26 +1849,36 @@ const CAMERA_FOV = 38;
 const craftKeyOf = (d: CraftDef) => craftKey({ ...d });
 
 /** How far a ray goes until it meets a shape. */
-function march(shape: (x: number, y: number, z: number) => number, { a, at, half }: Copy, o: THREE.Vector3, d: THREE.Vector3, most: number): number {
-  const box = new THREE.Box3(new THREE.Vector3(at[0] - half[0], at[1] - half[1], at[2] - half[2]), new THREE.Vector3(at[0] + half[0], at[1] + half[1], at[2] + half[2]));
+function march(shape: (x: number, y: number, z: number) => number, { a, at, mid, half }: Copy, o: THREE.Vector3, d: THREE.Vector3, most: number, step: number): number {
+  const box = new THREE.Box3(new THREE.Vector3(mid[0] - half[0], mid[1] - half[1], mid[2] - half[2]), new THREE.Vector3(mid[0] + half[0], mid[1] + half[1], mid[2] + half[2]));
   const in0 = new THREE.Ray(o, d).intersectBox(box, new THREE.Vector3());
   if (!in0) return Infinity;
   let t = in0.distanceTo(o);
   const end = Math.min(most, t + 2 * Math.hypot(...half));
-  for (let i = 0; i < 90 && t < end; i++) {
+  for (let i = 0; i < (step < 1 ? 1500 : 90) && t < end; i++) {
     const x = o.x + d.x * t - at[0], y = o.y + d.y * t - at[1], z = o.z + d.z * t - at[2], far = shape(a[0] * x + a[1] * y + a[2] * z, a[3] * x + a[4] * y + a[5] * z, a[6] * x + a[7] * y + a[8] * z);
     if (far < 0.002) return t;
-    t += far * 0.8;
+    t += Math.min(far * 0.8, step);
   }
   return Infinity;
 }
 
-/** The outline of a part seen from its middle: pairs of points. */
+/** The outline of a part seen from its middle, bent as it is: pairs of points. */
 function wires(p: PartDef): [number, number, number][] {
+  const w = partWarp(p), all = straightWires(p);
+  if (!w) return all;
+  const out: [number, number, number][] = [], step = Math.max(...p.size) / 24;
+  for (let i = 0; i < all.length; i += 2) {
+    const [a, b] = [all[i], all[i + 1]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / step)), at = (t: number) => w.to(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
+    for (let k = 0; k < n; k++) out.push(at(k / n), at((k + 1) / n));
+  }
+  return out;
+}
+function straightWires(p: PartDef): [number, number, number][] {
   const [w, h, d] = p.size.map((s) => s / 2), out: [number, number, number][] = [], N = 40;
   const line = (...pts: [number, number, number][]) => pts.forEach((q, i) => i && out.push(pts[i - 1], q));
   const arc = (f: (c: number, s: number) => [number, number, number], from = 0, to = 2 * Math.PI) => line(...Array.from({ length: N + 1 }, (_, i) => f(Math.cos(from + ((to - from) * i) / N), Math.sin(from + ((to - from) * i) / N))));
-  if (p.kind === 'box') {
+  if (p.kind === 'box' || p.kind === 'voxels') {
     for (const y of [-h, h]) line([-w, y, -d], [w, y, -d], [w, y, d], [-w, y, d], [-w, y, -d]);
     for (const x of [-w, w]) for (const z of [-d, d]) line([x, -h, z], [x, h, z]);
   } else if (p.kind === 'wedge') {

@@ -4,7 +4,7 @@ import { Felling } from './felling';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
-import { CraftPiece, Fragile, VehiclePiece } from './placed';
+import { CraftPart, CraftPiece, VehiclePiece } from './placed';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Sky, type SkyDef } from './sky';
@@ -24,7 +24,7 @@ import { Sharpness } from './sharpness';
 import { Shockwaves } from './shockwave';
 import { Dashes } from './dashes';
 import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
-import type { RemovedVoxel, VoxelTarget } from './voxel';
+import { VoxelTarget, type RemovedVoxel } from './voxel';
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -115,14 +115,16 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
 (window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
-const pendingExplosions: { t: VoxelTarget | VehiclePiece | CraftPiece; delay: number }[] = [];
+type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
+/** `w` is when they were hit, for models with moving parts. */
+const pendingExplosions: { t: Bursting; delay: number; w?: number }[] = [];
 const queued = new Set<number>();
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** What a blast hurts: all of its damage in the middle, a quarter at the edge. */
 function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'> {
   return { h: [...level.targets, ...level.scenery.fragile].flatMap((t): [number, number][] => {
-    const d = t instanceof Fragile ? t.away(c) : t.box.distanceToPoint(c);
+    const d = t instanceof VoxelTarget ? t.box.distanceToPoint(c) : t.away(c);
     return t.alive && d < r ? [[t.id, Math.round(damage * (1 - (0.75 * d) / r))]] : [];
   }) };
 }
@@ -131,14 +133,16 @@ function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'
 function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   const c = new THREE.Vector3(...m.p);
   const removed: RemovedVoxel[] = [];
-  if (m.h?.length) for (const t of [...level.targets, ...level.scenery.fragile]) {
-    const hit = m.h.find(([id]) => id === t.id);
-    if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
-  }
+  if (m.h?.length) level.scenery.at(m.w, () => {
+    for (const t of [...level.targets, ...level.scenery.fragile]) {
+      const hit = m.h!.find(([id]) => id === t.id);
+      if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
+    }
+  });
   // a slide only rams targets; fire and blasts also break walls and ground
   let broke = m.k === 'x' || !!m.h?.length;
   if (m.k !== 'r') {
-    level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke));
+    level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
     effects.groundChanged(c, m.r * 1.2);
   }
   if (fx) {
@@ -165,15 +169,15 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
     }
   }
   if (broke) level.touched(c, m.r * 1.25); // shots at unbreakable ground change nothing
-  checkExplosions(fx);
+  checkExplosions(fx, m.w);
 }
 
-function checkExplosions(fx: boolean) {
+function checkExplosions(fx: boolean, w?: number) {
   for (const t of [...level.targets, ...level.scenery.bursting]) {
     if (!t.shouldExplode || queued.has(t.id)) continue;
     queued.add(t.id);
-    if (fx) pendingExplosions.push({ t, delay: 0.12 + Math.random() * 0.12 });
-    else explodeTarget(t, false);
+    if (fx) pendingExplosions.push({ t, delay: 0.12 + Math.random() * 0.12, w });
+    else explodeTarget(t, false, w);
   }
 }
 
@@ -204,16 +208,10 @@ function updateRams(dt: number) {
 
 const BURST = { r: 2.2, damage: 250 };
 /** No health left: it bursts, and the blast hurts its neighbours. */
-function explodeTarget(t: VoxelTarget | VehiclePiece | CraftPiece, fx: boolean) {
+function explodeTarget(t: Bursting, fx: boolean, w = level.scenery.moment) {
+  if (t instanceof CraftPiece || t instanceof CraftPart) return level.scenery.at(w, () => explodeCraft(t, fx, w));
   if (!t.alive) return;
-  if (t instanceof VehiclePiece) {
-    explodeVehicle(t, fx);
-    return;
-  }
-  if (t instanceof CraftPiece) {
-    explodeCraft(t, fx);
-    return;
-  }
+  if (t instanceof VehiclePiece) return level.scenery.at(w, () => explodeVehicle(t, fx, w));
   const rest: RemovedVoxel[] = [];
   t.shatter(fx ? rest : undefined);
   level.released(t);
@@ -225,11 +223,14 @@ function explodeTarget(t: VoxelTarget | VehiclePiece | CraftPiece, fx: boolean) 
     effects.explosion(c, 2.2);
   }
   // Derived locally on every client (deterministic seed), so it is never sent.
-  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
+  level.scenery.at(w, () => burst(t.id, c, fx, w));
+}
+function burst(id: number, c: THREE.Vector3, fx: boolean, w?: number) {
+  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: id * 7919 + 13, k: 'x', w, ...blast(c, BURST.r, BURST.damage) }, fx);
 }
 
 /** A vehicle without health: it blows up or only burns out, and leaves its wreck. */
-function explodeVehicle(t: VehiclePiece, fx: boolean) {
+function explodeVehicle(t: VehiclePiece, fx: boolean, w?: number) {
   if (t.burnt) return;
   const rest: RemovedVoxel[] = [], c = t.centre;
   t.burn(fx ? rest : undefined);
@@ -241,21 +242,21 @@ function explodeVehicle(t: VehiclePiece, fx: boolean) {
       effects.sparkBurst(c, UP, 50);
     }
   }
-  if (t.def.boom) applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
+  if (t.def.boom) burst(t.id, c, fx, w);
 }
 
-/** A model of one's own without health: it falls apart, or explodes. */
-function explodeCraft(t: CraftPiece, fx: boolean) {
-  const rest: RemovedVoxel[] = [], c = t.centre, boom = t.def.breaks === 'explodes';
+/** A model of one's own without health, or a part of it that has its own: it falls apart, or explodes. */
+function explodeCraft(t: CraftPiece | CraftPart, fx: boolean, w?: number) {
+  const rest: RemovedVoxel[] = [], c = t.centre, part = t instanceof CraftPart, boom = (part ? t.def.gone : t.def.breaks) === 'explodes', size = t.extent.getSize(new THREE.Vector3()).length(), low = c.y - t.extent.getSize(new THREE.Vector3()).y / 2;
   t.shatter(fx ? rest : undefined);
-  level.touched(c, t.box.getSize(new THREE.Vector3()).length() / 2);
-  c.y = Math.min(c.y, t.box.min.y + 1);
+  level.touched(c, size / 2);
+  if (!part) c.y = Math.min(c.y, low + 1);
   if (fx) {
-    effects.voxelDebris(rest, c.clone().setY(t.box.min.y), boom ? 10 : 3, boom ? 1000 : 700);
-    if (boom) effects.explosion(c, 2.2);
-    else effects.dustBurst(c, UP, 24, 2);
+    effects.voxelDebris(rest, c.clone().setY(low), boom ? 10 : 3, boom ? 1000 : 700);
+    if (boom) effects.explosion(c, part ? Math.min(2.2, 1 + size / 2) : 2.2);
+    else effects.dustBurst(c, UP, part ? 10 : 24, 2);
   }
-  if (boom) applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
+  if (boom) burst(t.id, c, fx, w);
 }
 
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
@@ -277,7 +278,7 @@ const seed = () => (Math.random() * 1e9) | 0;
 
 function onBulletHit(h: BulletHit, { damage, craterRadius: crater }: GunSpec) {
   const p = h.point.clone().addScaledVector(h.dir, 0.06), hurt = h.target ?? level.scenery.fragile.find((f) => f.touches(p));
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(hurt && { h: [[hurt.id, damage]] }), ...doorsNear(p, crater) };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(hurt && { h: [[hurt.id, damage]] }), ...doorsNear(p, crater), w: level.scenery.moment };
   applyImpact(m, true, h.normal);
   net.send(m);
 }
@@ -287,13 +288,13 @@ function onBulletEnd(p: THREE.Vector3) {
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, GRENADE.radius, GRENADE.damage), ...doorsNear(p, GRENADE.radius) };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, GRENADE.radius, GRENADE.damage), ...doorsNear(p, GRENADE.radius), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
 }
 
 function onRam(h: RamHit) {
-  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z], h: level.targets.filter((t) => t.alive && t.box.distanceToPoint(h.point) < MOVE.ramRadius).map((t) => [t.id, MOVE.ramDamage]) };
+  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z], h: level.targets.filter((t) => t.alive && t.box.distanceToPoint(h.point) < MOVE.ramRadius).map((t) => [t.id, MOVE.ramDamage]), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
 }
@@ -1254,6 +1255,8 @@ function frame(now: number) {
   if (motor.gathering) player.gather(dt);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
   jumpRequest = shiftRequest = crawlRequest = false;
+  level.scenery.move(net.time);
+  level.ride(pos, motor.grounded, MOVE.tall[motor.low]);
   const falling = motor.vy;
   motor.update(dt, pos, mv, facing, onRam);
   const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
@@ -1344,7 +1347,7 @@ function frame(now: number) {
     p.delay -= dt;
     if (p.delay <= 0) {
       pendingExplosions.splice(i--, 1);
-      explodeTarget(p.t, true);
+      explodeTarget(p.t, true, p.w);
     }
   }
   for (const t of level.targets) if (t.alive && t.dirty) t.rebuild();

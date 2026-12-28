@@ -8,6 +8,7 @@ import { turfTexture } from './ground';
 import { applyPaint } from './paint';
 import { Flow } from './flow';
 import { Banks, Spray } from './foam';
+import { MoverPiece } from './placed';
 import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
@@ -501,6 +502,26 @@ export class Level {
   released(t: VoxelTarget) {
     this.terrain.hold(t.box, -1);
     this.terrainHit = true;
+  }
+
+  /** Moving parts of models take along someone who stands on them, and push who is in their way. Call after they moved; changes `pos`. */
+  ride(pos: THREE.Vector3, grounded: boolean, tall: number) {
+    const r = PLAYER_RADIUS, near = this.scenery.near(pos.x, pos.z, r + 0.5).filter((p): p is MoverPiece => p instanceof MoverPiece && p.alive && !p.through);
+    if (!near.length) return;
+    const free = (x: number, y: number, z: number) => !this.blocked(x, z, r, y, tall), on = grounded ? near.find((p) => Math.abs(p.stoodAt(pos, r * 0.6) - pos.y) < 0.04) : undefined;
+    if (on) {
+      const to = on.along(pos);
+      if (free(to.x, to.y, to.z)) pos.copy(to);
+      else if (to.y > pos.y) pos.y = to.y;
+    }
+    for (const p of near) {
+      if (p === on || !p.blocksCircle(pos.x, pos.z, r, pos.y + STEP, pos.y + tall)) continue;
+      // the way that it goes at that place, and if that isn't enough, further
+      const by = p.along(new THREE.Vector3(pos.x, pos.y + tall / 2, pos.z)).sub(pos);
+      by.y = 0;
+      const k = [1, 2, 4].find((q) => free(pos.x + by.x * q, pos.y, pos.z + by.z * q));
+      if (k && by.length() < 1) pos.addScaledVector(by, k);
+    }
   }
 
   /** Once per frame: lets cut-off pieces of walls fall (returned) and updates the meshes. */

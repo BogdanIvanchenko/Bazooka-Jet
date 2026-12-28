@@ -193,12 +193,12 @@ export class RulePlay implements RuleWorld {
     const [kind, no] = String(p.what).split(':');
     if ((p.type === 'blow' || p.type === 'remove') && (p.what === null || this.gone(String(p.what)))) return;
     const m = p.type === 'blow' && kind === 'wall' ? this.host.level.doorSpots(null, 0, Number(no)) : [];
-    if (!this.host.share({ t: 'act', p, ...(m.length && { m }) })) this.run({ t: 'act', p }, true);
+    if (!this.host.share({ t: 'act', p, ...(m.length && { m }), ...(p.type === 'blow' && { w: this.host.level.scenery.moment }) })) this.run({ t: 'act', p }, true);
   }
 
   /** Does what a rule says, here. Without `fx` it happened before this player came. */
-  run({ p, m }: ActMsg, fx: boolean) {
-    this.host.level.withDoors(m, () => this.apply(p, fx));
+  run({ p, m, w }: ActMsg, fx: boolean) {
+    this.host.level.scenery.at(w, () => this.host.level.withDoors(m, () => this.apply(p, fx)));
   }
 
   private apply(p: Part, fx: boolean) {
@@ -249,7 +249,7 @@ export class RulePlay implements RuleWorld {
     for (let k = 0; k < n; k++) {
       const a = (k + 0.5) / n - 0.5, at = mid.clone().add(new THREE.Vector3(d.sx > d.sz ? a * d.sx : 0, 0, d.sx > d.sz ? 0 : a * d.sz));
       if (fx) effects.explosion(at, 1.8);
-      this.host.impact({ t: 'impact', p: [at.x, at.y, at.z], r: 1.4, s: i * 7919 + k * 31 + 5, k: 'x' }, fx);
+      this.host.impact({ t: 'impact', p: [at.x, at.y, at.z], r: 1.4, s: i * 7919 + k * 31 + 5, k: 'x', w: level.scenery.moment }, fx);
     }
   }
 }
