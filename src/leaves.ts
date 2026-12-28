@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AIR } from './grass';
+import { blowAt, shaken } from './jolt';
 import { SOFT, type TreeLook } from './tree';
 
 /** A tree that may lose leaves: how it looks, its voxels, and where their corner is. */
@@ -27,6 +28,7 @@ export class Leaves {
   /** x, y, z, floor, size, age, seconds on the ground, way of sailing 0–6.28, tilt x, turn y, tilt z, how fast it falls */
   private readonly d = new Float32Array(MOST * 12);
   private readonly col: Float32Array;
+  private shaking: { t: Shedding; n: number; wait: number }[] = [];
   private readonly owed = new WeakMap<TreeLook, number>(); // parts of leaves that are due
 
   constructor(scene: THREE.Scene) {
@@ -47,6 +49,7 @@ export class Leaves {
   clear() {
     this.n = this.mesh.count = 0;
     this.mesh.visible = false;
+    this.shaking = [];
   }
 
   /** Call every frame. `floor` tells what is under a point: ground, walls, or the surface of water. */
@@ -59,12 +62,26 @@ export class Leaves {
       for (; due >= 1; due--) this.shed(t, floor);
       this.owed.set(t.look, due);
     }
+    this.shaking = this.shaking.filter((s) => {
+      if ((s.wait -= dt) > 0) return true;
+      const now = Math.min(s.n, Math.ceil(s.n * 0.2)); // over a few frames
+      for (let i = 0; i < now; i++) this.shed(s.t, floor);
+      return (s.n -= now) > 0;
+    });
     if (!this.n) {
       this.mesh.visible = false;
       return;
     }
     this.move(dt, floor);
     this.draw();
+  }
+
+  /** An explosion shakes leaves off the trees around it, soon after. */
+  shake(at: THREE.Vector3, trees: Iterable<Shedding>) {
+    for (const t of trees) {
+      const { origin: o, voxel: v } = t, d = at.distanceTo(q3.set(o.x + (t.nx * v) / 2, o.y + t.ny * v * 0.65, o.z + (t.nz * v) / 2)) - (Math.max(t.nx, t.nz) * v) / 2, n = t.look.leaves > 0 ? shaken(Math.max(0, d)) : 0;
+      if (n) this.shaking.push({ t, n, wait: Math.max(0, d) / 30 + 0.05 });
+    }
   }
 
   private shed(t: Shedding, floor: (x: number, z: number, y: number) => number) {
@@ -96,6 +113,13 @@ export class Leaves {
         }
       }
       const ground = d[o + 3] + 0.02 + d[o + 4] * 0.07;
+      if (blowAt(d[o], d[o + 1], d[o + 2], blow) && (d[o + 1] > ground + 0.001 || blow.length() > 1.5)) {
+        // blown away by an explosion, also from the ground
+        d[o] += blow.x * dt;
+        d[o + 1] = Math.max(ground + 0.002, d[o + 1] + blow.y * dt);
+        d[o + 2] += blow.z * dt;
+        d[o + 6] = 0;
+      }
       if (d[o + 1] <= ground + 0.001) {
         // lies, but goes along with ground that is dug away
         d[o + 1] = ground;
@@ -140,5 +164,6 @@ export class Leaves {
   }
 }
 
+const blow = new THREE.Vector3(), q3 = new THREE.Vector3();
 const M = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), at = new THREE.Vector3(), size = new THREE.Vector3();
 const leaf = new THREE.Color(), light = new THREE.Color();

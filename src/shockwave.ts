@@ -8,7 +8,7 @@ import { CONFIG, onConfig } from './config';
  */
 const MOST = 4; // at once
 /** How fast the front runs, per second, and slows down, at a speed of 100 %. The rest is set in the configurator (config.ts). */
-const QUICK = 2.6;
+export const QUICK = 2.6;
 
 // typed arrays are shared by all materials
 const data = new Float32Array(MOST * 8), count = new Float32Array(1), look = new Float32Array(8);

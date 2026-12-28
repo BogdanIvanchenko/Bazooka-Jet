@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cutaway } from './cutaway';
+import { JOLT, JOLTS } from './jolt';
 import { needed, sunWay, type Beam } from './light';
 import type { LightingDef } from './leveldata';
 import type { GrassLook, PatchDef } from './scatter';
@@ -103,8 +104,8 @@ export class GrassMotion {
     const look = lookOf(kind), mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     const turn = (k: number) => `fract(aKind.z * 61.8${look.cubes ? '' : ' + float(blade) * 0.25'}) * ${(2 * MIX).toFixed(2)} + ${k.toFixed(2)}`;
     const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string) => {
-      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...SEEN, ...needed });
-      s.vertexShader = `uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart; attribute vec4 aFoot, aKind; // sway, width, rank, density\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...SEEN, ...JOLTS, ...needed });
+      s.vertexShader = `${JOLT}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart; attribute vec4 aFoot, aKind; // sway, width, rank, density\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
         int blade = int(mod(aBlade + 0.5, 4.0)), form = int(aBlade + 0.5) / 4;
         float away = max(distance(instanceMatrix[3].xyz, uSeen.xyz), 0.01), k = uSeen.w / away, tall = length(instanceMatrix[1].xyz);
         float grown = 1.0, covers = 1.0;
@@ -119,6 +120,7 @@ export class GrassMotion {
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
         float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
         vec2 lean = aPush + aKind.x * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
+        if (uJoltN > 0.0) lean += 1.9 * jolts(instanceMatrix[3].xyz, 1.5 + 0.7 * fract(aKind.z * 53.0)).xz;
         float foot = aFoot[blade] / tall; // every blade stands on the ground right below it
         ${look.bend}${colour}
         transformed.x += dot(push, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);

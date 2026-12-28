@@ -3,6 +3,7 @@ import { CONFIG, onConfig } from './config';
 import { cutaway, treeCut } from './cutaway';
 import { needed } from './light';
 import { AIR } from './grass';
+import { JOLT, JOLTS } from './jolt';
 import { noise } from './paint';
 import type { Shape } from './scatter';
 import { hash3 } from './voxel';
@@ -292,8 +293,8 @@ onConfig(() => (wind.value = CONFIG.objects.tree.wind / 100));
  */
 function swaying<T extends THREE.Material>(mat: T): T {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uTree: wind, ...needed });
-    s.vertexShader = `uniform vec4 uBreeze; uniform float uGust, uTree; attribute vec2 aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uTree: wind, ...JOLTS, ...needed });
+    s.vertexShader = `${JOLT}uniform vec4 uBreeze; uniform float uGust, uTree; attribute vec2 aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
       vec2 root = modelMatrix[3].xz, dir = uBreeze.xy, across = vec2(-dir.y, dir.x), sway = aSway * uTree;
       float down = dot(root, dir), side = dot(root, across);
       float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.4 * sin(down * 1.3 + side * 1.9 - uGust * 2.2);
@@ -303,7 +304,13 @@ function swaying<T extends THREE.Material>(mat: T): T {
       float gust = dot(at, dir) * 1.1 + dot(at, across) * 0.7 + position.y * 0.5, bough = sin(gust - uGust * 1.4) + 0.5 * sin(gust * 2.3 - uGust * 3.0);
       transformed.y += sway.y * uBreeze.w * 0.42 * bough;
       transformed.xz += sway.y * dir * (uBreeze.z * 0.12 + uBreeze.w * 0.4 * sin(gust * 1.3 - uGust * 2.0));
-      transformed += sway.y * uBreeze.w * 0.14 * sin(position.yzx * 5.0 - uGust * 7.0);`);
+      transformed += sway.y * uBreeze.w * 0.14 * sin(position.yzx * 5.0 - uGust * 7.0);
+      if (uJoltN > 0.0) {
+        // an explosion: the whole tree leans away and swings back, the branches faster, and the leaves tremble
+        vec3 P = position + modelMatrix[3].xyz, one = jolts(P, 0.7), many = jolts(P, 1.7);
+        transformed.xz += aSway.x * 1.1 * one.xz;
+        transformed += aSway.y * (0.9 * many + 0.35 * length(many) * sin(position.yzx * 7.0 + uJolt[0].w * 26.0));
+      }`);
   };
   mat.customProgramCacheKey = () => 'tree-shadow';
   return mat;

@@ -39,8 +39,9 @@ export interface PlayerState {
   yaw: number;
   moving: boolean;
   w: number; // weapon slot
-  /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne */
+  /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne, 4 climbs */
   a: number;
+  v?: number[]; // what it climbs, and how far that is, see climb.ts
   k?: 1 | 2; // crouching, crawling
   l?: number; // how far a reload is, 0–1
   c?: number; // role

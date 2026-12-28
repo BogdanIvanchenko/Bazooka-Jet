@@ -16,8 +16,10 @@ import { Gallery } from './gallery';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
+import { clearJolts, jolt, updateJolts } from './jolt';
 import { Leaves, type Shedding } from './leaves';
 import { Character } from './character';
+import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
@@ -186,9 +188,16 @@ function checkExplosions(fx: boolean, w?: number) {
   }
 }
 
+/** Plants bend away from an explosion, and trees lose leaves. */
+function shakePlants(p: THREE.Vector3, radius: number) {
+  jolt(p, radius);
+  if (CONFIG.effects.plants.leaves) leaves.shake(p, shedding(true));
+}
+
 /** Shockwaves on their way to a character. */
 let rams: { ch: Character; at: THREE.Vector3; wait: number }[] = [];
 effects.onBlast = (p, radius) => {
+  shakePlants(p, radius);
   for (const ch of [player, ...[...remotes.values()].map((r) => r.ch)]) {
     const d = middle(ch).distanceTo(p);
     if (d < CONFIG.effects.push.reach) rams.push({ ch, at: p.clone(), wait: Shockwaves.arrival(d, radius) });
@@ -318,13 +327,14 @@ const leafFloor = (x: number, z: number, y: number) => {
   const g = level.groundAt(x, z, 0.02, y), w = level.waterAt(new THREE.Vector3(x, g, z));
   return w && w.top < y + 0.3 ? w.top : g;
 };
-/** Trees that lose leaves, as far as they still stand. */
-function* shedding(): Generator<Shedding> {
-  for (const t of level.scenery.trees) if (t.look?.falls && t.alive) yield t.sheds(t.look);
+/** Trees that lose leaves, as far as they still stand; in an explosion, all of them do. */
+function* shedding(all = false): Generator<Shedding> {
+  for (const t of level.scenery.trees) if (t.look && (all || t.look.falls) && t.alive) yield t.sheds(t.look);
 }
 
 function resetLevel() {
   leaves.clear();
+  clearJolts();
   level.reset();
   projectiles.clear();
   effects.clear();
@@ -376,6 +386,7 @@ interface Remote {
   moving: boolean;
   a: number;
   low: number; // 1 crouches, 2 crawls
+  climbing: { climb: Climb; k: number } | null;
   v: THREE.Vector2; // speed over the ground
 }
 /** Its empty magazines fall to the ground. */
@@ -393,7 +404,7 @@ function addRemote(id: number, color: number) {
   scene.add(ch.root);
   const v = new THREE.Vector2();
   loads(ch, v);
-  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0 });
+  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0, climbing: null });
 }
 
 function clearRemotes() {
@@ -467,9 +478,12 @@ net.onMessage = (m: NetMsg) => {
       const r = remotes.get(m.from);
       if (!r) break;
       Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0 });
+      const climbing = m.a === 4 ? unpackClimb(m.v) : null;
+      if (climbing && r.climbing) climbing.k = Math.max(climbing.k, r.climbing.k - 0.1); // it goes on by itself between the messages
+      if (climbing || r.climbing) r.climbing = climbing;
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
       if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
-      // it goes on by itself between the messages
+      // so does this
       if (typeof m.l !== 'number') r.ch.reload = null;
       else if (r.ch.reload === null || m.l < r.ch.reload - 0.5) r.ch.reload = m.l;
       r.ch.raise = THREE.MathUtils.clamp((Number(m.p) || 0) / 100, -1.5, 1.5);
@@ -735,7 +749,7 @@ function selectRole(i: number) {
 }
 function showRole() {
   const c = CONFIG.characters[ROLES[role]];
-  motor.setRole(c.speed, c.sprint, c.sprintTime, c.sprintReload);
+  motor.setRole(c.speed, c.sprint, c.sprintTime, c.sprintReload, { start: c.climb, over: c.over / 100, up: c.up / 100 });
   hud.role.textContent = c.name;
   hud.roleStats.textContent = `Health ${c.hp} · Armor ${c.armor}`;
 }
@@ -1054,8 +1068,9 @@ function levelAim(pos: THREE.Vector3): THREE.Vector3 | null {
 
 /** How far the beam of the flashlight leaves the ground under the mouse for what stands in front of it, radians. */
 const LIFT = 0.3;
-/** Points the flashlight at the mouse. The rifle goes up to a leaf and down to the ground behind it; the beam stays wide and calm. */
-function aimTorch(mark: THREE.Vector3) {
+const lifted = { up: 0, aside: 0 }; // and how much further it has gone after the weapon by now
+/** Points the flashlight at the mouse. The rifle goes up to a leaf and down to the ground behind it; the beam stays wide and calm, and goes all the way only if the rifle stays there. */
+function aimTorch(mark: THREE.Vector3, dt: number) {
   player.torch = player.torchYaw = null;
   if (!torch) return;
   const { x, y, z } = player.root.position, to = aimGround ?? mark, far = Math.hypot(to.x - x, to.z - z);
@@ -1063,8 +1078,12 @@ function aimTorch(mark: THREE.Vector3) {
   const turn = far > 0.4 ? Math.atan2(to.x - x, to.z - z) : player.yaw, ahead = Math.min(0.7, far / 2);
   const from = new THREE.Vector3(x + Math.sin(turn) * ahead, y + GUN_HEIGHT[motor.low], z + Math.cos(turn) * ahead);
   const up = (p: THREE.Vector3) => Math.atan2(p.y - from.y, Math.hypot(p.x - from.x, p.z - from.z)), low = up(to);
-  player.torch = 90 + THREE.MathUtils.radToDeg(low + LIFT * Math.tanh((up(mark) - low) / LIFT));
-  player.torchYaw = turn;
+  const more = up(mark) - low, soft = LIFT * Math.tanh(more / LIFT);
+  const side = Math.hypot(mark.x - x, mark.z - z) > 0.4 && far > 0.4 ? Math.atan2(mark.x - x, mark.z - z) - turn : 0;
+  lifted.up = THREE.MathUtils.damp(lifted.up, more - soft, 5, dt);
+  lifted.aside = THREE.MathUtils.damp(lifted.aside, THREE.MathUtils.clamp(Math.atan2(Math.sin(side), Math.cos(side)), -0.8, 0.8), 5, dt);
+  player.torch = 90 + THREE.MathUtils.radToDeg(low + soft + lifted.up);
+  player.torchYaw = turn + lifted.aside;
 }
 
 /** How steep the ground is along a lying character, radians; uphill is positive. */
@@ -1227,6 +1246,8 @@ let fpsAcc = 0, fpsFrames = 0;
 setView();
 showLook();
 const clock = new THREE.Clock();
+let torchRoof = Infinity;
+const spot = new THREE.Vector3();
 const camFocus = new THREE.Vector3(0, 0, 18);
 /** The camera sways with the steps: to the side and up, as a share of its distance from above and in metres from behind, and how far it rolls, radians. All at 100% in the configurator. */
 const SWAY = { above: [0.007, 0.004, 0.007], behind: [0.06, 0.04, 0.012], low: [1, 0.5, 0.35] };
@@ -1320,12 +1341,13 @@ function frame(now: number) {
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
   if (crawlRequest) motor.crawl = !motor.crawl;
-  if (jumpRequest) motor.jump(pos);
+  motor.fights = firing || nadeAiming;
+  if (jumpRequest) motor.jump(pos, mv.lengthSq() > 0 ? mv : facing);
   if (motor.gathering) player.gather(dt);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
   jumpRequest = shiftRequest = crawlRequest = false;
   level.scenery.move(net.time);
-  level.ride(pos, motor.grounded, MOVE.tall[motor.low]);
+  if (!motor.climbing) level.ride(pos, motor.grounded, MOVE.tall[motor.low]);
   const falling = motor.vy;
   motor.update(dt, pos, mv, facing, onRam);
   const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
@@ -1349,12 +1371,12 @@ function frame(now: number) {
   aim = aimPoint();
   level.scenery.hidden = null;
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
-  const turning = player.turnTo(motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
-  player.reload = guns[slot].reloading ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
+  const up = motor.climbing, turning = player.turnTo(up ? Math.atan2(up.climb.to.x - up.climb.from.x, up.climb.to.z - up.climb.from.z) : motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
+  player.reload = guns[slot].reloading && !up ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.target = mark;
   player.flat = !!inside;
-  aimTorch(inTunnel ? mark : aim);
-  player.animate(dt, { moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  aimTorch(inTunnel ? mark : aim, dt);
+  player.animate(dt, { climbing: up, moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
@@ -1362,11 +1384,14 @@ function frame(now: number) {
   const flat = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
   const free = torch ? THREE.MathUtils.clamp(level.raycastStatic(chest, flat, 1.2) - 0.12, 0.05, 1) : 1;
   torchReach = Math.min(free, THREE.MathUtils.damp(torchReach, free, 10, dt)); // back at once, out again smoothly
+  // and below a ceiling, when the weapon is raised
+  if (torch) torchRoof = pos.y + 1 + Math.max(0.1, level.raycastStatic(chest.setY(pos.y + 1).addScaledVector(flat, 0.2), UP, 2) - 0.12);
 
   // current gun (no shooting mid-slide or while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
-  const shots = gun.update(dt, firing && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
+  // a reload goes on after climbing
+  const shots = gun.update(up ? 0 : dt, firing && !up && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
   const extra = inside ? gun.spec.range : rangeExtra();
   for (let i = 0; i < shots; i++) {
     projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
@@ -1398,14 +1423,14 @@ function frame(now: number) {
     nadeArc.material.opacity = ready ? 0.95 : 0.5;
     nadeRing.material.opacity = ready ? 0.95 : 0.4;
   }
-  if (nadeRelease && nadeCooldown <= 0) {
+  if (nadeRelease && nadeCooldown <= 0 && !up) {
     const { from, to, T } = nadeThrow(pos);
     const id = `${net.id}-${nadeCounter++}`;
     projectiles.throwNade(id, from, to, T, true);
     net.send({ t: 'nade', id, o: [from.x, from.y, from.z], e: [to.x, to.y, to.z], T });
     nadeCooldown = GRENADE.cooldown;
   }
-  nadeRelease = false;
+  if (!up) nadeRelease = false; // hands are needed first
 
   projectiles.update(dt);
   rules.update(dt, !net.online || (net.lead === net.id && net.inStep));
@@ -1429,12 +1454,19 @@ function frame(now: number) {
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
 
   effects.update(dt);
+  updateJolts(dt);
   leaves.update(dt, shedding(), leafFloor);
 
   // remote players
   const k = 1 - Math.exp(-15 * dt);
   for (const r of remotes.values()) {
     const p = r.ch.root.position;
+    const up = r.climbing;
+    if (up) {
+      up.k = Math.min(1, up.k + dt / up.climb.time);
+      climbAt(up.climb, up.k, spot);
+      [r.x, r.y, r.z] = [spot.x, spot.y, spot.z];
+    }
     if (dt) r.v.set(((r.x - p.x) * k) / dt, ((r.z - p.z) * k) / dt).clampLength(0, 30);
     if (r.ch.reload !== null) r.ch.reload = Math.min(0.999, r.ch.reload + dt / GUNS[r.ch.weapon].reloadTime);
     p.x += (r.x - p.x) * k;
@@ -1444,7 +1476,7 @@ function frame(now: number) {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     r.ch.yaw += dy * k;
     wade(p, r.moving, dt);
-    r.ch.animate(dt, { moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
+    r.ch.animate(dt, { climbing: up, moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake
@@ -1470,7 +1502,7 @@ function frame(now: number) {
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
   // one's own is always there, so that nothing has to be prepared when it is turned on
-  const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
+  const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   sunOnGrass(light);
   lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...level.scenery.lamps, ...fires.lights], level.panels, camFocus, shadowReach);
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass * LOOK.grass);
@@ -1495,8 +1527,8 @@ function frame(now: number) {
   netTimer += dt;
   if (netTimer > 0.05) {
     netTimer = 0;
-    const a = motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    const a = motor.climbing ? 4 : motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

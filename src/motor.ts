@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { BODY, CLIMB, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
+import { climbAt, findClimb, type Climb } from './climb';
+import type { ClimbKey } from './config';
 
 export const MOVE = {
   speed: 6, // m/s walking, unless the role says otherwise
@@ -24,6 +26,8 @@ export const MOVE = {
   ramRadius: 0.65, // m of voxels a slide punches out of a target per hit
   maxRams: 3, // hits per slide
   ramDamage: 45, // each
+  climbAfter: 0.2, // s of walking straight against something until one climbs it
+  climbReach: [0.15, 0.45], // m to it at most: by itself, and with Space
 };
 
 export interface RamHit {
@@ -51,6 +55,12 @@ export class Motor {
   private readonly want = new THREE.Vector2();
   /** Pushed by a shockwave, metres per second on top of its own movement. */
   readonly shoved = new THREE.Vector2();
+  /** On the way over or up something: how far that is, 0–1. */
+  climbing: { climb: Climb; k: number } | null = null;
+  private climbs = { start: 'auto' as ClimbKey, over: 1, up: 1 };
+  /** While it shoots, it only climbs with Space: cover is there to stand behind. */
+  fights = false;
+  private against = 0; // s it has been walking against something; less than 0: a rest after it couldn't climb that
   private gather = 0; // s until the jump
   private slideFrom = 0; // speed at the start of a slide
   private slideMul = 1;
@@ -71,15 +81,15 @@ export class Motor {
 
   /** Can the body go to (x, z)? Someone already touching a ledge may still slide off it. */
   private free(x: number, z: number, pos: THREE.Vector3): boolean {
-    const r = PLAYER_RADIUS, { tall, climb } = this;
+    const r = PLAYER_RADIUS, { tall, step } = this;
     // into deep water: only for someone who is in it already
     if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
-    if (!this.level.blocked(x, z, r, pos.y, tall, climb)) return true;
-    return this.level.blocked(pos.x, pos.z, r, pos.y, tall, climb) && !this.level.blocked(x, z, r * 0.6, pos.y, tall, climb);
+    if (!this.level.blocked(x, z, r, pos.y, tall, step)) return true;
+    return this.level.blocked(pos.x, pos.z, r, pos.y, tall, step) && !this.level.blocked(x, z, r * 0.6, pos.y, tall, step);
   }
 
   /** How high a step of the ground may be. In the air it is less, so that jumps don't reach higher. */
-  private get climb() {
+  private get step() {
     return this.grounded ? CLIMB : STEP;
   }
 
@@ -105,7 +115,8 @@ export class Motor {
   reset() {
     this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
     this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
-    this.gather = 0;
+    this.gather = this.against = 0;
+    this.climbing = null;
     this.vel.set(0, 0);
     this.shoved.set(0, 0);
     this.grounded = true;
@@ -121,7 +132,8 @@ export class Motor {
   }
 
   /** Another role, or other settings. A sprint or rest that is going on doesn't get longer than the new ones. */
-  setRole(speed: number, mul: number, time: number, reload: number) {
+  setRole(speed: number, mul: number, time: number, reload: number, climbs = this.climbs) {
+    this.climbs = climbs;
     this.speed = speed;
     this.sprint = { mul, time, reload };
     this.sprintLeft = Math.min(this.sprintLeft, time);
@@ -130,6 +142,7 @@ export class Motor {
 
   /** A shockwave pushes it this many metres. */
   shove(x: number, z: number) {
+    if (this.climbing) return; // it holds on
     this.shoved.x += x * MOVE.shoveEnd;
     this.shoved.y += z * MOVE.shoveEnd;
     this.shoved.clampLength(0, 40);
@@ -140,11 +153,35 @@ export class Motor {
     return this.gather > 0;
   }
 
-  jump(pos: THREE.Vector3) {
-    if (!this.grounded || this.sliding || this.gathering) return;
+  /** Space: climbs what is right there in direction `dir`, else jumps. */
+  jump(pos: THREE.Vector3, dir: THREE.Vector2) {
+    if (!this.grounded || this.sliding || this.gathering || this.climbing) return;
     const lay = this.low === 2; // then this only gets it up
-    if (!this.standUp(pos) || lay) return;
+    if (!this.standUp(pos) || lay || (this.climbs.start !== 'off' && this.grab(pos, dir, MOVE.climbReach[1]))) return;
     this.gather = MOVE.gather;
+  }
+
+  /** Begins to climb what is there, if one can. */
+  private grab(pos: THREE.Vector3, dir: THREE.Vector2, reach: number): boolean {
+    const climb = findClimb(this.level, pos, dir, reach, this.climbs);
+    if (!climb) return false;
+    this.climbing = { climb, k: 0 };
+    this.against = this.gather = this.vy = 0;
+    this.shoved.set(0, 0);
+    return true;
+  }
+  private climb(dt: number, pos: THREE.Vector3, move: THREE.Vector2) {
+    const c = this.climbing!, { climb } = c;
+    c.k = Math.min(1, c.k + dt / climb.time);
+    climbAt(climb, c.k, pos);
+    this.stepped = this.low = 0;
+    this.vel.set(climb.to.x - climb.from.x, climb.to.z - climb.from.z).setLength(this.speed * (climb.over ? 0.6 : 0.2) * Math.min(1, move.length()));
+    if (c.k < 1) return;
+    this.climbing = null;
+    const ground = this.level.groundAt(pos.x, pos.z, PLAYER_RADIUS * 0.6, pos.y + 0.05);
+    this.grounded = ground > pos.y - 0.3; // else it is deeper there, or it broke away meanwhile
+    if (this.grounded) pos.y = ground;
+    if (this.level.blocked(pos.x, pos.z, PLAYER_RADIUS * 0.6, pos.y, BODY)) this.low = 1;
   }
 
   /** From a hole that was shot into the ground, as high as its rim if need be. */
@@ -157,7 +194,7 @@ export class Motor {
 
   /** Shift: slide if we just landed, else sprint. `dir` is the move (or facing) direction. */
   shift(dir: THREE.Vector2, pos: THREE.Vector3) {
-    if (this.sliding || !this.standUp(pos)) return;
+    if (this.sliding || this.climbing || !this.standUp(pos)) return;
     if (this.grounded && this.landWindow > 0) this.startSlide(dir);
     else if (!this.grounded) this.slideBuffer = 0.2; // pressed a moment before touching down
     else if (!this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
@@ -200,8 +237,8 @@ export class Motor {
    * slide can plough on through the hole.
    */
   update(dt: number, pos: THREE.Vector3, move: THREE.Vector2, facing: THREE.Vector2, onRam: (h: RamHit) => void) {
-    const r = PLAYER_RADIUS;
-    this.low = Math.max(this.grounded && !this.sliding ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
+    const r = PLAYER_RADIUS, x0 = pos.x, z0 = pos.z;
+    if (!this.climbing) this.low = Math.max(this.grounded && !this.sliding ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
     if (this.low === 2) this.sprintLeft = 0;
     this.landWindow = Math.max(0, this.landWindow - dt);
     this.slideBuffer = Math.max(0, this.slideBuffer - dt);
@@ -211,6 +248,7 @@ export class Motor {
       if (this.sprintLeft === 0) this.sprintCd = this.sprint.reload;
     } else this.sprintCd = Math.max(0, this.sprintCd - dt);
 
+    if (this.climbing) return this.climb(dt, pos, move);
     if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos);
 
     // horizontal velocity
@@ -276,8 +314,17 @@ export class Motor {
     pos.x = THREE.MathUtils.clamp(pos.x, -lim, lim);
     pos.z = THREE.MathUtils.clamp(pos.z, -lim, lim);
 
+    // it gets hardly anywhere: straight against something
+    const gets = (pos.x - x0) * move.x + (pos.z - z0) * move.y;
+    if (this.climbs.start === 'auto' && !this.fights && stopped && this.grounded && !this.sliding && !this.low && !this.gathering && move.lengthSq() > 0 && gets < 0.25 * this.speed * dt) {
+      if ((this.against += dt) > (this.sprinting ? 0 : MOVE.climbAfter)) {
+        if (this.grab(pos, move, MOVE.climbReach[0])) return;
+        this.against = -0.25;
+      }
+    } else this.against = this.against > 0 ? 0 : Math.min(0, this.against + dt);
+
     // vertical: gravity, landing on floor / cover / targets, walking off edges
-    const ground = this.level.groundAt(pos.x, pos.z, r * 0.6, pos.y, this.climb);
+    const ground = this.level.groundAt(pos.x, pos.z, r * 0.6, pos.y, this.step);
     this.stepped = 0;
     if (this.grounded) {
       if (ground < pos.y - CLIMB - 1e-3) {
