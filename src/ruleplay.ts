@@ -212,7 +212,7 @@ export class RulePlay implements RuleWorld {
       this.msg.textContent = String(p.text);
       this.msg.classList.remove('hidden');
       this.left = Number(p.secs);
-    } else if (p.type === 'weather') level.weather = p.to === 'Off' ? null : { ...WEATHERS[String(p.to)] };
+    } else if (p.type === 'weather') level.weather = p.to === 'Off' ? null : { ...WEATHERS[String(p.to)], ...(p.sun === 'stays' && { dim: 0 }) };
     else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.data, level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
     else if (p.type === 'finish') this.finished = String(p.text) || 'Level complete';
     else if (p.what === null || p.what === undefined) return; // nothing was chosen

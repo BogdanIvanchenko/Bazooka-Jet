@@ -27,8 +27,9 @@ export type Field = { key: string; label: string } & (
   | { kind: 'text'; start: string }
   | { kind: 'name'; group: 'switch' | 'counter' | 'signal'; start: string }
   | { kind: 'move'; of: string } // the name of a movement of the model in field `of`, or '' for all
-  | { kind: 'choice'; options: Record<string, string> }
-);
+  // `old`: what files have in mind that don't tell it; `was`: names that options had before; `gone`: only offered where it is chosen already
+  | { kind: 'choice'; options: Record<string, string>; old?: string; was?: Record<string, string>; gone?: string[] }
+) & { /** Doesn't matter with these values of other fields. */ idle?: (p: Part) => boolean };
 export type RefField = Extract<Field, { kind: 'ref' }>;
 export interface PartDef {
   label: string;
@@ -80,8 +81,11 @@ export const ACTS: Record<string, PartDef> = {
   blow: { label: 'Blow up', say: 'blow up {what}', fields: [solid] },
   remove: { label: 'Remove', say: 'remove {what}', fields: [solid] },
   message: { label: 'Show a message', say: '“{text}”', fields: [{ key: 'text', label: 'Text', kind: 'text', start: 'Look out!' }, secs('For', 4, 0.5)] },
-  weather: { label: 'Change the weather', say: 'weather: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Thunderstorm', 'Sunny', 'Rain', 'Snow', 'Sandstorm', 'Off') }] },
-  mood: { label: 'Change the light', say: 'light: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Morning', 'Day', 'Evening', 'Early dusk', 'Moonlit night', 'Dark night', 'Sunset', 'Overcast', 'Night', 'Lanterns') }, secs('Over', 2)] },
+  weather: { label: 'Change the weather', say: 'weather: {to}', fields: [
+    { key: 'to', label: 'To', kind: 'choice', options: same('Thunderstorm', 'Clear', 'Overcast', 'Rain', 'Snow', 'Sandstorm', 'Off'), was: { Sunny: 'Clear' } },
+    { key: 'sun', label: 'Sunlight', kind: 'choice', options: { dims: 'gets dimmer', stays: 'stays as it is' }, old: 'stays', idle: (p) => p.to === 'Clear' || p.to === 'Off' },
+  ] },
+  mood: { label: 'Change the light', say: 'light: {to}', fields: [{ key: 'to', label: 'To', kind: 'choice', options: same('Morning', 'Day', 'Evening', 'Early dusk', 'Moonlit night', 'Dark night', 'Sunset', 'Overcast', 'Night', 'Lanterns'), gone: ['Overcast'] }, secs('Over', 2)] },
   move: { label: 'Move the players', say: 'move to {what}', fields: [{ key: 'what', label: 'To', kind: 'ref', of: ['spawn'] }] },
   wait: { label: 'Wait', say: 'wait {secs}', fields: [secs('Seconds', 2)] },
   switch: { label: 'Set a switch', say: '{name} {to}', fields: [name('switch', 'power'), { key: 'to', label: 'To', kind: 'choice', options: { on: 'on', off: 'off', flip: 'on ↔ off' } }] },
@@ -133,7 +137,9 @@ export function parsePart(defs: Record<string, PartDef>, v: Record<string, unkno
   if (typeof v.type !== 'string' || !Object.hasOwn(defs, v.type)) throw new Error(`${at}.type “${String(v.type)}” is unknown`);
   const p: Part = { type: v.type };
   for (const f of defs[v.type].fields) {
-    const x = v[f.key], what = `${at}.${f.key}`;
+    let x = v[f.key];
+    if (f.kind === 'choice') x = x === undefined ? f.old : (f.was?.[String(x)] ?? x);
+    const what = `${at}.${f.key}`;
     if (f.kind === 'ref') {
       const m = typeof x === 'string' ? /^([a-z]+):(\d{1,4})$/.exec(x) : null, kind = m?.[1] as RefKind;
       if (x !== null && !(x === 'any' && f.any) && !(m && f.of.includes(kind) && Number(m[2]) < count(kind))) throw new Error(`${what} doesn’t point at anything`);

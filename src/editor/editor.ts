@@ -6,7 +6,7 @@ import type { Walker } from '../grass';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -3612,7 +3612,7 @@ export class Editor {
     // the kind is what can't be told from the sliders: a storm is rain with lightning
     const now = w ? names.findIndex((n) => WEATHERS[n].kind === w.kind && !!WEATHERS[n].bolts === (w.kind === 'rain' && !!w.bolts)) + 1 : 0;
     p.append(el('h3', { title: now ? names[now - 1] : 'Off' }, 'Weather'));
-    this.choiceField(p, 'Weather', 'Starts with values that suit it; tune them below', ['Off', ...names], now, (i) => (this.set.weather = i ? { ...WEATHERS[names[i - 1]] } : null));
+    this.choiceField(p, 'Weather', 'It decides how much of the light of the chosen time of day gets through. Starts with values that suit it; tune them below', ['Off', ...names], now, (i) => (this.set.weather = i ? { ...WEATHERS[names[i - 1]] } : null));
     if (!w) return;
     if (w.kind === 'sun') {
       this.percentField(p, 'Sunshine', 'Makes the sun brighter, shadows sharper and the air clearer, and takes away clouds. At night it only clears the air', w.amount, (v) => (w.amount = v));
@@ -3622,10 +3622,20 @@ export class Editor {
       this.percentField(p, 'In the air', 'Haze, as on a hot day', w.haze, (v) => (w.haze = v));
       return;
     }
+    const dims = () => this.percentField(p, 'Dims the sun', 'How much of the sunlight, or moonlight, it keeps away. Shadows get softer and colours paler with it. At night it does less. At 0 the light stays as it is set under Light', w.dim, (v) => (w.dim = v));
+    if (w.kind === 'cloud') {
+      this.percentField(p, 'Clouds', 'How grey and full of clouds the sky is', w.amount, (v) => (w.amount = v));
+      dims();
+      this.rangeField(p, 'Wind', 'Moves clouds, grass, trees, smoke and flames', w.wind, WEATHER.wind[1], 0.5, 'm/s', (v) => (w.wind = v), true);
+      this.rangeField(p, 'Wind direction', 'Where it blows to', w.turn, 360, 5, '°', (v) => (w.turn = v), true);
+      this.percentField(p, 'In the air', 'Mist', w.haze, (v) => (w.haze = v));
+      return;
+    }
     const what = { rain: 'drops', snow: 'flakes', sand: 'grains' }[w.kind];
     const percent = (label: string, title: string, key: Exclude<keyof typeof WEATHER, 'wind' | 'turn' | 'bolts'>) =>
       this.percentField(p, label, title, w[key], (v) => (w[key] = v), WEATHER[key][1] * 100, WEATHER[key][0] * 100);
     percent('Amount', `How many ${what} there are`, 'amount');
+    dims();
     percent('Size', `Of the ${what}`, 'size');
     percent(w.kind === 'sand' ? 'Speed' : 'Fall speed', '', 'speed');
     this.rangeField(p, 'Wind', 'Also moves mist, smoke and flames', w.wind, WEATHER.wind[1], 0.5, 'm/s', (v) => (w.wind = v), true);
@@ -3645,7 +3655,7 @@ export class Editor {
     p.append(el('h3', { title: s ? (s.amount ? 'Clouds' : 'Clear') : 'Off' }, 'Sky'));
     this.choiceField(p, 'Sky box', 'Its colours follow the light and the weather. Without it the Background colour (under Picture) is all around. Tilt the view to see it', ['Off', 'On'], Number(!!s), (on) => (this.set.sky = on ? defaultSky() : null));
     if (!s) return;
-    this.percentField(p, 'Clouds', 'How much of the sky they cover; 0 is none. Rain, snow and storms bring more and darker ones, sunny weather leaves fewer', s.amount, (v) => (s.amount = v));
+    this.percentField(p, 'Clouds', 'How much of the sky they cover; 0 is none. Rain, snow and storms bring more and darker ones, clear weather leaves fewer', s.amount, (v) => (s.amount = v));
     if (!s.amount) return;
     const metres = (label: string, title: string, key: 'size' | 'height' | 'thick' | 'voxel', step: number) => this.rangeField(p, label, title, s[key], SKY[key][1], step, 'm', (v) => (s[key] = v), true, SKY[key][0]);
     metres('Cloud size', 'How wide they are, about', 'size', 2);
@@ -3869,7 +3879,7 @@ export class Editor {
       c.addEventListener('change', () => this.commit());
       p.append(el('label', {}, el('span', {}, label), c));
     };
-    const s = this.set, names = Object.keys(MOODS), changed = s.time in MOODS && !isMood(l, s.time), night = /night/i.test(s.time);
+    const s = this.set, names = Object.keys(MOODS).filter((m) => !OLD_MOODS.includes(m) || m === s.time || m in s.times), changed = s.time in MOODS && !isMood(l, s.time), night = /night/i.test(s.time);
     p.append(el('h3', { title: s.time + (changed ? ' *' : '') }, 'Light'));
     const option = (m: string) => el('option', { value: m }, m + (m in MOODS && (m === s.time ? changed : m in s.times) ? ' *' : ''));
     const moods = el('select', { title: 'Each has its own settings below, which the level keeps; * marks changed ones. Only bounced light and distance blur are the same for all' },

@@ -250,9 +250,12 @@ that is lower than its level, tunnels too. Wading slows players down. Water deep
 Water is made of voxels. The level's water and every water block have their own *Water voxels* (size), *Waves*, *Foam* along the edges with
 its *Foam width* and *Foam colour*, and *Sprinkles*, drops that jump up along the edges and in waterfalls, with their *Sprinkle height*.
 
-**Weather.** With nothing selected, the Level panel offers sunny weather, rain, snow, a sandstorm and a thunderstorm. *Sunny*
-makes the sun brighter, shadows sharper and the air clearer (*Sunshine*, *Sun tint*); at night it only clears the air. The others start with
-values that suit it, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
+**Weather.** With nothing selected, the Level panel offers clear and overcast weather, rain, snow, a sandstorm and a thunderstorm. The time of day under
+*Light* decides what light there is, and the weather how much of it gets through, so any weather goes with any time. *Clear*
+makes the sun brighter, shadows sharper and the air clearer (*Sunshine*, *Sun tint*); at night it only clears the air. The others keep part of the
+sunlight away, as *Dims the sun* tells: the sun gets weaker, shadows softer and colours paler. At 0 the light stays as set, which is how levels from before
+start. Changes draw in slowly, also those that a rule makes; there *Sunlight: stays as it is* leaves the light alone. All have
+values that suit them, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
 *Cover*. *Lightning* (strikes per minute) works with every kind. Rain and snow stay out of tunnels and off what is
 under a roof. Weather is only for the eye: lightning does no damage, and there is no sound.
 
@@ -260,7 +263,7 @@ under a roof. Weather is only for the eye: lightning does no damage, and there i
 is blue, grey in rain and snow, brown in a sandstorm. You see it with the camera behind the character, in the editor when you tilt the view, and
 mirrored in water. Its clouds are made of voxels. *Sky* in the Level panel sets how much they cover, their size, height, thickness, voxels, colour,
 speed (100 is as fast as the wind) and how dark their shadows on the ground are; *New pattern* arranges them anew. Rain, snow and storms bring more and
-darker clouds, sunny weather fewer. Without the sky box the *Background* colour is all around. Levels from before get a sky too.
+darker clouds, overcast weather a closed cover, clear weather fewer. Without the sky box the *Background* colour is all around. Levels from before get a sky too.
 
 **Fire.** Its panel sets width, height, intensity, light and colour, and the height and amount of *Smoke* and *Particles* (0 = none).
 Fires light what is around them, sway in the wind and go out when water reaches them. They don't hurt or spread.
@@ -297,7 +300,7 @@ line to the crosshair. The editor shows it only while it is being set. Moods don
 *Fog* sets the mist over the ground (how thick, how high, how patchy, which colour; lights tint it) and
 the haze, which makes the air shine around lights. Both are off at 0, and walls don't stop either.
 *Time* sets all of this at once: Morning, Day (the default), Evening, Early dusk, Moonlit night, Dark night, and
-the other moods Sunset, Overcast, Night, Lanterns. Each can be tuned: whatever is set under *Light*, *Fog* and *Picture*
+the other moods Sunset, Night, Lanterns (*Overcast* is weather by now; levels that had it as light keep it). Each can be tuned: whatever is set under *Light*, *Fog* and *Picture*
 belongs to the one that is chosen, and the level keeps it when another is chosen. Changed ones have a `*`, and
 *Reset* brings back how they were. Rules that change the light use the tuned ones. A *soft box* (K) is a
 glowing box that lights what its front faces: bigger ones give softer light and shadows, not more
@@ -372,7 +375,7 @@ exported level to change it.
 - **Foam and sprinkles**: `src/foam.ts`, for both kinds of water. `Banks` keeps how far it is to the edge of the level's water.
 - **Water**: `src/water.ts` follows each line of sight through columns of voxels and draws them over the finished scene, with the scene drawn once more as its
   mirror image. See-through things that don't write depth are drawn after it.
-- **Weather**: `src/weather.ts` moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
+- **Weather**: `src/weather.ts` works out what the weather lets through of the light (`lightOf`), and moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
   topmost surface every 25 cm, for where they land and what gets covered.
 - **Sky**: `src/sky.ts`, a box drawn where nothing else is. Its shader follows each line of sight through a pattern of cloud columns that repeats every 256
   voxels. `cloudShade` in `src/light.ts` works out the same noise for the shadows; keep both alike.

@@ -35,6 +35,15 @@ function cloud(n: number, shape: THREE.BufferGeometry): THREE.InstancedBufferGeo
   return g;
 }
 
+/** How much of the sunlight that weather keeps away comes back from all around. */
+const SPREAD = { sun: 0, cloud: 0.7, rain: 0.35, snow: 0.6, sand: 0.25 };
+const blend = (a: string, b: THREE.Color, x: number) => `#${new THREE.Color(a).lerp(b, x).getHexString()}`;
+/** Takes the hue out of a colour. */
+const paler = (a: string, x: number) => {
+  const c = new THREE.Color(a), grey = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return blend(a, new THREE.Color(grey, grey, grey), x);
+};
+
 /** Rain, snow, sand and lightning. The drops fill a block of air that moves with the view. */
 export class Weather {
   private readonly shared = {
@@ -127,8 +136,15 @@ ${end}
     }
   }
 
-  /** Forgets lightning that is under way. */
+  // what the weather does to the light by now: another one draws in slowly
+  private started = false;
+  private readonly air = { shine: 0, dim: 0, spread: 0, haze: 0, high: 6, patches: 0.35 };
+  private readonly tint = new THREE.Color();
+  private readonly mist = new THREE.Color();
+
+  /** Forgets lightning that is under way, and the weather there was. */
   clear() {
+    this.started = false;
     this.age = 99;
     this.wait = 1.5;
     this.dropBolt();
@@ -140,22 +156,23 @@ ${end}
     this.drift.addScaledVector(this.wind, dt);
     const s = this.shared, cover = bounced.uCover.value;
     cover.w = w?.cover ?? 0;
-    this.drops.visible = !!w && w.kind !== 'sun' && w.amount > 0;
+    this.drops.visible = !!w && w.kind !== 'sun' && w.kind !== 'cloud' && w.amount > 0;
     this.splashes.visible = !!w && w.kind === 'rain' && w.amount > 0;
-    if (!w) {
-      this.dropBolt();
-      return def;
-    }
-    if (w.kind === 'sun') {
+    const now = this.lightOf(dt, w, def);
+    if (!w || w.kind === 'sun') {
       cover.w = 0;
       this.dropBolt();
-      return this.mix(this.shine(def, w), w);
+      return now;
+    }
+    if (w.kind === 'cloud') {
+      cover.w = 0;
+      this.lightning(dt, w, focus, sky, now);
+      return now;
     }
     const c = new THREE.Color(w.kind === 'rain' ? 0 : w.color);
     cover.set(c.r, c.g, c.b, w.cover);
     bounced.uWet.value = Number(w.kind === 'rain');
 
-    const now = this.mix(def, w);
     this.lightning(dt, w, focus, sky, now);
     s.uTime.value += dt;
     s.uCount.value = hazeLamps.count;
@@ -179,23 +196,60 @@ ${end}
     return now;
   }
 
-  /** Bright and clear, with crisp shadows. At night it only clears the air. */
-  private shine(def: LightingDef, w: WeatherDef): LightingDef {
-    const k = w.amount * (1 - nightOf(def)), blend = (a: string, b: string, x: number) => `#${new THREE.Color(a).lerp(new THREE.Color(b), x).getHexString()}`;
-    return {
-      ...def, sun: def.sun * (1 + 0.5 * k), sunColor: blend(def.sunColor, w.color, 0.5 * k), ambient: def.ambient * (1 + 0.15 * k), ambientColor: blend(def.ambientColor, '#b4d2ff', 0.35 * k),
-      shadow: def.shadow * (1 - 0.6 * w.amount), fog: def.fog * (1 - w.amount), saturation: def.saturation + 0.12 * k,
-    };
-  }
+  /** The light of the level, as the weather lets it through. */
+  private lightOf(dt: number, w: WeatherDef | null, def: LightingDef): LightingDef {
+    const { air, tint, mist } = this, sand = w?.kind === 'sand', k = this.started ? 1 - Math.exp(-dt * 1.2) : 1;
+    this.started = true;
+    const to = (key: keyof typeof air, v: number) => (air[key] = Math.abs(air[key] - v) < 0.002 ? v : THREE.MathUtils.lerp(air[key], v, k));
+    // colours and the like only change at once where nothing is seen of them
+    if (w?.kind === 'sun') tint.lerp(new THREE.Color(w.color), air.shine ? k : 1);
+    if (w?.haze) {
+      const now = air.haze ? k : 1;
+      mist.lerp(new THREE.Color(w.color), now);
+      air.high = THREE.MathUtils.lerp(air.high, sand ? 9 : 6, now);
+      air.patches = THREE.MathUtils.lerp(air.patches, sand ? 0.75 : 0.35, now);
+    }
+    if (w?.dim) {
+      const spread = w.kind === 'rain' && w.bolts ? 0.15 : SPREAD[w.kind];
+      if (air.dim) to('spread', spread);
+      else air.spread = spread;
+    }
+    to('shine', w?.kind === 'sun' ? w.amount : 0);
+    to('dim', w?.dim ?? 0);
+    to('haze', w?.haze ?? 0);
 
-  /** Dust, or rain and snow in the air, as mist. */
-  private mix(def: LightingDef, w: WeatherDef): LightingDef {
-    if (!w.haze) return { ...def };
-    const share = w.haze / (w.haze + def.fog), color = new THREE.Color(def.fogColor).lerp(new THREE.Color(w.color), share);
-    return {
-      ...def, fog: 1 - (1 - def.fog) * (1 - w.haze), fogHeight: Math.max(def.fogHeight, w.kind === 'sand' ? 9 : 6),
-      fogPatches: THREE.MathUtils.lerp(def.fogPatches, w.kind === 'sand' ? 0.75 : 0.35, share), fogColor: `#${color.getHexString()}`,
-    };
+    const out = { ...def }, day = 1 - nightOf(def);
+    if (air.shine) { // bright and clear, with crisp shadows. At night it only clears the air
+      const x = air.shine * day;
+      out.sun *= 1 + 0.5 * x;
+      out.sunColor = blend(out.sunColor, tint, 0.5 * x);
+      out.ambient *= 1 + 0.15 * x;
+      out.ambientColor = blend(out.ambientColor, new THREE.Color('#b4d2ff'), 0.35 * x);
+      out.shadow *= 1 - 0.6 * air.shine;
+      out.fog *= 1 - air.shine;
+      out.saturation += 0.12 * x;
+    }
+    if (air.dim) { // clouds or dust before the sun: what is left of its light comes from everywhere, and has less colour. Nights are dark enough already
+      const x = this.dim * (0.4 + 0.6 * day);
+      out.ambient += x * out.sun * air.spread;
+      out.sun *= 1 - x;
+      out.sunColor = paler(out.sunColor, 0.8 * x * day);
+      out.ambientColor = paler(out.ambientColor, Math.min(1, 1.2 * x) * day);
+      out.shadow += (1 - out.shadow) * this.dim;
+      out.saturation *= 1 - 0.3 * x;
+    }
+    if (air.haze) { // dust, or rain and snow in the air, as mist
+      const share = air.haze / (air.haze + out.fog);
+      out.fogColor = blend(out.fogColor, mist, share);
+      out.fogHeight = Math.max(out.fogHeight, air.high);
+      out.fogPatches = THREE.MathUtils.lerp(out.fogPatches, air.patches, share);
+      out.fog = 1 - (1 - out.fog) * (1 - air.haze);
+    }
+    return out;
+  }
+  /** How much of the sunlight is kept away right now, 0–1. */
+  get dim(): number {
+    return this.air.dim;
   }
 
   private lightning(dt: number, w: WeatherDef, focus: THREE.Vector3, sky: Skyline, now: LightingDef) {

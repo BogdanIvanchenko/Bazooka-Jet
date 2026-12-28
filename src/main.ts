@@ -73,7 +73,7 @@ function updateWeather(dt: number, w: WeatherDef | null, box: SkyDef | null, lig
   windOf(w, fireAir.uWind.value);
   airLight(now, fireAir.uLit.value);
   post.sky = !!box;
-  return sky.update(dt, camera, box, w, windOf(w ?? BREEZE), now);
+  return sky.update(dt, camera, box, w, windOf(w ?? BREEZE), now, weather.dim);
 }
 
 let softBoxes: PlacedBox[] = [];

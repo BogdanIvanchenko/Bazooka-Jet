@@ -99,10 +99,11 @@ export interface SoftBoxDef {
   off?: true; // until a rule turns it on
 }
 
-/** Sunshine, rain, snow or a sandstorm over the whole level, with or without lightning. */
+/** Clear or overcast sky, rain, snow or a sandstorm over the whole level, with or without lightning. The time of day is the matter of LightingDef; this is what gets through of its light. */
 export interface WeatherDef {
-  kind: 'sun' | 'rain' | 'snow' | 'sand';
+  kind: (typeof WEATHER_KINDS)[number];
   amount: number; // 0–1
+  dim: number; // how much of the sunlight it keeps away, 0–1
   size: number; // of the drops, flakes or grains; 1 = normal
   speed: number; // 1 = normal
   wind: number; // metres per second
@@ -114,17 +115,19 @@ export interface WeatherDef {
   boltPower: number; // 1 = normal
   boltColor: string;
 }
-export const WEATHER: Record<'amount' | 'size' | 'speed' | 'wind' | 'turn' | 'haze' | 'cover' | 'bolts' | 'boltPower', [min: number, max: number]> = {
-  amount: [0, 1], size: [0.3, 3], speed: [0.2, 3], wind: [0, 25], turn: [0, 360], haze: [0, 1], cover: [0, 1], bolts: [0, 40], boltPower: [0.2, 2],
+const WEATHER_KINDS = ['sun', 'cloud', 'rain', 'snow', 'sand'] as const;
+export const WEATHER: Record<'amount' | 'dim' | 'size' | 'speed' | 'wind' | 'turn' | 'haze' | 'cover' | 'bolts' | 'boltPower', [min: number, max: number]> = {
+  amount: [0, 1], dim: [0, 1], size: [0.3, 3], speed: [0.2, 3], wind: [0, 25], turn: [0, 360], haze: [0, 1], cover: [0, 1], bolts: [0, 40], boltPower: [0.2, 2],
 };
-const still = { size: 1, speed: 1, turn: 60, bolts: 0, boltPower: 1, boltColor: '#cfdcff' };
+const still = { dim: 0, size: 1, speed: 1, turn: 60, bolts: 0, boltPower: 1, boltColor: '#cfdcff' };
 /** What each kind starts with. */
 export const WEATHERS: Record<string, WeatherDef> = {
-  Sunny: { ...still, kind: 'sun', amount: 0.8, wind: 1.5, color: '#fff1c4', haze: 0, cover: 0 },
-  Rain: { ...still, kind: 'rain', amount: 0.5, wind: 2, color: '#b8cfe6', haze: 0.12, cover: 0.6 },
-  Snow: { ...still, kind: 'snow', amount: 0.5, wind: 1, color: '#f2f6fc', haze: 0.12, cover: 0.7 },
-  Sandstorm: { ...still, kind: 'sand', amount: 0.8, wind: 13, color: '#c99a5b', haze: 0.45, cover: 0.35 },
-  Thunderstorm: { ...still, kind: 'rain', amount: 0.9, wind: 6, color: '#a9c0dc', haze: 0.2, cover: 0.8, bolts: 10 },
+  Clear: { ...still, kind: 'sun', amount: 0.8, wind: 1.5, color: '#fff1c4', haze: 0, cover: 0 },
+  Overcast: { ...still, kind: 'cloud', amount: 0.9, dim: 0.6, wind: 2, color: '#c8d0dc', haze: 0.15, cover: 0 },
+  Rain: { ...still, kind: 'rain', amount: 0.5, dim: 0.6, wind: 2, color: '#b8cfe6', haze: 0.12, cover: 0.6 },
+  Snow: { ...still, kind: 'snow', amount: 0.5, dim: 0.45, wind: 1, color: '#f2f6fc', haze: 0.12, cover: 0.7 },
+  Sandstorm: { ...still, kind: 'sand', amount: 0.8, dim: 0.6, wind: 13, color: '#c99a5b', haze: 0.45, cover: 0.35 },
+  Thunderstorm: { ...still, kind: 'rain', amount: 0.9, dim: 0.8, wind: 6, color: '#a9c0dc', haze: 0.2, cover: 0.8, bolts: 10 },
 };
 
 /** A fire on the ground. */
@@ -252,6 +255,8 @@ export const MOODS: Record<string, Partial<LightingDef>> = {
   Lanterns: { sun: 0.4, sunColor: '#a890e0', sunHeight: 50, ambient: 0.9, ambientColor: '#8a70b8', shadow: 0.6, ao: 0.7, glow: 0.6, glowSize: 0.7, exposure: 1.5, contrast: 1.1, vignette: 0.6, background: '#17171b', fog: 0.4, haze: 0.5 },
 };
 
+/** Those that are weather by now. Only levels that have them already show them. */
+export const OLD_MOODS = ['Overcast'];
 /** How many of them are times of day. */
 export const TIMES = 6;
 /** The name for light from before a level knew its time of day. */
@@ -454,7 +459,7 @@ export function parseLevel(raw: unknown): LevelData {
   }
   const box = l.sky === undefined ? { ...defaultSky() } as Record<string, unknown> : l.sky ? obj(l.sky, 'sky') : null; // older levels get one, too
   const sky = l.weather ? obj(l.weather, 'weather') : null;
-  if (sky && !['sun', 'rain', 'snow', 'sand'].includes(sky.kind as string)) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
+  if (sky && !WEATHER_KINDS.includes(sky.kind as WeatherDef['kind'])) throw new Error(`weather.kind “${String(sky.kind)}” is unknown`);
   for (const [k, most] of [['fires', LIMITS.fires], ['springs', LIMITS.springs]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
   few(l.trees ?? [], 'trees', TREE.most);
   few(l.houses ?? [], 'houses', HOUSE.most);
@@ -656,7 +661,7 @@ export function parseLevel(raw: unknown): LevelData {
     },
     weather: sky && {
       kind: sky.kind as WeatherDef['kind'], color: hex(sky.color, 'weather.color'), boltColor: hex(sky.boltColor, 'weather.boltColor'),
-      ...(Object.fromEntries(Object.entries(WEATHER).map(([k, [lo, hi]]) => [k, num(sky[k], `weather.${k}`, lo, hi)])) as Record<keyof typeof WEATHER, number>),
+      ...(Object.fromEntries(Object.entries(WEATHER).map(([k, [lo, hi]]) => [k, num(sky[k] ?? (k === 'dim' ? 0 : undefined), `weather.${k}`, lo, hi)])) as Record<keyof typeof WEATHER, number>),
     },
     sky: box === null ? null : {
       ...(Object.fromEntries(Object.entries(SKY).map(([k, [lo, hi]]) => [k, num(box[k], `sky.${k}`, lo, hi)])) as Record<keyof typeof SKY, number>), color: hex(box.color, 'sky.color'),

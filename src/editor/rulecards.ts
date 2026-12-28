@@ -76,7 +76,7 @@ export function ruleCards(host: CardHost, shown: EditRule[], open: Set<number>):
       host.commit();
     };
     let input: HTMLElement;
-    if (f.kind === 'choice') input = select(Object.entries(f.options), String(p[f.key]), f.label, set);
+    if (f.kind === 'choice') input = select(Object.entries(f.options).filter(([k]) => !f.gone?.includes(k) || p[f.key] === k), String(p[f.key]), f.label, set);
     else if (f.kind === 'move') {
       const now = String(p[f.key]), list = host.movesOf(p[f.of]), lost = !!now && !list.includes(now);
       input = select([['', 'All of them'], ...(lost ? [[now, `${now} (deleted)`] as [string, string]] : []), ...list.map((n): [string, string] => [n, n])], now, f.label, set);
@@ -119,7 +119,7 @@ export function ruleCards(host: CardHost, shown: EditRule[], open: Set<number>):
         replace(q);
         host.commit();
       }), ...tools),
-      ...defs[p.type].fields.filter((f) => f.kind !== 'move' || p[f.key] !== '' || host.movesOf(p[f.of]).length > 1).map((f) => field(p, f, defs[p.type].fields)));
+      ...defs[p.type].fields.filter((f) => !f.idle?.(p) && (f.kind !== 'move' || p[f.key] !== '' || host.movesOf(p[f.of]).length > 1)).map((f) => field(p, f, defs[p.type].fields)));
 
   const group = (title: string, defs: Defs, list: Part[], most: number, add: string, first: string) => [
     make('h4', {}, title),

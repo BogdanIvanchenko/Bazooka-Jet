@@ -31,6 +31,7 @@ export function nightOf(def: LightingDef): number {
 /** How dull the weather makes the sky, 0–1. */
 function gloomOf(w: WeatherDef | null): number {
   if (!w || w.kind === 'sun') return 0;
+  if (w.kind === 'cloud') return w.amount;
   return (w.kind === 'rain' ? (w.bolts ? 1 : 0.95) : 0.9) * (0.7 + 0.3 * w.amount);
 }
 
@@ -175,9 +176,10 @@ export class Sky {
 
   /**
    * Call every frame, once the camera is in its place. `light` is what the weather made of `def`, the light of the level.
+   * `kept` is how much of the sunlight the weather keeps away: under thick clouds they throw no shadows of their own.
    * Returns it with the colour that distant things fade into, which is that of the sky behind them.
    */
-  update(dt: number, camera: THREE.Camera, def: SkyDef | null, w: WeatherDef | null, wind: THREE.Vector3, light: LightingDef): LightingDef {
+  update(dt: number, camera: THREE.Camera, def: SkyDef | null, w: WeatherDef | null, wind: THREE.Vector3, light: LightingDef, kept: number): LightingDef {
     const { u } = this, { lerp, smoothstep, clamp } = THREE.MathUtils;
     this.mesh.visible = !!def;
     bounced.uCloudB.value.z = 0;
@@ -190,8 +192,9 @@ export class Sky {
     if (w?.kind === 'sand') own.set(w.color).multiplyScalar(1.3);
     else if (w?.kind === 'rain') w.bolts ? own.setRGB(0.24, 0.27, 0.34) : own.setRGB(0.42, 0.47, 0.54);
     else if (w?.kind === 'snow') own.setRGB(0.82, 0.86, 0.92);
+    else if (w?.kind === 'cloud') own.setRGB(0.7, 0.75, 0.82);
     this.gloom = lerp(Math.max(0, this.gloom), wants, k);
-    this.more = lerp(this.more, w?.kind === 'sun' ? -0.6 * w.amount : wants * 0.75, k);
+    this.more = lerp(this.more, w?.kind === 'sun' ? -0.6 * w.amount : wants * (w?.kind === 'cloud' ? 1 : 0.75), k);
     this.tint.lerp(own, k);
 
     const night = nightOf(light), amb = new THREE.Color(light.ambientColor).multiplyScalar(light.ambient), sun = new THREE.Color(light.sunColor).multiplyScalar(light.sun);
@@ -223,7 +226,7 @@ export class Sky {
     u.uCloudLit.value.copy(amb).multiplyScalar(0.6 * dim).add(sun.clone().multiplyScalar(0.8 * lerp(1, 0.18, night) * (1 - 0.7 * dull))).multiply(paint);
     u.uCloudDark.value.copy(amb).multiplyScalar(0.68 * dim * (1 - 0.35 * this.gloom)).multiply(paint);
     bounced.uCloudA.value.set(this.shift.x, this.shift.y, this.period / span, this.period);
-    bounced.uCloudB.value.set(u.uLimit.value, def.height, amount ? def.shade : 0, def.seed);
+    bounced.uCloudB.value.set(u.uLimit.value, def.height, amount ? def.shade * (1 - kept) : 0, def.seed);
 
     // the same as skyOf in the shader, for the middle of the view
     const down = -camera.getWorldDirection(new THREE.Vector3()).y;
