@@ -345,7 +345,7 @@ export abstract class VoxelGrid {
     const x1 = Math.min(this.nx - 1, Math.floor((px + radius - this.origin.x) / s.x));
     const z0 = Math.max(0, Math.floor((pz - radius - this.origin.z) / s.z));
     const z1 = Math.min(this.nz - 1, Math.floor((pz + radius - this.origin.z) / s.z));
-    const y0 = Math.max(0, Math.floor((yMin - this.origin.y) / s.y));
+    const y0 = Math.max(0, Math.floor((yMin - this.origin.y) / s.y + 0.001)); // a step exactly as high as yMin is no obstacle
     const y1 = Math.min(this.ny - 1, Math.floor((yMax - this.origin.y) / s.y));
     for (let z = z0; z <= z1; z++)
       for (let x = x0; x <= x1; x++) {
@@ -372,7 +372,7 @@ export abstract class VoxelGrid {
     const x1 = Math.min(this.nx - 1, Math.floor((px + radius - this.origin.x) / s.x));
     const z0 = Math.max(0, Math.floor((pz - radius - this.origin.z) / s.z));
     const z1 = Math.min(this.nz - 1, Math.floor((pz + radius - this.origin.z) / s.z));
-    const yTop = Math.min(this.ny - 1, Math.floor((maxY - this.origin.y) / s.y) - 1);
+    const yTop = Math.min(this.ny - 1, Math.floor((maxY - this.origin.y) / s.y + 0.001) - 1);
     let best = -Infinity;
     for (let z = z0; z <= z1; z++)
       for (let x = x0; x <= x1; x++) {

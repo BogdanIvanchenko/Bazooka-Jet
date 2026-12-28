@@ -193,7 +193,8 @@ type Side = 0 | 1 | 2 | 3;
 export function houseModel(l: HouseLook, deep = 0): Model {
   const v = houseVoxel(l), U = (m: number) => Math.max(1, Math.round(m / v)), { type } = l, wall = rgbOf(l.color), trim = rgbOf(l.color2), roofC = rgbOf(l.color3), seed = l.seed;
   const W = U(l.w), D = U(l.d), H0 = U(l.h), eave = U(type === 'bungalow' ? 0.7 : type === 'spanish' ? 0.25 : type === 'homestead' ? 0.35 : 0.4);
-  const steps = Math.ceil(deep / 0.25 - 0.01), tread = U(0.3), side = eave + U(0.75), front = Math.max(eave, steps * tread) + U(0.3), g = deep > 0 ? U(deep) + U(0.25) : U(0.25);
+  const riser = Math.max(1, Math.floor(0.25 / v + 0.01)), steps = deep > 0 ? Math.ceil((U(deep) + 1) / riser) - 1 : 0; // no step may be higher than characters walk up, see STEP
+  const tread = U(0.3), side = eave + U(0.75), front = Math.max(eave, steps * tread) + U(0.3), g = deep > 0 ? U(deep) + U(0.25) : U(0.25);
   const slope = type === 'bungalow' ? 0.42 : type === 'homestead' ? 0.95 : 0.1, porch = type === 'factory' ? 0 : Math.min(U(type === 'bungalow' ? 2 : 1.7), Math.round(D * 0.3));
   const F = g + 1, H = F + H0; // the floor, and the top of the walls
   const half = (type === 'homestead' ? D - porch : D) / 2, rise = Math.ceil(type === 'factory' ? slope * D : type === 'spanish' ? U(1.3) : slope * half);
@@ -561,7 +562,7 @@ export function houseModel(l: HouseLook, deep = 0): Model {
   }
   // steps down to lower ground
   const sw = U(type === 'factory' ? 0.75 : 0.9);
-  for (let k = 1; k <= Math.max(steps, 0); k++) b.box(doorC - sw, 0, z1 + (k - 1) * tread, doorC + sw, Math.max(1, F - Math.round((k * 0.25) / v)), z1 + k * tread, (x, y, z) => base(x, y, z));
+  for (let k = 1; k <= Math.max(steps, 0); k++) b.box(doorC - sw, 0, z1 + (k - 1) * tread, doorC + sw, Math.max(1, F - k * riser), z1 + k * tread, (x, y, z) => base(x, y, z));
 
   return quarter({ cells: b.cells, nx: b.nx, ny: b.ny, nz: b.nz, voxel: v, x: ((x0 + x1) / 2) * v, y: g * v, z: ((z0 + z1) / 2) * v }, l.rot);
 }

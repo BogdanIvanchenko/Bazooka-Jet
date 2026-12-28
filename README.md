@@ -20,8 +20,8 @@ network open `http://<your-LAN-IP>:5173`. The game also works solo if the server
 | WASD / arrows | Move. Characters have weight: 0.6 s to walking speed, 1.5 s from standing to a full sprint, 0.3 s to stop from walking |
 | Mouse | Look around and aim (the small dot; the thin line to it fades with the distance). Click into the game first: then the mouse belongs to it until Esc |
 | V | Camera behind the character or above the level, until the next level starts |
-| Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim). Right in front of something 0.4–2 m high: climb it |
-| Walk straight against an obstacle | Up to about 1.3 m (half as high as the character) he climbs over it with one hand, or onto it if it is wider than 1.3 m. Up to about 2 m (as high as he is) he slings the weapon and pulls himself up. Higher ones can't be climbed. In a sprint it starts at once, else after 0.2 s, and not while shooting |
+| Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
+| Space right in front of an obstacle | Climb it. Up to about 1.3 m (half as high as the character) he climbs over it with one hand, or onto it if it is wider than 1.3 m. Up to about 2 m (as high as he is) he slings the weapon and pulls himself up. Higher ones can't be climbed. |
 | Shift | Sprint for 2 s (×1.75 speed), then 3 s until the next one. The configurator changes all three for each role |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
@@ -64,7 +64,7 @@ These are the defaults; the configurator changes them.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
 - **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
-  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: automatic, only with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
+  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
 - **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
   *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
   reaction can be set. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
@@ -112,7 +112,7 @@ level, and once more returns to the editor with the level undamaged.
 areas add up. A lasso area is soft: it rises or falls gradually from its edge to its
 middle. *Softness* sets how gradually (0 = a cliff; rectangles start there), and *Smoothing*
 how much detail a lasso outline keeps. Players walk up steps of the ground and painted rocks
-of 55 cm or less, and of 25 cm for walls and targets. They climb over higher ones or onto them, up to about 2 m.
+of 55 cm or less, and of 25 cm for walls and targets. With Space they climb over higher ones or onto them, up to about 2 m.
 
 **Sculpting.** The brush is a sphere with two settings: *Size* (its width, 1–20 m) and *Softness*
 (100 = fades from the middle, 0 = full strength up to the edge). A click changes one layer of

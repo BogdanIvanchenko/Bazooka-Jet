@@ -1341,7 +1341,6 @@ function frame(now: number) {
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
   if (crawlRequest) motor.crawl = !motor.crawl;
-  motor.fights = firing || nadeAiming;
   if (jumpRequest) motor.jump(pos, mv.lengthSq() > 0 ? mv : facing);
   if (motor.gathering) player.gather(dt);
   if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);

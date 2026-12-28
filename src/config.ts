@@ -24,7 +24,7 @@ export interface Config {
   effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
 }
 /** What makes characters climb. */
-export const CLIMBS = { auto: 'Automatic', key: 'With Space', off: 'Never' };
+export const CLIMBS = { key: 'With Space', off: 'Never' };
 export type ClimbKey = keyof typeof CLIMBS;
 export const QUALITIES = { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' };
 export type QualityKey = keyof typeof QUALITIES;
@@ -42,7 +42,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
 const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
-const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, sprintSway: 65, climb: 'auto' as const };
+const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, sprintSway: 65, climb: 'key' as const };
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
@@ -54,7 +54,7 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
   num('idle', 'Idle countdown', c.idle, 1, 120, 1, 's', 'After standing still this long, the character looks around, takes aim and checks the magazine, over and over'),
   num('sway', 'Camera sway, walking', c.sway, 0, 100, 1, '%', 'How much the camera moves with the steps. At 0 it stays still'),
   num('sprintSway', 'Camera sway, sprinting', c.sprintSway, 0, 100, 1, '%', 'The same in a sprint'),
-  { key: 'climb', label: 'Climbing', kind: 'choice', start: c.climb, options: CLIMBS, hint: 'Automatic: after walking straight against an obstacle for a moment, at once in a sprint. What is higher than about 2 m can’t be climbed' },
+  { key: 'climb', label: 'Climbing', kind: 'choice', start: c.climb, options: CLIMBS, hint: 'Space right in front of an obstacle climbs it, elsewhere it jumps. What is higher than about 2 m can’t be climbed. Never: Space always jumps' },
   num('over', 'Speed, climbing over', c.over, 25, 300, 5, '%', 'Things about half as high as a character, 0.4 to 1.3 m: walls, sills, cover'),
   num('up', 'Speed, climbing up', c.up, 25, 300, 5, '%', 'Things about as high as a character, 1.3 to 2 m. He hangs the weapon on his back and pulls himself up'),
 ] });
