@@ -18,6 +18,7 @@ import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
 import type { Steer } from './moves';
 import { hash3, type RemovedVoxel } from './voxel';
+import { Span, type Loose } from './wires';
 
 /** What the scenery is made from, and what it keeps clear of. */
 export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'models' | 'crafts' | 'objectRes' | 'water'> & {
@@ -237,33 +238,7 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
   }
   return { key, ...m };
 }
-const wireMat = new THREE.MeshLambertMaterial({ color: 0x141416 });
 const LAMP_ID = 30000, CRAFT_LIGHT = 40000; // numbers of their lights, and of those in models
-
-/** Wires that hang between two poles, as thin three-sided tubes. */
-function wires(from: number[][], to: number[][]): THREE.BufferGeometry {
-  const pos: number[] = [], nor: number[] = [], ind: number[] = [], N = 8, r = 0.014;
-  from.forEach((a, k) => {
-    const b = to[k], dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz) || 1, sag = Math.min(1.2, 0.0035 * len * len + 0.01 * len), first = pos.length / 3;
-    for (let i = 0; i <= N; i++) {
-      const t = i / N, y = a[1] + (b[1] - a[1]) * t - 4 * sag * t * (1 - t);
-      for (let c = 0; c < 3; c++) {
-        const w = (c * 2 * Math.PI) / 3, side = Math.cos(w), up = Math.sin(w);
-        pos.push(a[0] + dx * t + (-dz / len) * side * r, y + up * r, a[2] + dz * t + (dx / len) * side * r);
-        nor.push((-dz / len) * side, up, (dx / len) * side);
-        if (i < N) {
-          const q = first + 3 * i + c, n = first + 3 * i + ((c + 1) % 3);
-          ind.push(q, n, q + 3, n, n + 3, q + 3);
-        }
-      }
-    }
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  g.setIndex(ind);
-  return g;
-}
 
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
@@ -289,6 +264,8 @@ export class Scenery {
   private readonly crafts: (CraftBlock | CraftPiece | MoverPiece)[][] = []; // the pieces of each model
   /** The lamps on poles that still stand. */
   lamps: PlacedBox[] = [];
+  /** Wires that have just come off, until felling.ts takes them. */
+  readonly loose: Loose[] = [];
   /** Voxels of models that light up what is around them, and the number of their lamp. */
   private glowing: { p: VoxelPiece; id: number; cells: number[]; changes: number }[] = [];
   private readonly shiningMat = cutaway(shiningMaterial(), 'shining', undefined, true);
@@ -423,26 +400,19 @@ export class Scenery {
         this.fragile.push(piece);
         put(piece);
         posts.push({ x: s.x, z: s.z, r: p.thick });
-        const spans: THREE.Mesh[] = [], place = ([x, y, z]: number[]) => [foot.x + x, foot.y + y, foot.z + z], ends = wireSpots(p, s.turn).map(place), id = LAMP_ID + no;
-        const breaks = () => {
-          for (const m of spans) m.visible = false;
-          this.lamps = this.lamps.filter((b) => b.id !== id);
-        };
+        const place = ([x, y, z]: number[]) => [foot.x + x, foot.y + y, foot.z + z], ends = wireSpots(p, s.turn).map(place), id = LAMP_ID + no;
         if (last && p.wires) {
-          const m = new THREE.Mesh(wires(last.ends, ends), wireMat), before = last.piece.onBreak;
-          m.castShadow = true;
-          m.userData.own = true;
-          this.group.add(m);
-          spans.push(m);
-          last.piece.onBreak = () => {
-            before();
-            m.visible = false;
-          };
+          const span = new Span(last.ends, ends);
+          this.group.add(span.mesh);
+          for (const [q, at, end] of [[last.piece, last.ends, 0], [piece, ends, 1]] as const) at.forEach((e, k) => q.hang(e, 0.05, 0.01, () => {
+            const loose = span.drop(k, end);
+            if (loose) this.loose.push(loose);
+          }));
         }
-        piece.onBreak = breaks;
         if (p.lamp) {
           const [x, y, z] = place(lampSpot(p, s.turn));
           this.lamps.push({ id, x, y, z, up: 0, w: 0.45, d: 0.45, turn: s.turn, tilt: 0, color: p.light, power: p.power, range: p.range, soft: 1 });
+          piece.hang([x, y, z], 0.25, 0.4, () => (this.lamps = this.lamps.filter((b) => b.id !== id)));
         }
         last = { piece, ends };
       }
@@ -804,7 +774,7 @@ export class Scenery {
     }
     this.group.clear();
     this.pieces.length = 0;
-    this.trees.length = this.felled.length = this.fragile.length = this.movers.length = this.poleCount = 0;
+    this.trees.length = this.felled.length = this.loose.length = this.fragile.length = this.movers.length = this.poleCount = 0;
     this.crafts.length = 0;
     this.moved = NaN;
     this.lamps = [];

@@ -189,7 +189,7 @@ behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), 
 *Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
 pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 40,000 tufts, 600 m of wall.
 *Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted. It evens the ground out, and roads that cross each other join.
-Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it.
+Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it. If only its top is shot away, what hung there comes off too: a wire swings down from the other pole and falls (`src/wires.ts`), and a lamp goes out.
 
 **Erase.** Rubs out grass, rocks, walls, roads, poles or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
 

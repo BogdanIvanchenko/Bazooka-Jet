@@ -273,11 +273,38 @@ export class VehiclePiece extends Fragile {
 export class PolePiece extends Fragile {
   broken = false;
   readonly felled: Felled[] = [];
-  /** What goes with it: its wires, and the light. */
-  onBreak: () => void = () => {};
+  /** Its wires and its light, with the voxels that hold them; found once it is hit. */
+  private hung: { at: number[]; room: number; share: number; by: number[] | null; lost: () => void }[] = [];
 
   constructor(readonly def: PoleDef, private readonly model: Model, readonly foot: THREE.Vector3, line: number, i: number) {
     super(POLE_ID + i, def.hp, model, corner(model, foot.x, foot.y, foot.z), { pole: line });
+  }
+  /**
+   * Something hangs at a place on it, from the voxels that are closest to there, and those up to `room` metres farther away.
+   * `lost` is called once less than `share` (0–1) of them are left.
+   */
+  hang(at: number[], room: number, share: number, lost: () => void) {
+    this.hung.push({ at, room, share, by: null, lost });
+  }
+  private holders(at: number[], room: number): number[] {
+    const { nx, ny, nz, cells } = this.model, { origin: o } = this, v = this.cell.x, n = Math.ceil((0.4 + room) / v), found: [number, number][] = [], [cx, cy, cz] = [at[0] - o.x, at[1] - o.y, at[2] - o.z].map((q) => Math.floor(q / v));
+    for (let y = Math.max(0, cy - n); y <= Math.min(ny - 1, cy + n); y++) for (let z = Math.max(0, cz - n); z <= Math.min(nz - 1, cz + n); z++) for (let x = Math.max(0, cx - n); x <= Math.min(nx - 1, cx + n); x++) {
+      const i = this.idx(x, y, z);
+      if (cells[i]) found.push([Math.hypot(o.x + (x + 0.5) * v - at[0], o.y + (y + 0.5) * v - at[1], o.z + (z + 0.5) * v - at[2]), i]);
+    }
+    const near = Math.min(...found.map(([d]) => d));
+    return found.filter(([d]) => d <= near + room).map(([, i]) => i);
+  }
+  /** Lets go of what has nothing to hang on any more. */
+  private letGo() {
+    this.hung = this.hung.filter((h) => {
+      if (!this.broken) {
+        h.by ??= this.holders(h.at, h.room);
+        if (h.by.filter((i) => this.has(i)).length >= Math.max(1, h.by.length * h.share)) return true;
+      }
+      h.lost();
+      return false;
+    });
   }
   away(c: THREE.Vector3): number {
     const y = Math.min(this.foot.y + this.def.h, Math.max(this.foot.y, c.y));
@@ -292,7 +319,7 @@ export class PolePiece extends Fragile {
 
   private break(y: number, from: THREE.Vector3, seed: number) {
     this.broken = true;
-    this.onBreak();
+    this.letGo();
     const { nx, nz, origin: o } = this, v = this.cell.x, area = nx * nz, layer = Math.max(1, Math.floor((y - o.y) / v)), cells = new Uint32Array(this.cells.length);
     let n = 0;
     for (let i = layer * area; i < cells.length; i++) if (this.cells[i]) {
@@ -315,7 +342,9 @@ export class PolePiece extends Fragile {
 
   settle(terrain: Terrain, out: RemovedVoxel[]) {
     if (this.shaken && !this.broken && !this.held(terrain)) this.break(this.foot.y + 0.1, this.foot.clone().add(new THREE.Vector3(0.1, 0, 0)), this.id);
-    if (this.wait !== Infinity) super.settle(terrain, out);
+    if (this.wait === Infinity) return;
+    super.settle(terrain, out);
+    this.letGo();
   }
 }
 

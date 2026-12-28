@@ -1,9 +1,26 @@
 import * as THREE from 'three';
 import type { Effects } from './effects';
 import type { Level } from './level';
+import { PolePiece } from './placed';
 import { TreePiece } from './scenery';
 import { SOFT, treeMat, treeShadow, type TreeShape } from './tree';
 import type { VoxelGrid } from './voxel';
+import { FallingWires } from './wires';
+
+/** What something that falls could hit, up to `reach` metres away. */
+const closeTo = (level: Level, at: THREE.Vector3, reach: number): VoxelGrid[] =>
+  [...level.walls, ...level.targets, ...level.scenery.near(at.x, at.z, reach)].filter((g) => g.alive && g.box.distanceToPoint(at) < reach + 0.5);
+/** Is a place inside of these, or of the ground? */
+function isIn(level: Level, near: VoxelGrid[], p: THREE.Vector3): boolean {
+  if (level.terrain.solid(p)) return true;
+  for (const s of level.solids) if (p.x > s.minX && p.x < s.maxX && p.z > s.minZ && p.z < s.maxZ && p.y > s.bottom && p.y < s.height) return true;
+  for (const g of near) {
+    if (!g.alive || !g.box.containsPoint(p)) continue;
+    const { origin: o, cell: c } = g, x = Math.floor((p.x - o.x) / c.x), y = Math.floor((p.y - o.y) / c.y), z = Math.floor((p.z - o.z) / c.z);
+    if (g instanceof TreePiece ? g.isWood(x, y, z) : g.solid(x, y, z)) return true;
+  }
+  return false;
+}
 
 /** The part of a tree above the place where its trunk broke. */
 export interface Felled {
@@ -85,21 +102,13 @@ class Fall {
     this.step = Math.max(1, count / FALL.most);
     this.size = v * Math.min(1.8, Math.cbrt(this.step)) * 0.95;
     // what it could hit
-    const close = (g: VoxelGrid) => g.alive && g.box.distanceToPoint(at) < reach + 0.5;
-    this.near = [...level.walls, ...level.targets, ...level.scenery.near(at.x, at.z, reach)].filter(close);
+    this.near = closeTo(level, at, reach);
     this.group.position.copy(at);
     this.todo.push(() => this.centre.divideScalar(count || 1));
   }
 
   private solid(p: THREE.Vector3): boolean {
-    if (this.level.terrain.solid(p)) return true;
-    for (const s of this.level.solids) if (p.x > s.minX && p.x < s.maxX && p.z > s.minZ && p.z < s.maxZ && p.y > s.bottom && p.y < s.height) return true;
-    for (const g of this.near) {
-      if (!g.alive || !g.box.containsPoint(p)) continue;
-      const { origin: o, cell: c } = g, x = Math.floor((p.x - o.x) / c.x), y = Math.floor((p.y - o.y) / c.y), z = Math.floor((p.z - o.z) / c.z);
-      if (g instanceof TreePiece ? g.isWood(x, y, z) : g.solid(x, y, z)) return true;
-    }
-    return false;
+    return isIn(this.level, this.near, p);
   }
 
   private shatter(c: Chunk) {
@@ -168,14 +177,21 @@ class Fall {
   }
 }
 
-/** The trees that are falling. Only for the eye: that the part is gone from the level is settled when the trunk breaks. */
+/** The trees that are falling, and the wires. Only for the eye: that the part is gone from the level is settled when the trunk breaks. */
 export class Felling {
   private readonly falls: Fall[] = [];
   private readonly next: Felled[] = [];
 
-  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects) {}
+  private readonly wires: FallingWires;
+
+  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects) {
+    // not on poles: they hang right at them
+    this.wires = new FallingWires(scene, (at, reach) => closeTo(level, at, reach).filter((g) => !(g instanceof PolePiece)), (p, near) => isIn(level, near, p));
+  }
 
   update(dt: number) {
+    for (const w of this.level.scenery.loose.splice(0)) this.wires.add(w);
+    this.wires.update(dt);
     // one per frame, and not in the one in which it broke: there is enough to do then
     const f = this.next.shift();
     if (f) this.falls.push(new Fall(this.scene, this.level, this.effects, f));
@@ -186,5 +202,7 @@ export class Felling {
   clear() {
     for (const f of [...this.next.splice(0), ...this.level.scenery.felled.splice(0)]) f.ready();
     for (const f of this.falls.splice(0)) f.free();
+    this.level.scenery.loose.length = 0;
+    this.wires.clear();
   }
 }
