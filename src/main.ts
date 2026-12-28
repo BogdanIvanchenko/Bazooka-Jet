@@ -1253,6 +1253,7 @@ function frame(now: number) {
     const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
     lighting.update(dt, light, [...editor.softBoxes, ...level.scenery.lamps], editor.panels, editor.cameraFocus, 34);
     level.scenery.shadeGrass(null, 0);
+    editor.simplify(renderer.domElement.height);
     post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
     return;
   }

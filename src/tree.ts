@@ -309,6 +309,8 @@ function swaying<T extends THREE.Material>(mat: T): T {
   return mat;
 }
 export const treeMat = cutaway(swaying(new THREE.MeshLambertMaterial({ vertexColors: true })), 'tree', treeCut);
+/** The same movement for a material that only says where trees are. */
+export const treeDepth = <T extends THREE.Material>(mat: T): T => cutaway(swaying(mat), 'tree-depth', treeCut);
 export const treeShadow = swaying(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
 
 const bends = new WeakMap<TreeShape, { high: Float64Array; wide: Float64Array }>();

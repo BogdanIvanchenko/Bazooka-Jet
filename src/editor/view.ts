@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cutaway } from '../cutaway';
 import { WallGlow, glowMaterial, glowUniforms, type GlowPanel, type GlowUniforms } from '../glow';
 import { hasTrim } from '../level';
 import { makeBoxBody, shapeBoxBody, swingBody } from '../light';
@@ -6,12 +7,13 @@ import { disposeFireBody, makeFireBody, shapeFireBody } from '../fire';
 import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
 import { wallPieces, type DesignDef } from '../scatter';
+import type { Model } from '../model';
 import { VoxelPiece } from '../piece';
 import type { CraftDef } from '../craft';
 import { glassMat, shiningMat } from '../craftmat';
 import { poseOf } from '../moves';
 import { madeCraft, madeHouse, madeVehicle } from '../placed';
-import { treeFoot, treeModel } from '../scenery';
+import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
@@ -20,8 +22,9 @@ import { itemBox, type Item, type Prop, type ZoneItem } from './items';
 
 const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
-const trimMat = new THREE.MeshBasicMaterial({ color: 0xff8a2a });
-const voxelMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+// the same shaders as in the game, and solid: what is behind them isn't worked out
+const trimMat = cutaway(new THREE.MeshBasicMaterial({ color: 0xff8a2a }), 'basic', undefined, true);
+const voxelMat = cutaway(new THREE.MeshLambertMaterial({ vertexColors: true }), 'lambert', undefined, true);
 const spawnMat = new THREE.MeshLambertMaterial({ color: 0x3fa7ff, transparent: true, opacity: 0.55 });
 const cordMat = new THREE.LineBasicMaterial({ color: 0xffd890, transparent: true, opacity: 0.45 });
 const cordGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 1, 0)]);
@@ -36,6 +39,20 @@ export const panelsOf = (g: THREE.Object3D): GlowPanel[] => glowOf.get(g)?.panel
 
 /** What was made for the texture of one object, and what for. */
 const texOf = new WeakMap<THREE.Object3D, { key: string; at: number; built: string; rough?: VoxelWall }>();
+
+/** Trees, houses and vehicles, for drawing them simpler when they are far away. */
+const pieces = new WeakMap<THREE.Object3D, VoxelPiece>();
+/** The voxels of such an object where it is now: another piece whenever it has moved or changed. */
+export const pieceOf = (g: THREE.Object3D): VoxelPiece | null => pieces.get(g) ?? null;
+/** Shows a model as that object, `up` metres above it. */
+function showPiece(g: THREE.Group, s: Model, geo: THREE.BufferGeometry, up: number, make: (at: THREE.Vector3) => VoxelPiece) {
+  const m = g.children[0] as THREE.Mesh, was = pieces.get(g), at = m.position.set(-s.x, up - s.y, -s.z).clone().add(g.position);
+  if (was && m.geometry === geo && was.origin.equals(at)) return;
+  m.geometry = geo;
+  const p = make(at);
+  p.mesh = m;
+  pieces.set(g, p);
+}
 
 function buildTarget(type: TargetType, res: number, tex?: TextureDef): THREE.BufferGeometry {
   const s = paintedShape(type, 0, res, tex);
@@ -124,7 +141,7 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
   if (i.kind === 'wall') {
     const uniforms = glowUniforms();
     glowOf.set(g, { uniforms, key: '', panels: [] });
-    add(boxGeo, glowMaterial(uniforms));
+    add(boxGeo, cutaway(glowMaterial(uniforms), 'glow', undefined, true));
     add(boxGeo, trimMat, false);
   } else if (i.kind === 'target') add(targetGeo(i.type, objectRes), voxelMat);
   else if (i.kind === 'tree') {
@@ -191,14 +208,12 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     own.built = key;
     m.geometry = i.tex ? buildTarget(i.type, objectRes, i.tex) : targetGeo(i.type, objectRes);
   } else if (i.kind === 'tree') {
-    const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
-    m.geometry = geo;
-    m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
+    const { shape, geo } = treeModel(i);
+    showPiece(g, shape, geo, treeFoot(y, low) - y, (at) => new TreePiece(shape, i.sway, at, 0));
   } else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, i.still ? 0 : performance.now() / 1000);
   else if (i.kind === 'house' || i.kind === 'vehicle') {
-    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
-    m.geometry = geo;
-    m.position.set(-shape.x, -shape.y, -shape.z);
+    const { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
+    showPiece(g, shape, geo, 0, (at) => new VoxelPiece(shape.cells, shape, at, shape.voxel, {}, null));
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
@@ -241,7 +256,7 @@ function shapeRough(g: THREE.Group, i: Extract<Prop, { kind: 'wall' }>, y: numbe
   }
   if (key && !own.rough && performance.now() - own.at > 120) {
     const box = new THREE.Box3(new THREE.Vector3(i.x - i.sx / 2, y - depth, i.z - i.sz / 2), new THREE.Vector3(i.x + i.sx / 2, y + i.h, i.z + i.sz / 2));
-    const u = glowOf.get(g)!.uniforms, voxels = i.glow ? glowMaterial(u, { vertexColors: true }) : voxelMat;
+    const u = glowOf.get(g)!.uniforms, voxels = i.glow ? cutaway(glowMaterial(u, { vertexColors: true }), 'glow', undefined, true) : voxelMat;
     own.rough = new VoxelWall(box, parseInt(i.color.slice(1), 16), 1 / res, { body: body.material, voxels, trim: trimMat }, null, i.glow, y, i.tex);
     own.rough.group.position.set(-i.x, -y, -i.z);
     own.built = key;

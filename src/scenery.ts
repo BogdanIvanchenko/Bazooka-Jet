@@ -300,7 +300,7 @@ export class Scenery {
   version = 0;
   private readonly group = new THREE.Group();
   /** Simpler versions of what is far away. */
-  readonly details = new Details(this.group);
+  readonly details = new Details();
   private readonly tiles = new Map<number, VoxelPiece[]>();
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly fields: THREE.InstancedMesh[] = []; // of grass

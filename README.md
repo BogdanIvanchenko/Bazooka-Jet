@@ -368,7 +368,7 @@ exported level to change it.
 - **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
   replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
   mist and haze and grades the picture. The moods are `MOODS` in `src/leveldata.ts`.
-- **Visible things first**: `src/depthfirst.ts` draws ground, houses, walls and other massive things once without colour before the scene, so the graphics card
+- **Visible things first**: `src/depthfirst.ts` draws ground, houses, walls, trees and other massive things once without colour before the scene, so the graphics card
   works out light only for what one sees. No lamp is ever left out, and what is behind the camera still lights and casts shadows. The other half is in `src/cutaway.ts`: the shader
   that cuts holes for tunnels, roofs and trees keeps the card from skipping hidden pixels, so things only have it while something is cut open (`HOLES`). `Holes` makes these
   shaders in the background after a level starts. In a village at night this halves the work of the graphics card.
@@ -379,7 +379,8 @@ exported level to change it.
 - **Simpler far away**: `src/detail.ts` draws trees, houses and vehicles with voxels twice, then four times as large once their own ones look smaller than
   `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. They are made while one plays,
   2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides.
-  Only the picture gets simpler: bullets and players always meet the real voxels.
+  Only the picture gets simpler: bullets and players always meet the real voxels. The level editor does the same with its trees, houses and vehicles
+  (`simplify` in `src/editor/editor.ts`); what is being moved or changed there is drawn in full until it has been left alone for a moment.
 - **All lamps**: `src/lampmap.ts` divides the ground into 64 x 64 squares, each with a list of the lamps that reach it. A pixel only works out those of its square, so there is no limit
   to how many lamps a level shows, near or far. The nearest 6 soft boxes and 4 lanterns cast shadows, the others light what they reach without them. From ten times its size on, a lamp is
   worked out as a point. Its glow in the haze is drawn only over the part of the picture it reaches (`halos` in `src/post.ts`).

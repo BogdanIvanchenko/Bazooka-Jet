@@ -3,6 +3,7 @@ import './editor.css';
 import type { Level } from '../level';
 import { boxDepth, type PlacedBox } from '../light';
 import type { Walker } from '../grass';
+import { Details } from '../detail';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
@@ -45,10 +46,11 @@ import { HOUSE, HOUSE_NAMES, HOUSE_TYPES, defaultHouse } from '../houses';
 import { VEHICLE, VEHICLE_NAMES, VEHICLE_TYPES, defaultVehicle } from '../vehicles';
 import { ROAD, defaultRoad, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
-import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
+import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, pieceOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
 const SNAPS = [1, 0.5, 0.25];
+const NONE: ReadonlySet<VoxelPiece> = new Set();
 const HISTORY = 200, HISTORY_SIZE = 60e6; // steps, and characters if they are large
 
 export interface EditorHost {
@@ -234,6 +236,8 @@ export class Editor {
   private items: Item[] = [];
   private selected = new Set<number>();
   private objects = new Map<number, THREE.Group>();
+  private readonly details = new Details(); // of the trees, houses and vehicles
+  private readonly detailed = new Map<number, VoxelPiece>();
   private viewUntil = 0; // when the preview of the player camera ends
   private blurUntil = 0; // when the preview of the blur ends
   private objectsRes = 12;
@@ -2908,6 +2912,8 @@ export class Editor {
         disposeObject(g);
       }
       this.objects.clear();
+      this.details.clear();
+      this.detailed.clear();
     }
     for (const i of this.items) {
       if (i.kind === 'area' || i.kind === 'zone') continue;
@@ -2919,13 +2925,27 @@ export class Editor {
       }
       g.visible = (i.kind !== 'spring' || !!i.off) && !this.cutAway(i); // flow.ts draws those
       placeObject(g, i, this.groundAt(i), this.lowUnder(i), i.kind === 'spawn' ? ++spawn : 0, this.set.objectRes);
+      const p = pieceOf(g), was = this.detailed.get(i.id);
+      if (p === (was ?? null)) continue;
+      if (was) this.details.remove(was);
+      this.details.add(p!, true);
+      this.detailed.set(i.id, p!);
     }
     for (const [id, g] of this.objects) {
       if (alive.has(id)) continue;
+      const p = this.detailed.get(id);
+      if (p) this.details.remove(p);
+      this.detailed.delete(id);
       this.root.remove(g);
       disposeObject(g);
       this.objects.delete(id);
     }
+  }
+
+  /** Draws what is far away in a simpler way. Call every frame before drawing; `lines` is the height of the picture in pixels. */
+  simplify(lines: number) {
+    this.host.level.scenery.simplify(this.host.camera, lines);
+    this.details.update(this.host.camera, lines, NONE);
   }
 
   // ---------- panels ----------

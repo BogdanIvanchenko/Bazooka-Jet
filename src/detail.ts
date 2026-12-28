@@ -217,10 +217,19 @@ export class Details {
   private readonly view = new THREE.Frustum();
   private readonly m = new THREE.Matrix4();
 
-  constructor(private readonly group: THREE.Group) {}
-
-  add(p: VoxelPiece) {
-    this.items.push({ p, base: p.mesh!.material as THREE.Material, level: 0, made: null, own: false, as: 0, seen: 0, far: null, old: null, slot: null, from: 0, since: 0 });
+  /** `fresh`: it may be about to move or change again, so it is drawn in full for a moment. */
+  add(p: VoxelPiece, fresh = false) {
+    this.items.push({ p, base: p.mesh!.material as THREE.Material, level: 0, made: null, own: false, as: 0, seen: 0, far: null, old: null, slot: null, from: 0, since: fresh ? performance.now() : -CALM });
+  }
+  /** All of it is drawn again. */
+  remove(p: VoxelPiece) {
+    const at = this.items.findIndex((i) => i.p === p);
+    if (at < 0) return;
+    const [i] = this.items.splice(at, 1);
+    this.show(i, 0, 0, false);
+    this.end(i);
+    if (i.own) for (const g of i.made!) g.dispose();
+    if (this.job?.i === i) this.job = null;
   }
 
   /** Materials that things fade with, for the graphics card to get ready for. */
@@ -271,7 +280,7 @@ export class Details {
       }
       const px = (p.cell.x * one) / Math.max(1, p.box.distanceToPoint(eye)), want = this.on ? this.wish(px, i.level) : 0;
       if (want && (!i.made || i.as !== p.changes)) {
-        if (busy.has(p) || p.wait === Infinity || (p.changes && now - i.since < CALM)) continue;
+        if (busy.has(p) || p.wait === Infinity || now - i.since < CALM) continue;
         const known = p.changes ? null : p.simple;
         if (known) this.give(i, known, false, 0);
         else if (1 / px < nearest && !this.job) [next, nearest] = [i, 1 / px];
@@ -318,7 +327,7 @@ export class Details {
       after.position.copy(fine.position);
       after.castShadow = after.receiveShadow = true;
       after.customDepthMaterial = fine.customDepthMaterial;
-      this.group.add(after);
+      fine.parent!.add(after);
     }
     i.from = i.level;
     i.level = level;
@@ -347,7 +356,7 @@ export class Details {
       if (i.far) this.paint(i.far, i.base);
       (i.far ?? fine).castShadow = true;
     }
-    if (i.old) this.group.remove(i.old);
+    i.old?.removeFromParent();
     i.old = null;
     fine.visible = !i.level && i.p.alive;
   }
