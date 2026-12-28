@@ -380,6 +380,9 @@ exported level to change it.
   `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. They are made while one plays,
   2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides.
   Only the picture gets simpler: bullets and players always meet the real voxels.
+- **All lamps**: `src/lampmap.ts` divides the ground into 64 x 64 squares, each with a list of the lamps that reach it. A pixel only works out those of its square, so there is no limit
+  to how many lamps a level shows, near or far. The nearest 6 soft boxes and 4 lanterns cast shadows, the others light what they reach without them. From ten times its size on, a lamp is
+  worked out as a point. Its glow in the haze is drawn only over the part of the picture it reaches (`halos` in `src/post.ts`).
 - **Still shadows**: `src/stillshadow.ts` keeps the shadow maps of what stands still, copies them and draws only what moves on top. It sees by itself
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.

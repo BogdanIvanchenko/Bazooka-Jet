@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import type { LightingDef, WaterDef } from './leveldata';
+import { LAMP_MAP, lampUniforms } from './lampmap';
 import { LAMPS, hazeLamps } from './light';
 import { Blur, type Sharp } from './blur';
 import { Bounce } from './bounce';
@@ -11,6 +12,19 @@ import { Water } from './water';
 
 const LEVELS = 6;
 
+/** Of a pass through the air: a random number per pixel, and how far one sees. */
+const AIR = /* glsl */ `
+    uniform mat4 uWorld; uniform vec3 uEye; uniform float uSurface;
+    #define JITTER fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))
+    vec3 lookAt(vec2 uv, out float end) {
+      vec3 to = mat3(uWorld) * viewPos(uv);
+      end = length(to);
+      vec3 dir = to / end;
+      if (textureLod(tDepth, uv, 0.0).r >= 1.0) end = dir.y < -0.01 ? min(end, (-1.0 - uEye.y) / dir.y) : min(end, 80.0);
+      if (dir.y < 0.0) end = min(end, max(uSurface - uEye.y, -1e6) / dir.y); // the mist lies on the water
+      return dir;
+    }`;
+
 /**
  * Draws the scene with ambient occlusion (corners and gaps get darker) and glow (anything brighter
  * than white bleeds into its surroundings), mist
@@ -19,6 +33,7 @@ const LEVELS = 6;
 export class Post {
   private readonly quad = new FullScreenQuad();
   private readonly size = new THREE.Vector2();
+  private readonly flat = new THREE.Camera();
   /** What the scene is drawn into. */
   readonly scene: THREE.WebGLRenderTarget;
   readonly depthFirst: DepthFirst;
@@ -73,9 +88,10 @@ export class Post {
     }`, { tMap: { value: null }, uStep: { value: new THREE.Vector2() } });
   /** Light that the air adds (rgb), and how much it lets through (a). */
   private readonly fogMat = pass(/* glsl */ `
-    varying vec2 vUv; uniform mat4 uWorld; uniform vec3 uEye, uLit;
-    uniform float uSurface, uFog, uTop, uPatches, uHaze, uAura, uTime; uniform vec3 uDrift;
+    varying vec2 vUv; uniform vec3 uLit;
+    uniform float uFog, uTop, uPatches, uAura, uTime; uniform vec3 uDrift;
     ${DEPTH}
+    ${AIR}
     ${NOISE}
     ${LAMPS}
     float thickness(vec3 p) {
@@ -89,13 +105,8 @@ export class Post {
       return uFog * k * k * n;
     }
     void main() {
-      float z = textureLod(tDepth, vUv, 0.0).r;
-      vec3 to = mat3(uWorld) * viewPos(vUv);
-      float end = length(to);
-      vec3 dir = to / end, sum = vec3(0.0);
-      if (z >= 1.0) end = dir.y < -0.01 ? min(end, (-1.0 - uEye.y) / dir.y) : min(end, 80.0);
-      if (dir.y < 0.0) end = min(end, max(uSurface - uEye.y, -1e6) / dir.y); // the mist lies on the water
-      float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), through = 1.0;
+      float end, jitter = JITTER, through = 1.0;
+      vec3 dir = lookAt(vUv, end), sum = vec3(0.0);
 
       if (uFog > 0.0) {
         // only the part of the ray below the top of the mist
@@ -108,33 +119,58 @@ export class Post {
             vec3 p = uEye + dir * (a + (float(s) + jitter) * len);
             float t = exp(-thickness(p) * len);
             if (t > 0.999) continue;
-            vec3 light = uLit;
-            for (int i = 0; i < int(uCount); i++) {
-              vec3 v = p - uLamp[i * 3].xyz;
-              float d2 = dot(v, v), r = uLamp[i * 3].w;
-              if (d2 < r * r) light += uLamp[i * 3 + 1].rgb * beam(i, p) * uAura * 0.022 / (d2 + 0.5);
-            }
-            sum += light * through * (1.0 - t);
+            sum += (uLit + lampsLight(p, 0.5) * uAura * 0.022) * through * (1.0 - t);
             through *= t;
           }
         }
       }
-
-      if (uHaze > 0.0) for (int i = 0; i < int(uCount); i++) {
-        vec4 c = uLamp[i * 3 + 1];
-        vec3 L = uLamp[i * 3].xyz - uEye;
-        float r = uLamp[i * 3].w, b = dot(L, dir), h2 = dot(L, L) - b * b;
-        if (h2 >= r * r || b < -r || b - r > end) continue;
-        // steps of the same angle seen from the light: many close to it, few far away
-        float H = sqrt(h2 + c.w * c.w + 0.12), from = atan(max(-b, -r) / H), upto = atan((min(end, b + r) - b) / H), part = 0.0;
-        for (int s = 0; s < 6; s++) part += beam(i, uEye + dir * (b + H * tan(mix(from, upto, (float(s) + jitter) / 6.0))));
-        sum += c.rgb * uHaze * 0.006 * max(upto - from, 0.0) / H * part / 6.0;
-      }
       gl_FragColor = vec4(sum, through);
     }`, {
-    tDepth: { value: null }, uInv: { value: null }, uWorld: { value: null }, uEye: { value: null }, uLit: { value: new THREE.Color() }, uLamp: { value: hazeLamps.data },
-    uCount: { value: 0 }, uSurface: { value: -1e6 }, uFog: { value: 0 }, uTop: { value: 1 }, uPatches: { value: 0 }, uHaze: { value: 0 }, uAura: { value: 1 }, uDrift: { value: this.drift }, uTime: { value: 0 },
+    tDepth: { value: null }, uInv: { value: null }, uWorld: { value: null }, uEye: { value: null }, uLit: { value: new THREE.Color() }, ...lampUniforms, uSurface: { value: -1e6 }, uFog: { value: 0 }, uTop: { value: 1 }, uPatches: { value: 0 }, uAura: { value: 1 }, uDrift: { value: this.drift }, uTime: { value: 0 },
   });
+  /** Light that the air adds around each lamp: drawn only over the part of the picture that the lamp reaches. */
+  private readonly halos = new THREE.Mesh(new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(2, 2) as unknown as THREE.InstancedBufferGeometry), new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false, toneMapped: false, transparent: true,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    uniforms: { ...this.fogMat.uniforms, uHaze: { value: 0 }, uView: { value: null }, uZoom: { value: new THREE.Vector2() } },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv; flat varying int vLamp; uniform mat4 uView; uniform vec2 uZoom;
+      ${LAMP_MAP}
+      /** From where to where a ball reaches in the picture, along one side of it. */
+      vec2 span(float x, float ahead, float r, float zoom) {
+        float d = length(vec2(x, ahead));
+        if (d <= r) return vec2(-1.0, 1.0);
+        float mid = atan(x, ahead), half_ = asin(r / d), a = mid - half_, b = mid + half_;
+        if (b < -1.55 || a > 1.55) return vec2(0.0);
+        return clamp(vec2(a < -1.55 ? -1.0 : tan(a) * zoom, b > 1.55 ? 1.0 : tan(b) * zoom), -1.0, 1.0);
+      }
+      void main() {
+        vLamp = gl_InstanceID;
+        vec4 at = lampData(vLamp, 5);
+        vec3 c = (uView * vec4(at.xyz, 1.0)).xyz;
+        vec2 x = span(c.x, -c.z, at.w, uZoom.x), y = span(c.y, -c.z, at.w, uZoom.y);
+        vec2 p = at.w > 0.0 ? mix(vec2(x.x, y.x), vec2(x.y, y.y), step(0.0, position.xy)) : vec2(0.0);
+        vUv = p * 0.5 + 0.5;
+        gl_Position = vec4(p, 0.0, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv; flat varying int vLamp; uniform float uHaze;
+      ${DEPTH}
+      ${AIR}
+      ${LAMPS}
+      void main() {
+        float end;
+        vec3 dir = lookAt(vUv, end);
+        vec4 c = lampData(vLamp, 4), at = lampData(vLamp, 5), d = lampData(vLamp, 6);
+        vec3 L = at.xyz - uEye;
+        float r = at.w, b = dot(L, dir), h2 = dot(L, L) - b * b, jitter = JITTER;
+        if (h2 >= r * r || b < -r || b - r > end) discard;
+        // steps of the same angle seen from the light: many close to it, few far away
+        float H = sqrt(h2 + c.w * c.w + 0.12), from = atan(max(-b, -r) / H), upto = atan((min(end, b + r) - b) / H), part = 0.0;
+        for (int s = 0; s < 6; s++) part += beam(at, d, uEye + dir * (b + H * tan(mix(from, upto, (float(s) + jitter) / 6.0))));
+        gl_FragColor = vec4(c.rgb * uHaze * 0.006 * max(upto - from, 0.0) / H * part / 6.0, 0.0);
+      }`,
+  }));
   private readonly fogBlurMat = pass(/* glsl */ `
     varying vec2 vUv; uniform sampler2D tMap; uniform vec2 uStep;
     ${DEPTH}
@@ -237,6 +273,7 @@ export class Post {
     this.down = Array.from({ length: LEVELS }, () => target());
     this.upward = Array.from({ length: LEVELS - 1 }, () => target());
     this.outMat.toneMapped = true;
+    this.halos.frustumCulled = false;
   }
 
   private resize() {
@@ -283,7 +320,7 @@ export class Post {
     r.toneMappingExposure = def.exposure;
     (scene.background as THREE.Color).set(def.background);
     scene.fog?.color.set(def.background);
-    const air = def.fog > 0 || (def.haze > 0 && hazeLamps.count > 0);
+    const air = def.fog > 0 || (def.haze > 0 && hazeLamps() > 0);
     const blur = sharp && def.blur > 0;
     if (!def.bounce) this.bounce.off();
     this.resize();
@@ -341,15 +378,23 @@ export class Post {
       // the mist is as bright as what lights it
       const lit = u.uLit.value as THREE.Color, sky = new THREE.Color(def.ambientColor), sun = new THREE.Color(def.sunColor), own = new THREE.Color(def.fogColor);
       lit.setRGB(0, 0, 0).add(sky.multiplyScalar(0.1 * def.ambient)).add(sun.multiplyScalar(0.1 * def.sun)).multiply(own);
-      u.uCount.value = hazeLamps.count;
       u.uSurface.value = water ? water.level : -1e6;
       u.uFog.value = 0.3 * def.fog + 1.5 * def.fog ** 2;
       u.uTop.value = def.fogHeight;
       u.uPatches.value = def.fogPatches;
       u.uAura.value = 0.03 + 0.97 * halo;
-      u.uHaze.value = def.haze * u.uAura.value;
       u.uTime.value = performance.now() / 1000;
       this.run(this.fogMat, a);
+      if (def.haze > 0) {
+        const { geometry, material: { uniforms: h } } = this.halos, e = camera.projectionMatrix.elements;
+        geometry.instanceCount = hazeLamps();
+        h.uHaze.value = def.haze * u.uAura.value;
+        h.uView.value = camera.matrixWorldInverse;
+        h.uZoom.value.set(e[0], e[5]);
+        r.autoClear = false;
+        r.render(this.halos as unknown as THREE.Scene, this.flat);
+        r.autoClear = true;
+      }
       const v = this.fogBlurMat.uniforms;
       v.tDepth.value = depth;
       v.uInv.value = camera.projectionMatrixInverse;

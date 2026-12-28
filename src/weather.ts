@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingDef, WeatherDef } from './leveldata';
 import { nightOf } from './sky';
-import { LAMPS, bounced, hazeLamps } from './light';
+import { lampUniforms } from './lampmap';
+import { LAMPS, bounced } from './light';
 import { SKYLINE, type Skyline } from './skyline';
 
 const MOST = 14000; // drops at full amount
@@ -47,7 +48,7 @@ const paler = (a: string, x: number) => {
 /** Rain, snow, sand and lightning. The drops fill a block of air that moves with the view. */
 export class Weather {
   private readonly shared = {
-    uSky: bounced.uSky, uSkyK: bounced.uSkyK, uLamp: { value: hazeLamps.data }, uCount: { value: 0 }, uMid: { value: new THREE.Vector3() }, uRoom: { value: new THREE.Vector3(1, HIGH, 1) },
+    uSky: bounced.uSky, uSkyK: bounced.uSkyK, ...lampUniforms, uMid: { value: new THREE.Vector3() }, uRoom: { value: new THREE.Vector3(1, HIGH, 1) },
     uLit: { value: new THREE.Color() }, uColor: { value: new THREE.Color() }, uTime: { value: 0 }, uSea: { value: -1e6 }, uSize: { value: 1 },
   };
   private readonly drops: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
@@ -70,13 +71,7 @@ export class Weather {
       ${SKYLINE}
       uniform vec3 uMid, uRoom, uLit, uColor; uniform float uTime, uSea, uSize;
       vec3 litAt(vec3 p) {
-        vec3 c = uLit;
-        for (int i = 0; i < int(uCount); i++) {
-          vec3 v = p - uLamp[i * 3].xyz;
-          float d2 = dot(v, v), r = uLamp[i * 3].w;
-          if (d2 < r * r) c += uLamp[i * 3 + 1].rgb * beam(i, p) * 0.05 / (d2 + 1.0);
-        }
-        return c * uColor;
+        return (uLit + lampsLight(p, 1.0) * 0.05) * uColor;
       }`;
     const end = /* glsl */ `
       #include <tonemapping_fragment>
@@ -175,7 +170,6 @@ ${end}
 
     this.lightning(dt, w, focus, sky, now);
     s.uTime.value += dt;
-    s.uCount.value = hazeLamps.count;
     s.uSea.value = sea;
     s.uSize.value = w.size;
     s.uColor.value.set(w.color);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG, onConfig } from './config';
 import { cutaway, treeCut } from './cutaway';
-import { bounced } from './light';
+import { needed } from './light';
 import { AIR } from './grass';
 import { noise } from './paint';
 import type { Shape } from './scatter';
@@ -292,7 +292,7 @@ onConfig(() => (wind.value = CONFIG.objects.tree.wind / 100));
  */
 function swaying<T extends THREE.Material>(mat: T): T {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uTree: wind, uBoxMaps: bounced.uBoxMaps });
+    Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uTree: wind, ...needed });
     s.vertexShader = `uniform vec4 uBreeze; uniform float uGust, uTree; attribute vec2 aSway;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
       vec2 root = modelMatrix[3].xz, dir = uBreeze.xy, across = vec2(-dir.y, dir.x), sway = aSway * uTree;
       float down = dot(root, dir), side = dot(root, across);

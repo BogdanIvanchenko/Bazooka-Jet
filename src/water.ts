@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { LightingDef, WaterDef } from './leveldata';
-import { LAMPS, hazeLamps, sunWay } from './light';
+import { lampUniforms } from './lampmap';
+import { LAMPS, sunWay } from './light';
 import { FOAM, shoreMap } from './foam';
 import { DEPTH, NOISE, pass } from './pass';
 
@@ -80,12 +81,7 @@ export class Water {
       far = min(far, t + 40.0);
       vec3 under = textureLod(tMap, uv, 0.0).rgb;
       vec3 soak = exp(-(far - t) * uMurk * (1.15 - uTint));
-      vec3 light = uSky + uSunLight * max(uSunWay.y, 0.0);
-      for (int i = 0; i < int(uCount); i++) {
-        vec3 v = P - uLamp[i * 3].xyz;
-        float d2 = dot(v, v), r = uLamp[i * 3].w;
-        if (d2 < r * r) light += uLamp[i * 3 + 1].rgb * beam(i, P) * 0.09 / (d2 + 0.5);
-      }
+      vec3 light = uSky + uSunLight * max(uSunWay.y, 0.0) + lampsLight(P, 0.5) * 0.09;
       vec3 c = under * soak + uTint * light * (1.0 - exp(-(far - t) * uMurk));
       // every voxel has a tone of its own, lighter on the waves
       float tone = floor(clamp(own * 0.45 + (s - 0.45) * 1.0, 0.0, 0.999) * 4.0) / 3.0;
@@ -110,7 +106,7 @@ export class Water {
     tMap: { value: null }, tDepth: { value: null }, uInv: { value: null }, tMirror: { value: null }, tMirrorDepth: { value: null },
     uWorld: { value: null }, uMirror: { value: new THREE.Matrix4() }, uEye: { value: null }, uTint: { value: new THREE.Color() }, uSky: { value: new THREE.Color() },
     uSunLight: { value: new THREE.Color() }, uSunWay: { value: new THREE.Vector3() }, uOpen: { value: 0 }, uLevel: { value: 0 }, uHalf: { value: 0 }, uMurk: { value: 1 }, uWaves: { value: 1 },
-    uShine: { value: 1 }, uTime: { value: 0 }, uLamp: { value: hazeLamps.data }, uCount: { value: 0 },
+    uShine: { value: 1 }, uTime: { value: 0 }, ...lampUniforms,
     ...shoreMap, uVox: { value: 0.25 }, uFoam: { value: 0 }, uFoamWide: { value: 1 }, uFoamColor: { value: new THREE.Color() },
   });
   private readonly start = performance.now();
@@ -175,6 +171,5 @@ export class Water {
     u.uFoam.value = water.foam;
     u.uFoamWide.value = water.foamWide;
     u.uFoamColor.value.set(water.foamColor);
-    u.uCount.value = hazeLamps.count;
   }
 }
