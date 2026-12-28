@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { cutaway } from './cutaway';
-import { needed, type Beam } from './light';
-import type { PatchDef } from './scatter';
+import { needed, sunWay, type Beam } from './light';
+import type { LightingDef } from './leveldata';
+import type { GrassLook, PatchDef } from './scatter';
+import { lookOf, MOST, type Look } from './tufts';
 
 /** One tuft: where it stands, and its number in its mesh. */
 export interface Tuft {
@@ -13,6 +15,22 @@ export interface Tuft {
   mesh: THREE.InstancedMesh;
   i: number;
   patch: number;
+}
+
+/** What a mesh of grass has: `n` tufts, the first `up` of which are drawn, of these patches, all in one look; the blades or cubes are `wide` metres at least and at most. It shows the forms `first` to `last` of the look. */
+interface Field {
+  n: number;
+  up: number;
+  kinds: PatchDef[];
+  look: Look;
+  wide: [number, number];
+  first: number;
+  last: number;
+}
+interface Style {
+  look: Look;
+  mat: THREE.Material;
+  depth: THREE.Material;
 }
 
 /** Someone who walks through the grass; (x, y, z) is where the feet are. */
@@ -35,95 +53,36 @@ interface Swing {
 const CALM = new THREE.Vector2(1.27, 0.8);
 /** The wind for the shaders of all plants: direction, steady lean and gusts, and how far the gusts have come. */
 export const AIR = { wind: { value: new THREE.Vector4(1, 0, 0, 0) }, phase: { value: 0 } };
-const MOST = 1.45; // radians a tuft leans at most
 const BODY = 1.6;
 const STEP = 1 / 60; // seconds
 const LOW = 0.6; // height of the shadow blades at most, metres: else tall grass would swallow a flashlight, which is held at 1.3 m
 const SHADE = [8, 13]; // metres from a flashlight: where the shadows of grass get fewer, and where they end
-/** Where the four blades of a tuft grow, for a tuft 1 m wide. */
-export const BLADES = [[-0.09, -0.05, 1], [0.07, -0.08, 0.75], [0.1, 0.07, 0.9], [-0.05, 0.09, 0.62]]; // x, z, height
-
+/**
+ * Grass gets thinner with distance: once its blades look too narrow to be seen one by one, more and more of them sink into the
+ * ground, and those that stay get wider, so that the meadow covers as much as before. Grass that stands far apart keeps its blades for longer.
+ */
+const THIN = {
+  size: 0.8, // blades are too narrow from this share of the smallest size on, see detail.ts
+  gap: 3, // tufts stay at most this many times as far apart as the smallest blade is wide, on the screen
+  least: 0.2, // share of the tufts that is always there
+  band: 0.2, // share of the tufts that is on its way into the ground
+};
+const MIX = 0.06; // share of the distance where grass gets simpler, before and after it, over which one blade after the other does
+/** Where it is seen from, and from how many metres on something 1 m wide would be too small; see detail.ts. */
+const SEEN = { uSeen: { value: new THREE.Vector4(0, 0, 0, 1e6) }, uBack: { value: new THREE.Vector4(0, 1, 0, 0) } }; // and where the sun is, and how bright
+const sun = new THREE.Vector3();
+/** Tells grass about the sun, which shines through its blades. */
+export function sunOnGrass(light: LightingDef) {
+  sunWay(light, sun).negate();
+  SEEN.uBack.value.set(sun.x, sun.y, sun.z, Math.min(1, light.sun));
+}
+/** Share of the tufts that are up at `away` metres, and those that are on their way. The shader has the same. */
+function growing(away: number, reach: number, { wide, density }: PatchDef) {
+  const k = reach / Math.max(away, 0.01);
+  return Math.min(1, Math.max(THIN.least * THIN.size, wide * k, (k * k) / (THIN.gap ** 2 * density)) / THIN.size) * (1 + THIN.band);
+}
 /** For a blade that has no ground to grow on: it isn't drawn. */
 export const BARE = 1000;
-
-/**
- * Four blades of grass, 1 m high. The first `shade` indices are flat blades that only shadow maps
- * get, as there are many and nobody sees their shape; from `near` on are those that are seen, and from `far` on simpler
- * ones for grass that is far away. `aWide` is the way
- * from the middle of a blade to a corner, for blades 1 m thick.
- */
-function tuft(): { geo: THREE.BufferGeometry; near: number; far: number } {
-  const pos: number[] = [], nor: number[] = [], col: number[] = [], wide: number[] = [], ind: number[] = [], which: number[] = [];
-  BLADES.forEach(([x, z, h], b) => {
-    const v = pos.length / 3, dx = Math.cos(b * 0.8) / 2, dz = Math.sin(b * 0.8) / 2;
-    for (const [y, w] of [[0, 1], [h * 0.55, 1], [h, 0.7]])
-      for (const s of [-1, 1]) {
-        pos.push(x, y, z);
-        wide.push(s * w * dx, s * w * dz);
-        nor.push(0, 1, 0);
-        col.push(1, 1, 1);
-      }
-    for (const k of [v, v + 2]) ind.push(k, k + 1, k + 3, k, k + 3, k + 2);
-    while (which.length < pos.length / 3) which.push(b);
-  });
-  const near = ind.length;
-  BLADES.forEach(([x, z, h], b) => {
-    // two boxes on top of each other, the upper one moved a little
-    for (const [y0, y1, off, w] of [[0, h * 0.55, 0, 0.5], [h * 0.55, h, 0.03, 0.375]]) {
-      const ox = x + off * Math.cos(b * 2), oz = z + off * Math.sin(b * 2);
-      const face = (p: number[][], n: number[]) => {
-        const v = pos.length / 3;
-        for (const [a, y, c] of p) {
-          pos.push(ox, y, oz);
-          wide.push(a * w, c * w);
-          nor.push(n[0] * 0.5, 0.86, n[2] * 0.5); // mostly lit like the ground
-          const k = 0.45 + 0.65 * y;
-          col.push(k, k, k);
-        }
-        ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
-      };
-      face([[1, y0, 1], [1, y0, -1], [1, y1, -1], [1, y1, 1]], [1, 0, 0]);
-      face([[-1, y0, -1], [-1, y0, 1], [-1, y1, 1], [-1, y1, -1]], [-1, 0, 0]);
-      face([[-1, y0, 1], [1, y0, 1], [1, y1, 1], [-1, y1, 1]], [0, 0, 1]);
-      face([[1, y0, -1], [-1, y0, -1], [-1, y1, -1], [1, y1, -1]], [0, 0, -1]);
-      face([[-1, y1, 1], [1, y1, 1], [1, y1, -1], [-1, y1, -1]], [0, 1, 0]);
-    }
-    while (which.length < pos.length / 3) which.push(b);
-  });
-  const far = ind.length;
-  BLADES.forEach(([x, z, h], b) => {
-    // one with three sides, which looks as wide and as bright as those boxes
-    const at = [0, 1, 2].map((k) => [Math.cos(b * 2 + (k * 2 * Math.PI) / 3), Math.sin(b * 2 + (k * 2 * Math.PI) / 3)]);
-    const add = (p: number[], y: number, n: number[]) => {
-      pos.push(x + (y / h) * 0.02 * Math.cos(b * 2), y, z + (y / h) * 0.02 * Math.sin(b * 2));
-      wide.push(p[0] * 0.66, p[1] * 0.66);
-      nor.push(n[0] * 0.5, 0.86, n[1] * 0.5);
-      const k = 0.45 + 0.65 * y;
-      col.push(k, k, k);
-    };
-    for (let k = 0; k < 3; k++) {
-      const p = at[k], q = at[(k + 1) % 3], n = [p[0] + q[0], p[1] + q[1]], v = pos.length / 3;
-      add(q, 0, n);
-      add(p, 0, n);
-      add(p, h, n);
-      add(q, h, n);
-      ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
-    }
-    const v = pos.length / 3;
-    for (const k of [2, 1, 0]) add(at[k], h, [0, 0]);
-    ind.push(v, v + 1, v + 2);
-    while (which.length < pos.length / 3) which.push(b);
-  });
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.setAttribute('aWide', new THREE.Float32BufferAttribute(wide, 2));
-  geo.setAttribute('aBlade', new THREE.Float32BufferAttribute(which, 1));
-  geo.setIndex(ind);
-  geo.setDrawRange(near, far - near);
-  return { geo, near, far };
-}
 
 /**
  * How grass moves. The wind is worked out in the shader. Characters push tufts aside, and these
@@ -131,72 +90,88 @@ function tuft(): { geo: THREE.BufferGeometry; near: number; far: number } {
  * by itself, as grass is only for the eye.
  */
 export class GrassMotion {
-  readonly mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide });
-  private readonly depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-  private readonly tuft = tuft();
+  private readonly styles = new Map<GrassLook, Style>();
   private beam: Beam | null = null;
   private readonly air = CALM.clone();
   private readonly swings = new Map<Tuft, Swing>();
   private readonly before = new Map<number, { x: number; z: number }>();
 
-  constructor() {
-    this.mat.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...needed });
-      s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway, aThick, aBlade; attribute vec2 aPush, aWide; attribute vec4 aFoot;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
-        transformed.xz += aWide * aThick;
-        vec2 root = instanceMatrix[3].xz, dir = uBreeze.xy;
+  /** The materials of a look, made when it is needed first. */
+  private style(kind: GrassLook): Style {
+    const known = this.styles.get(kind);
+    if (known) return known;
+    const look = lookOf(kind), mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    const turn = (k: number) => `fract(aKind.z * 61.8${look.cubes ? '' : ' + float(blade) * 0.25'}) * ${(2 * MIX).toFixed(2)} + ${k.toFixed(2)}`;
+    const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string) => {
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...SEEN, ...needed });
+      s.vertexShader = `uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart; attribute vec4 aFoot, aKind; // sway, width, rank, density\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+        int blade = int(mod(aBlade + 0.5, 4.0)), form = int(aBlade + 0.5) / 4;
+        float away = max(distance(instanceMatrix[3].xyz, uSeen.xyz), 0.01), k = uSeen.w / away, tall = length(instanceMatrix[1].xyz);
+        float grown = 1.0, covers = 1.0;
+        ${look.cubes ? '' : `// how much of the grass is up here, and how much of this blade; see THIN
+        float up = clamp(max(aKind.y * length(instanceMatrix[0].xyz) * k, k * k / (${(THIN.gap ** 2).toFixed(1)} * aKind.w)) / ${THIN.size.toFixed(2)}, ${THIN.least.toFixed(2)}, 1.0) * ${(1 + THIN.band).toFixed(2)}, over = max(0.0, up - 1.0);
+        grown = clamp((up - aKind.z) / ${THIN.band.toFixed(2)} * 2.5 - 0.5 * float(blade), 0.0, 1.0);
+        covers = up - ${(THIN.band / 2).toFixed(2)} - over * over / ${(THIN.band * 2).toFixed(2)};`}
+        // which form is seen here
+        float small = k * (${turn(1 - MIX)})${look.cubes ? ' * aKind.y * length(instanceMatrix[0].xyz)' : ''};
+        int shown = 1${look.steps.map((v) => ` + int(small * ${v.toFixed(3)} < 1.0)`).join('')};
+        vec2 root = instanceMatrix[3].xz, base = mat2(instanceMatrix[0].xz, instanceMatrix[2].xz) * position.xz, dir = uBreeze.xy, push = vec2(0.0);
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
         float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
-        vec2 lean = aPush + aSway * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
-        float angle = min(length(lean), ${MOST}) * position.y, tall = length(instanceMatrix[1].xyz) * position.y;
-        // it bends over an arc, in the world; the tuft itself is turned and scaled
-        vec2 off = lean / max(length(lean), 1e-4) * sin(angle) * tall;
-        transformed.x += dot(off, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);
-        transformed.z += dot(off, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
-        // every blade stands on the ground right below it
-        float foot = aFoot[int(aBlade + 0.5)] / length(instanceMatrix[1].xyz);
-        transformed.y = transformed.y * cos(angle) + foot;
-        if (aFoot[int(aBlade + 0.5)] > ${(BARE / 2).toFixed(1)}) transformed = vec3(0.0);`);
+        vec2 lean = aPush + aKind.x * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
+        float foot = aFoot[blade] / tall; // every blade stands on the ground right below it
+        ${look.bend}${colour}
+        transformed.x += dot(push, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);
+        transformed.z += dot(push, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
+        if (aFoot[blade] > ${(BARE / 2).toFixed(1)} || grown <= 0.0 || transformed.y < -1e3 || (form > 0 && form != shown)) transformed = vec3(0.0);`);
     };
-    const bend = this.mat.onBeforeCompile;
-    this.depthMat.onBeforeCompile = (s, r) => {
-      bend.call(this.mat, s, r);
-      s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y = foot + (transformed.y - foot) * min(1.0, ${LOW} / length(instanceMatrix[1].xyz));\n#include <project_vertex>`);
+    mat.onBeforeCompile = (s) => compile(s, look.colour);
+    depth.onBeforeCompile = (s) => {
+      compile(s, '');
+      s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y = foot + (transformed.y - foot) * min(1.0, ${LOW} / tall);\n#include <project_vertex>`);
     };
-    this.depthMat.customProgramCacheKey = () => 'grass-depth';
-    cutaway(this.mat, 'grass');
+    depth.customProgramCacheKey = () => `grass-depth-${kind}`;
+    cutaway(mat, `grass-${kind}`);
+    const s = { look, mat, depth };
+    this.styles.set(kind, s);
+    return s;
   }
 
-  /** A mesh for `n` tufts. Its first ones should be spread over all of it: they are those that cast shadows. */
-  field(n: number): THREE.InstancedMesh {
-    const { geo, near } = this.tuft, m = new THREE.InstancedMesh(geo.clone(), this.mat, n);
+  /** A mesh for tufts of these patches, one entry for each, which all have the same look. Its first ones should be spread over all of it: they are those that cast shadows and that are there far away too. */
+  field(of: PatchDef[]): THREE.InstancedMesh {
+    const n = of.length, style = this.style(of[0].look ?? 'blades'), { look } = style, m = new THREE.InstancedMesh(look.geo.clone(), style.mat, n), wides = of.map(look.wide);
+    m.userData.grass = { n, up: n, kinds: [...new Set(of)], look, wide: [Math.min(...wides), Math.max(...wides)], first: 0, last: look.steps.length } satisfies Field;
+    m.geometry.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
     m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
-    m.customDepthMaterial = this.depthMat;
+    m.customDepthMaterial = style.depth;
     // only the flashlight gets it, not the sun and other lights
     m.onBeforeShadow = (_r, _o, _c, camera) => {
-      m.count = camera === this.beam?.camera ? m.userData.casts : 0;
-      m.geometry.setDrawRange(0, near);
+      m.count = camera === this.beam?.camera ? Math.min(m.userData.casts, m.userData.grass.up) : 0;
+      m.geometry.setDrawRange(0, look.from[0]);
     };
     m.onAfterShadow = () => {
-      m.count = n;
+      m.count = m.userData.grass.up;
       this.range(m);
     };
     return m;
   }
   private range(m: THREE.InstancedMesh) {
-    const { near, far } = this.tuft;
-    if (m.userData.far) m.geometry.setDrawRange(far, Infinity);
-    else m.geometry.setDrawRange(near, far - near);
+    const { look: { from }, first, last } = m.userData.grass as Field;
+    m.geometry.setDrawRange(from[first], (from[last + 1] ?? Infinity) - from[first]);
   }
 
-  /** Call before drawing: grass farther away than `away` metres is drawn simpler. */
-  simplify(eye: THREE.Vector3, away: number, fields: Iterable<THREE.InstancedMesh>) {
+  /** Call before drawing: grass far from `eye` gets thinner and simpler. `reach`: from how many metres on something 1 m wide does. */
+  simplify(eye: THREE.Vector3, reach: number, fields: Iterable<THREE.InstancedMesh>) {
+    reach = Math.min(reach, 1e6);
+    SEEN.uSeen.value.set(eye.x, eye.y, eye.z, reach);
     for (const m of fields) {
-      const { center, radius } = m.boundingSphere!, far = eye.distanceTo(center) - radius > away * (m.userData.far ? 1 : 1.1);
-      if (far === !!m.userData.far) continue;
-      m.userData.far = far;
+      // the shader decides for each blade; this leaves out what it wouldn't show anywhere in this mesh
+      const { center, radius } = m.boundingSphere!, f = m.userData.grass as Field, d = eye.distanceTo(center), { steps, cubes } = f.look, [lo, hi] = cubes ? f.wide : [1, 1];
+      f.up = m.count = cubes ? f.n : Math.min(f.n, Math.ceil(f.n * Math.max(...f.kinds.map((p) => growing(d - radius, reach, p)))));
+      f.first = steps.filter((v) => d - radius > v * hi * reach * (1 + MIX)).length;
+      f.last = steps.filter((v) => d + radius > v * lo * reach * (1 - MIX)).length;
       this.range(m);
     }
   }
@@ -212,7 +187,7 @@ export class GrassMotion {
       if (side * Math.cos(beam.half) - along * Math.sin(beam.half) > radius || along < -radius) continue;
       const near = Math.max(0, v.length() - radius);
       if (near > beam.range) continue;
-      m.userData.casts = Math.round(m.count * share * THREE.MathUtils.clamp((SHADE[1] - near) / (SHADE[1] - SHADE[0]), 0, 1));
+      m.userData.casts = Math.round(m.userData.grass.n * share * THREE.MathUtils.clamp((SHADE[1] - near) / (SHADE[1] - SHADE[0]), 0, 1));
       m.castShadow = m.userData.casts > 0;
       m.userData.only = beam.camera; // for stillshadow.ts
     }

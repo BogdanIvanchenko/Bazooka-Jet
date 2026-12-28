@@ -4,16 +4,22 @@ import { inside, outline, toSegment } from './outline';
 import { noise } from './paint';
 import { hash3 } from './voxel';
 
+/** Straight blades, blades that bend like a chain, or stacks of cubes; see tufts.ts. */
+export const GRASS_LOOKS = ['blades', 'jointed', 'cubes'] as const;
+export type GrassLook = (typeof GRASS_LOOKS)[number];
+/** How thick their blades are at first, or how large the cubes, metres. */
+export const LOOK_WIDE: Record<GrassLook, number> = { blades: 0.07, jointed: 0.055, cubes: 0.05 };
 /** Rocks or grass painted on the ground. What grows where depends only on this and what stands in the way. */
 export interface PatchDef {
   kind: 'rock' | 'grass';
+  look?: GrassLook; // of grass; without one it has straight blades
   loops?: Pt[][]; // where it grows: points of closed curves; one inside of another is a hole
   strokes: Pt[][]; // the ways of the brush that are not in `loops` yet
   r: number; // its radius, metres
   soft: number; // 0–1: how gradually it gets thinner towards the edge; at 1 over the distance r
   density: number; // per square metre
   size: number; // of the rocks across, or height of the grass, metres
-  wide: number; // of the blades of grass, metres
+  wide: number; // of the blades or cubes of grass, metres
   vary: number; // how much sizes differ, 0–1
   color: string;
   color2: string;

@@ -5,12 +5,14 @@ import { Felling } from './felling';
 import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setQuality, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
 import { CraftPart, CraftPiece, VehiclePiece } from './placed';
+import { sunOnGrass } from './grass';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Sky, type SkyDef } from './sky';
 import { BREEZE, Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
 import { RulePlay } from './ruleplay';
+import { Gallery } from './gallery';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
@@ -616,6 +618,17 @@ function startLevel(data: LevelData) {
   resetLevel();
 }
 
+/** Plays a level online: everyone in co-op gets it instead of what they play now. */
+function share(data: LevelData) {
+  levelNow = JSON.stringify(data);
+  startLevel(data);
+  respawn(level.spawnPoint(net.online ? net.id : 0));
+  brought = true;
+  bringing = !net.online; // else as soon as the server answers
+  if (net.online) net.send({ t: 'level', data: level.data, config: CONFIG });
+  else net.open();
+}
+
 function openEditor() {
   net.close('Playtest · co-op is off');
   loadConfig(); // the others may have had other settings
@@ -638,11 +651,7 @@ const editor = new Editor({
   onShare(data) {
     editor.close();
     setMode('game');
-    levelNow = JSON.stringify(data);
-    startLevel(data);
-    respawn(level.spawnPoint(0));
-    brought = bringing = true;
-    net.open();
+    share(data);
   },
   onExit() {
     editor.close();
@@ -652,7 +661,43 @@ const editor = new Editor({
     respawn(level.spawnPoint(0));
     net.open();
   },
+  onLevels: () => gallery.open(),
+  photo() {
+    drawEditor(0);
+    const c = renderer.domElement, o = document.createElement('canvas'), k = Math.min(c.width / 16, c.height / 9);
+    [o.width, o.height] = [480, 270];
+    const g = o.getContext('2d')!;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(c, (c.width - 16 * k) / 2, (c.height - 9 * k) / 2, 16 * k, 9 * k, 0, 0, o.width, o.height);
+    return o.toDataURL('image/jpeg', 0.82);
+  },
 });
+
+const gallery = new Gallery({
+  editing: () => mode !== 'game',
+  draft: () => editor.draft,
+  keep: () => editor.keep(),
+  changed: (id, text, name) => editor.galleryChanged(id, text, name),
+  edit(l) {
+    if (mode !== 'edit') openEditor();
+    editor.openLevel(l);
+  },
+  play(l) {
+    if (mode === 'game') return share(l.data);
+    if (mode === 'test') openEditor(); // from there one comes back to this level
+    editor.openLevel(l);
+    editor.play();
+  },
+});
+const levelsBtn = document.getElementById('levels-btn') as HTMLButtonElement;
+function openLevels() {
+  levelsBtn.blur();
+  keys.clear();
+  firing = nadeAiming = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+  gallery.open();
+}
+levelsBtn.addEventListener('click', openLevels);
 
 editBtn.addEventListener('click', () => {
   editBtn.blur();
@@ -727,6 +772,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyF') toggleTorch();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyV') switchView();
+  if (e.code === 'KeyL' && !e.ctrlKey) return openLevels();
   if (e.code === 'KeyZ') rules.live = !rules.live;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit) selectWeapon(Number(digit[1]) - 1);
@@ -751,7 +797,7 @@ fullBtn.addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) return await document.exitFullscreen();
     await document.documentElement.requestFullscreen();
-    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', 'Digit1', 'Digit2']);
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyC', 'KeyL', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', 'Digit1', 'Digit2']);
   } catch { /* the browser doesn't allow it: all goes on as before */ }
 });
 document.addEventListener('fullscreenchange', () => {
@@ -1238,6 +1284,18 @@ let netTimer = 0;
 let aim = new THREE.Vector3(0, 0, -10);
 const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
+function drawEditor(dt: number) {
+  editor.update(dt);
+  level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
+  leaves.update(dt, editor.shedding(), leafFloor);
+  const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
+  sunOnGrass(light);
+  lighting.update(dt, light, [...editor.softBoxes, ...level.scenery.lamps], editor.panels, editor.cameraFocus, 34);
+  level.scenery.shadeGrass(null, 0);
+  editor.simplify(renderer.domElement.height);
+  post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
+}
+
 function frame(now: number) {
   requestAnimationFrame(frame);
   quality.frame(now);
@@ -1247,14 +1305,7 @@ function frame(now: number) {
       editor.modeler.update(dt);
       return;
     }
-    editor.update(dt);
-    level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
-    leaves.update(dt, editor.shedding(), leafFloor);
-    const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
-    lighting.update(dt, light, [...editor.softBoxes, ...level.scenery.lamps], editor.panels, editor.cameraFocus, 34);
-    level.scenery.shadeGrass(null, 0);
-    editor.simplify(renderer.domElement.height);
-    post.render(scene, camera, light, editor.water, level.shore, editor.sharp);
+    drawEditor(dt);
     return;
   }
   const pos = player.root.position;
@@ -1420,6 +1471,7 @@ function frame(now: number) {
   const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
+  sunOnGrass(light);
   lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...level.scenery.lamps, ...fires.lights], level.panels, camFocus, shadowReach);
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass * LOOK.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));

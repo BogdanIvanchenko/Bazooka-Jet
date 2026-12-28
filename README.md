@@ -182,7 +182,7 @@ Under *Model* are the voxel size (2 to 16.7 cm), what happens when it is shot (i
 *Place in level* takes it to the level, where it can be turned and lifted, stands on the floor of a house, and falls when what it was put on breaks. Editing a model changes all of its copies in the level.
 Models are saved in the browser (up to 60) and travel along with a level in its file and in co-op; *Export* and *Import* handle one as a file. A level holds up to 200.
 
-**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
+**Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. Each patch has a *Look*: *Straight blades*, *Jointed blades*, which bend over by their own weight, or *Cubes*, small stacks of them with a *Cube size*. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
@@ -198,7 +198,7 @@ away; objects placed or dragged there stand on the tunnel floor. Objects on the 
 away are hidden meanwhile. If its hole is deleted, an object stands on top of the ground again.
 
 **Outer walls.** The level starts flat and without walls. *Outer walls* in the Level panel puts walls around the arena;
-without them the floor goes on, but players still stay inside the orange line. The *Demo level* button loads the arena
+without them the floor goes on, but players still stay inside the orange line. *Levels* has the arena
 with walls (`src/levels/demo.json`).
 
 **Player camera.** *View* in the Player camera panel sets whether play starts with the camera *Above* or *Behind* the character; V switches in play. From behind (`src/follow.ts`, sizes in `FOLLOW`) it is the same in all levels: 4 m back over the right shoulder, closer where
@@ -315,8 +315,10 @@ its panel says. The 4 lanterns nearest to the view cast shadows.
 **Voxel size.** With nothing selected, the Level panel sets the voxel size of the ground
 (12.5–100 cm) and of the objects (4.2–25 cm). Smaller voxels cost more performance.
 
-**Save** (Ctrl+S) keeps the level as it is, and *Menu → Back to saved* brings that version back; a dot on the button tells that there are changes since.
-There is one such version. Apart from that, a draft is kept in the browser after every edit; **Export** and **Import** in the *Menu* use
+**Levels** (the button at the top, or L in the game) shows all your levels with a picture, to switch between them: *Play*, *Edit*, *Copy*, *Delete* (*Undo* brings the last one back), a click on
+the name renames one, and *Import* adds several files at once. If the level in the editor has changes, it asks before it opens another one. *Play* from the editor is a
+playtest; from the game everyone in co-op gets the level. **Save** (Ctrl+S) puts the level there as it is, and *Menu → Back to saved* brings that version back; a dot on the button tells that there are changes since.
+The levels are kept in this browser only. Apart from that, a draft is kept in the browser after every edit; **Export** and **Import** in the *Menu* use
 `.level.json` files. The Checks panel lists overlaps, blocked spawns, floor that can't be
 reached, pits players can't leave and missing targets. Co-op is off while editing and playtesting. Without
 *Play co-op* everyone plays the built-in level, `src/levels/default.json`; replace that file with an
@@ -356,9 +358,12 @@ exported level to change it.
 - **Models of your own**: `src/craft.ts` works out for every voxel how far it is from the shapes, so every player gets the same model from the list of parts that the level carries (`models`, and `crafts` for where they stand). Drawn parts keep their points as fractions of their size. Voxels changed by hand come after the parts and are stored as runs of text (`dots`). Glass and glow are marks on a voxel (`src/model.ts`) with materials of their own (`src/craftmat.ts`).
   `src/warp.ts` bends a place back to where it was in the straight part. `src/moves.ts` tells where moving parts are at a moment of the clock that all players share (`clock` in the relay); `Drive` keeps what rules did to the movements of a model and when, and works out from that where they are. Hits carry their moment (`w`), and so do these actions, so that everybody makes the same hole in a moving part. `src/vox.ts` reads `.vox` files and keeps their voxels as text in the part.
   `src/editor/modeler.ts` is the model editor, `src/editor/library.ts` keeps the models in the browser; one in a level that differs from the one kept gets a name with “(2)”.
+- **Level gallery**: `src/gallery.ts` is the page, `src/shelf.ts` keeps the levels in the browser's database (IndexedDB). A draft knows from its start which level of the gallery it is
+  (`id` in `src/editor/editor.ts`), also through undo. The pictures are taken when one saves.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
+  The looks are in `src/tufts.ts`: each has its geometry, simpler forms of it for the distance, and the part of the shader that bends it. Grass of different looks is in separate meshes.
   The beam follows the ground under the mouse and leaves it only a little (`LIFT`, `aimTorch` in `src/main.ts`) for leaves or walls in front, so it doesn't jump at their edges;
   `BEAM` in `src/character.ts` sets how quickly it follows.
 - **Tunnels**: `src/caves.ts` turns the holes of a level into gaps in the ground columns. While a
@@ -378,7 +383,10 @@ exported level to change it.
   each kind when a level starts and puts it back, so that the browser has made that code fast before the first grenade.
 - **Simpler far away**: `src/detail.ts` draws trees, houses and vehicles with voxels twice, then four times as large once their own ones look smaller than
   `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. They are made while one plays,
-  2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides.
+  2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides, and
+  where blades get too narrow to be told apart, more and more of them sink into the ground while the others get wider (`THIN` in `src/grass.ts`). The shader decides that for each blade
+  by its distance, so nothing pops; the tufts of a mesh are mixed up, so what isn't needed is left out by drawing only the first ones.
+  Jointed blades get 5, then 3, then 2 pieces. Cubes get twice, then four times as large, in fewer stacks; of each cube only the top and the two sides towards the eye are drawn.
   Only the picture gets simpler: bullets and players always meet the real voxels. The level editor does the same with its trees, houses and vehicles
   (`simplify` in `src/editor/editor.ts`); what is being moved or changed there is drawn in full until it has been left alone for a moment.
 - **All lamps**: `src/lampmap.ts` divides the ground into 64 x 64 squares, each with a list of the lamps that reach it. A pixel only works out those of its square, so there is no limit

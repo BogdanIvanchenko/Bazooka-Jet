@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BARE, BLADES, GrassMotion, type Tuft, type Walker } from './grass';
+import { BARE, GrassMotion, type Tuft, type Walker } from './grass';
+import { BLADES, lookOf } from './tufts';
 import { CONFIG } from './config';
 import { CRAFT } from './craft';
 import { glassMaterial, shiningMaterial } from './craftmat';
@@ -8,7 +9,7 @@ import { Details } from './detail';
 import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
 import type { Beam, PlacedBox } from './light';
-import { SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
+import { GRASS_LOOKS, SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
@@ -242,8 +243,6 @@ const LAMP_ID = 30000, CRAFT_LIGHT = 40000; // numbers of their lights, and of t
 
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
-const BLADE = 0.08; // metres: grass gets simpler where voxels of this size do
-
 const HANG = 0.35; // metres the ground under a blade of grass may be higher or lower than under the middle of its tuft
 
 const NONE = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -282,7 +281,6 @@ export class Scenery {
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly fields: THREE.InstancedMesh[] = []; // of grass
   private readonly motion = new GrassMotion();
-  private readonly grassMat = this.motion.mat;
   private reach = 0; // of characters in the grass, the longest
   private sea = -Infinity; // level of the water, which grass doesn't grow in
 
@@ -453,7 +451,7 @@ export class Scenery {
       mesh.computeBoundingSphere();
       this.group.add(mesh);
     }
-    // grass, in meshes of 8 × 8 m so that only what is in view is drawn
+    // grass, in meshes of 8 × 8 m for each look, so that only what is in view is drawn
     const fields = new Map<number, { p: PatchDef; s: Spot; y: number; patch: number }[]>();
     const field = (x: number, z: number) => Math.floor(x / 8) + 64 + 128 * (Math.floor(z / 8) + 64);
     d.patches.forEach((p, patch) => {
@@ -463,7 +461,7 @@ export class Scenery {
         if ((d.water && d.water.level > y + 0.1) || !free(s.x, s.z, 0) || this.near(s.x, s.z, 0).some((q) => q.solid(...this.cellOf(q, s.x, y + v / 2, s.z)))) continue;
         if (++this.wanted.grass > SCENERY.grass) continue;
         this.count.grass++;
-        const k = field(s.x, s.z), list = fields.get(k);
+        const k = field(s.x, s.z) + 16384 * GRASS_LOOKS.indexOf(p.look ?? 'blades'), list = fields.get(k);
         if (list) list.push({ p, s, y, patch });
         else fields.set(k, [{ p, s, y, patch }]);
       }
@@ -471,21 +469,18 @@ export class Scenery {
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), at = new THREE.Vector3(), size = new THREE.Vector3(), a = new THREE.Color(), b = new THREE.Color();
     for (const list of fields.values()) {
       list.sort((a, b) => hash3(a.s.id, 2, 2) - hash3(b.s.id, 2, 2)); // mixed up, see field()
-      const mesh = this.motion.field(list.length), sway = new Float32Array(list.length), thick = new Float32Array(list.length);
+      const mesh = this.motion.field(list.map(({ p }) => p)), kind = mesh.geometry.getAttribute('aKind');
       list.forEach(({ p, s, y, patch }, i) => {
         const wide = 0.6 + 0.8 * Math.min(1.5, s.size);
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
-        sway[i] = p.sway;
-        thick[i] = p.wide / wide;
+        kind.setXYZW(i, p.sway, lookOf(p.look ?? 'blades').wide(p) / wide, i / list.length, p.density);
         this.reach = Math.max(this.reach, p.reach);
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);
         else this.tufts.set(k, [t]);
         this.root(t, terrain);
       });
-      mesh.geometry.setAttribute('aSway', new THREE.InstancedBufferAttribute(sway, 1));
-      mesh.geometry.setAttribute('aThick', new THREE.InstancedBufferAttribute(thick, 1));
       mesh.computeBoundingSphere();
       mesh.boundingSphere!.radius += 1; // it leans out of it
       this.fields.push(mesh);
@@ -761,7 +756,7 @@ export class Scenery {
   /** Draws what is far away in a simpler way. Call every frame before drawing; `lines` is the height of the picture in pixels. */
   simplify(camera: THREE.PerspectiveCamera, lines: number) {
     this.details.update(camera, lines, this.stale);
-    this.motion.simplify(camera.position, this.details.reach(BLADE), this.fields);
+    this.motion.simplify(camera.position, this.details.reach(1), this.fields);
   }
 
   clear() {
@@ -769,7 +764,7 @@ export class Scenery {
     this.stale.clear();
     for (const p of this.pieces) p.free();
     for (const m of this.group.children as THREE.Mesh[]) {
-      if (m.userData.own || (m instanceof THREE.InstancedMesh && m.material === this.grassMat)) m.geometry.dispose();
+      if (m.userData.own || m.userData.grass) m.geometry.dispose();
       if (m instanceof THREE.InstancedMesh) m.dispose();
     }
     this.group.clear();

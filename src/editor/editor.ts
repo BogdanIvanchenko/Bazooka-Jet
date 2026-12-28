@@ -7,7 +7,7 @@ import { Details } from '../detail';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, DEMO_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -18,7 +18,7 @@ import { bake, decodeAir } from '../bake';
 import { curvePoints, loopCurve } from '../curve';
 import { PATH, pathOutline, type PathDef } from '../paths';
 import { SKY, defaultSky, type SkyDef } from '../sky';
-import { DESIGN, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
+import { DESIGN, GRASS_LOOKS, LOOK_WIDE, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
 import { Coat } from '../coat';
@@ -46,6 +46,8 @@ import { HOUSE, HOUSE_NAMES, HOUSE_TYPES, defaultHouse } from '../houses';
 import { VEHICLE, VEHICLE_NAMES, VEHICLE_TYPES, defaultVehicle } from '../vehicles';
 import { ROAD, defaultRoad, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
+import { newId as newLevelId, shelf } from '../shelf';
+import type { Chosen } from '../gallery';
 import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, pieceOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
@@ -63,6 +65,10 @@ export interface EditorHost {
   /** Plays the level with everyone who is online. */
   onShare(level: LevelData): void;
   onExit(): void;
+  /** Opens the page with all levels. */
+  onLevels(): void;
+  /** Draws the editor once more and returns that as a small picture (data URL). */
+  photo(): string;
 }
 
 /** Height a new soft box hangs at, metres. */
@@ -73,9 +79,11 @@ const LANTERN_MAX = 3; // metres wide
 const FILTERS = ['All', 'Objects', 'Models', 'Houses', 'Vehicles', 'Trees', 'Effects'] as const;
 type Filter = (typeof FILTERS)[number];
 
+/** Which level of the gallery the draft belongs to. */
+const ID_STORE = 'voxel-shooter.editor.id';
+/** Before there was a gallery, the Save button kept one level here. */
+const OLD_KEPT_STORE = 'voxel-shooter.editor.saved';
 /** Where the browser remembers which groups of the panels are folded, and the filter. */
-/** What the Save button kept, next to the draft that is saved after every change. */
-const KEPT_STORE = 'voxel-shooter.editor.saved';
 const UI_STORE = 'voxel-shooter.editor.ui';
 /** Groups that start folded. */
 const FOLDED = ['Player camera', 'Weather', 'Sky', 'Water', 'Light', 'Fog', 'Picture'];
@@ -390,8 +398,11 @@ export class Editor {
   private readonly props = el('div');
   private readonly checks = el('div');
   private readonly stats = el('div', { className: 'dim' });
-  private readonly saveBtn = this.button('Save', () => this.keep(), 'Keep the level as it is now (Ctrl+S). Menu, Back to saved brings it back');
-  private kept: string | null = null;
+  private readonly saveBtn = this.button('Save', () => void this.keep(), 'Keep the level as it is now, in Levels (Ctrl+S). Menu, Back to saved brings it back');
+  private id = ''; // of this level in the gallery, also before it is there
+  private kept: string | null = null; // the level as the gallery has it
+  private untouched = ''; // the level as it was opened, if the gallery doesn't have it
+  private posing = false; // for a picture
   private readonly status = el('span', { id: 'ed-status', className: 'dim' });
   private readonly toastEl = el('div', { id: 'ed-toast' });
   private readonly boxEl = el('div', { id: 'ed-box' });
@@ -427,11 +438,10 @@ export class Editor {
       problem = `The autosaved level could not be opened: ${(e as Error).message}`;
     }
     this.setLevel(draft);
-    this.last = this.snapshot();
     problem ||= library.problem;
-    try {
-      this.kept = localStorage.getItem(KEPT_STORE);
-    } catch { /* storage is blocked */ }
+    if (draft === DEFAULT_LEVEL) this.untouched = JSON.stringify(this.level);
+    this.findKept();
+    this.last = this.snapshot();
     this.showSaved(JSON.stringify(this.level));
     if (problem) this.toast(problem, true);
   }
@@ -459,6 +469,7 @@ export class Editor {
   }
 
   open() {
+    this.illustrateSoon();
     this.active = true;
     this.root.visible = true;
     this.ui.classList.add('open');
@@ -566,7 +577,7 @@ export class Editor {
   }
 
   private snapshot(): string {
-    return JSON.stringify({ set: this.set, items: this.items.filter((i) => !isEmpty(i)), extras: this.extras, rules: this.rules });
+    return JSON.stringify({ id: this.id, set: this.set, items: this.items.filter((i) => !isEmpty(i)), extras: this.extras, rules: this.rules });
   }
 
   /** Call after every finished edit: records undo, saves and re-checks. */
@@ -595,13 +606,14 @@ export class Editor {
     if (s === undefined) return;
     to.push(this.last);
     this.last = s;
-    const d = JSON.parse(s) as { set: Settings; items: Item[]; extras: Extras; rules: EditRule[] };
+    const d = JSON.parse(s) as { id: string; set: Settings; items: Item[]; extras: Extras; rules: EditRule[] };
     this.set = d.set;
     this.rules = d.rules;
     this.items = d.items;
     this.setExtras(d.extras);
     const ids = new Set(d.items.map((i) => i.id));
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
+    if (d.id !== this.id) this.belong(d.id);
     this.save();
     this.refresh();
   }
@@ -619,19 +631,109 @@ export class Editor {
     return text;
   }
 
-  /** The Save button: keeps this version until the next time, whatever is changed after it. */
-  private keep() {
-    if (this.drag) return;
-    (document.activeElement as HTMLElement | null)?.blur(); // commits a half-typed field
-    const text = this.save();
+  /** At the start: which level of the gallery is this, and what does it have of it? */
+  private findKept() {
+    let old: string | null = null;
     try {
-      localStorage.setItem(KEPT_STORE, text);
-      this.kept = text;
-      this.showSaved(text);
-      this.toast(`“${this.set.name}” is saved in this browser`);
+      this.id = localStorage.getItem(ID_STORE) ?? '';
+      if (!this.id) old = localStorage.getItem(OLD_KEPT_STORE);
+    } catch { /* storage is blocked */ }
+    if (this.id) return this.belong(this.id);
+    const id = newLevelId();
+    if (!old) return this.belong(id, null);
+    // from before there was a gallery. With another name it is hardly the same level as the draft, which then mustn't take its place
+    void (async () => {
+      const d = parseLevel(JSON.parse(old)), same = d.name === this.set.name;
+      this.id = same ? id : newLevelId();
+      this.kept = same ? old : null;
+      await shelf.put({ id, name: d.name, at: Date.now(), arena: d.arena, picture: '' }, old);
+      this.belong(this.id, this.kept);
+    })().catch((e) => console.error('The saved level could not be put into the gallery:', e)); // it stays where it was
+  }
+
+  /** The draft is this level of the gallery from now on. `kept`: what that has of it, if it is known. */
+  private belong(id: string, kept?: string | null) {
+    this.id = id;
+    this.kept = kept ?? null;
+    try {
+      localStorage.setItem(ID_STORE, id);
+    } catch { /* then it is a new level the next time */ }
+    if (kept !== undefined) return;
+    shelf.level(id).then((text) => {
+      if (this.id !== id || this.kept !== null) return;
+      this.kept = text ?? null;
+      this.showSaved(JSON.stringify(this.level));
+    }, () => {});
+  }
+
+  /** The Save button: puts this version into the gallery, where it stays until the next time, whatever is changed after it. */
+  async keep(): Promise<boolean> {
+    if (this.drag) return false;
+    (document.activeElement as HTMLElement | null)?.blur(); // commits a half-typed field
+    const text = this.save(), { id } = this, { name, arena } = this.set;
+    try {
+      await shelf.put({ id, name, at: Date.now(), arena, picture: this.active ? this.photo() : (await shelf.list()).find((c) => c.id === id)?.picture ?? '' }, text);
     } catch {
       this.toast('This browser has no room for it. Use Menu, Export to save it as a file.', true);
+      return false;
     }
+    if (this.id === id) {
+      this.kept = text;
+      this.showSaved(JSON.stringify(this.level));
+    }
+    this.toast(`“${name}” is saved. Levels shows all of them`);
+    return true;
+  }
+
+  /** Imported levels, and those from before there was a gallery, have no picture until they are open here. */
+  private async illustrate() {
+    const { id } = this, card = (await shelf.list()).find((c) => c.id === id);
+    if (!card || card.picture || this.id !== id || !this.active || this.drag || JSON.stringify(this.level) !== this.kept) return;
+    await shelf.put({ ...card, picture: this.photo() }, this.kept);
+  }
+
+  /** A picture of the whole level, without what belongs to the editor. */
+  private photo(): string {
+    const { focus, dist, yaw, pitch, viewUntil, overCanvas, selected } = this, at = focus.clone();
+    this.posing = true;
+    try {
+      const wide = this.set.arena;
+      focus.set(0, this.host.level.terrain.at(0, 0), 0);
+      Object.assign(this, { dist: wide * 0.8 + 4, yaw: 0.6, pitch: 38, viewUntil: 0, overCanvas: false, selected: new Set() });
+      return this.host.photo();
+    } finally {
+      this.posing = false;
+      focus.copy(at);
+      Object.assign(this, { dist, yaw, pitch, viewUntil, overCanvas, selected });
+    }
+  }
+
+  /** What the gallery wants to know about the draft. */
+  get draft(): { id: string; name: string; unsaved: boolean } {
+    const now = JSON.stringify(this.level);
+    return { id: this.id, name: this.set.name, unsaved: now !== this.kept && now !== this.untouched };
+  }
+
+  private illustrateSoon() {
+    setTimeout(() => this.illustrate().catch(() => {}), 1500); // all of it is there by then
+  }
+
+  /** Opens a level from the gallery. */
+  openLevel({ data, id }: Chosen) {
+    this.replace(data, id ? `“${data.name}” is open` : `“${data.name}” is open, as a new level`, id ?? newLevelId(), !!id);
+    if (id) this.illustrateSoon();
+  }
+
+  /** The gallery renamed or deleted a level. */
+  galleryChanged(id: string, level: string | null, name?: string) {
+    if (id !== this.id) return;
+    const saved = JSON.stringify(this.level) === this.kept;
+    if (name) this.set.name = name;
+    this.kept = saved && level !== null ? JSON.stringify(this.level) : level;
+    this.untouched = '';
+    this.last = this.snapshot();
+    this.save();
+    if (this.active) this.refresh();
   }
 
   private showSaved(now: string) {
@@ -645,17 +747,21 @@ export class Editor {
     if (this.kept === null) return this.toast('Nothing is saved yet. The Save button keeps the level as it is.');
     try {
       const d = parseLevel(JSON.parse(this.kept));
-      this.replace(d, `Back to the saved “${d.name}”. Undo brings your changes back.`);
+      this.replace(d, `Back to the saved “${d.name}”. Undo brings your changes back.`, this.id, true);
     } catch (e) {
       this.toast(`The saved level can’t be opened: ${(e as Error).message}`, true);
     }
   }
 
-  /** Replaces the whole level as one undoable step. */
-  private replace(d: LevelData, message: string) {
+  /** Replaces the whole level as one undoable step. `id`: which level of the gallery it is; `kept`: it is as it is there. */
+  private replace(d: LevelData, message: string, id = newLevelId(), kept = false) {
     this.setPreset(null);
     this.setLevel(d);
+    const text = JSON.stringify(this.level);
+    this.belong(id, kept ? text : null);
+    this.untouched = kept ? '' : text;
     this.commit();
+    this.showSaved(text);
     this.toast(message);
   }
 
@@ -2120,11 +2226,18 @@ export class Editor {
     p.append(el('h3', {}, `${live ? '' : 'New '}${rock ? 'rocks' : 'grass'}`.replace(/^./, (c) => c.toUpperCase())));
     if (tool) this.choiceField(p, 'Brush', 'Shift erases too', ['Paint', 'Erase'], Number(this.erasing), (i) => (this.erasing = !!i));
     if (tool) this.rangeField(p, 'Brush size', 'Width of the brush', next.r * 2, 20, 0.5, 'm', (v) => (next.r = v / 2), false, 0.5);
+    const look = now.look ?? 'blades';
+    if (!rock) this.choiceField(p, 'Look', 'Straight blades, blades that bend over, or stacks of cubes', ['Straight blades', 'Jointed blades', 'Cubes'], GRASS_LOOKS.indexOf(look), (i) => [next, ...sel].forEach((q) => {
+      const was = q.look ?? 'blades', to = GRASS_LOOKS[i];
+      if (q.wide === LOOK_WIDE[was]) q.wide = LOOK_WIDE[to];
+      if (i) q.look = to;
+      else delete q.look;
+    }));
     this.percentField(p, 'Edge softness', 'How gradually it gets thinner towards the edge', now.soft, (v) => set({ soft: v }));
     const [lo, hi] = PATCH[`${kind}Density`], [small, big] = PATCH[`${kind}Size`];
     this.rangeField(p, 'Density', rock ? 'Rocks per square metre' : 'Tufts per square metre', now.density, hi, rock ? 0.05 : 0.5, '/m²', (v) => set({ density: v }), live, lo);
     this.rangeField(p, rock ? 'Size' : 'Height', '', now.size, big, 0.05, 'm', (v) => set({ size: v }), live, small);
-    if (!rock) this.rangeField(p, 'Thickness', 'Width of the blades', +(now.wide * 100).toFixed(1), PATCH.wide[1] * 100, 0.5, 'cm', (v) => set({ wide: v / 100 }), live, PATCH.wide[0] * 100);
+    if (!rock) this.rangeField(p, look === 'cubes' ? 'Cube size' : 'Thickness', look === 'cubes' ? 'Tall grass gets larger cubes by itself' : 'Width of the blades', +(now.wide * 100).toFixed(1), PATCH.wide[1] * 100, 0.5, 'cm', (v) => set({ wide: v / 100 }), live, PATCH.wide[0] * 100);
     this.percentField(p, 'Variation', 'How much their sizes differ', now.vary, (v) => set({ vary: v }));
     this.colorField(p, 'Dark colour', '', now.color, (c) => set({ color: c }));
     this.colorField(p, 'Light colour', '', now.color2, (c) => set({ color2: c }));
@@ -2668,7 +2781,7 @@ export class Editor {
     if (e.code === 'F2') return; // handled by the game
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { // also while typing
       e.preventDefault();
-      if (!e.repeat) this.keep();
+      if (!e.repeat) void this.keep();
       return;
     }
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
@@ -2885,6 +2998,11 @@ export class Editor {
       if (!w || !m.visible) continue;
       m.position.copy(this.handlePos(w, h));
       m.scale.setScalar(this.host.camera.position.distanceTo(m.position) * (h === handle ? 0.015 : 0.011));
+    }
+    if (this.posing) {
+      const things = new Set<THREE.Object3D>(this.items.filter((i) => i.kind !== 'spawn' && i.kind !== 'light').map((i) => this.objects.get(i.id)!));
+      for (const c of this.root.children) if (!things.has(c)) c.visible = false;
+      return;
     }
     this.topBtn.classList.toggle('active', this.pitch > 85);
     this.openBtn.classList.toggle('active', this.openTunnels);
@@ -4167,7 +4285,7 @@ export class Editor {
           ['Model editor', 'Build your own objects from simple shapes', () => this.build(null)],
           ['Configurator', 'Weapons, inventory, objects, characters, effects', () => this.configurator.open()],
         ]), this.nameInput,
-        this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
+        this.button('Levels', () => this.host.onLevels(), 'All your levels, and those that come with the game'),
         gap(), this.undoBtn, this.redoBtn, gap(),
         el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
