@@ -25,7 +25,7 @@ export const taps = new Float32Array(LOOK.taps);
 /** One step of quality: a level, and how many pixels are drawn per point of the window. */
 interface Step { level: Level; ratio: number }
 /** Roughly the time a frame takes the graphics card, compared with others: measured in a village at night, with 8 lamps. */
-const COST: Record<Level, number> = { low: 0.5, medium: 0.68, high: 1 };
+const COST: Record<Level, number> = { low: 0.58, medium: 0.72, high: 1 };
 const cost = (s: Step) => COST[s.level] * (0.65 + 0.35 * s.ratio * s.ratio);
 
 const LOOKING = 700; // milliseconds between two decisions

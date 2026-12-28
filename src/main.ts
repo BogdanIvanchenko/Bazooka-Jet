@@ -1,7 +1,6 @@
 import * as THREE from 'three';
-import { bedrock, cut } from './cutaway';
+import { Holes, bedrock, cut, treeCut } from './cutaway';
 import { Felling } from './felling';
-import { treeCut } from './tree';
 import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setQuality, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
 import { CraftPart, CraftPiece, VehiclePiece } from './placed';
@@ -47,6 +46,7 @@ let shadowReach = 22;
 const lighting = new Lighting(scene);
 const stillShadows = new StillShadows(renderer, scene);
 const post = new Post(renderer);
+const holes = new Holes(renderer, scene, camera);
 const muzzleLight = new THREE.PointLight(0xffb050, 0, 7, 1.5);
 scene.add(muzzleLight, bedrock);
 
@@ -114,7 +114,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -543,6 +543,7 @@ function setMode(m: Mode) {
   felling.clear();
   cut.r.value = cut.cap.value = treeCut.r.value = 0;
   bedrock.visible = false;
+  holes.set();
   mode = m;
   const edit = m === 'edit';
   document.body.classList.toggle('editing', edit);
@@ -553,7 +554,10 @@ function setMode(m: Mode) {
   muzzleLight.intensity = 0;
   for (const o of [cross, aimLine.mesh, player.root]) o.visible = !edit;
   reloadRing.visible = nadeArc.mesh.visible = nadeRing.mesh.visible = false;
-  if (!edit) renderer.domElement.style.cursor = '';
+  if (!edit) {
+    renderer.domElement.style.cursor = '';
+    level.scenery.shown = true; // the editor hides it while tunnels are open there
+  }
   showLook();
 }
 
@@ -930,6 +934,7 @@ function updateCut(dt: number, pos: THREE.Vector3) {
   cut.cap.value = Number(cut.r.value > 0 && (inTunnel || !level.terrain.solid(camera.position)));
   bedrock.visible = cut.cap.value > 0;
   cut.at.value.copy(pos).y += 1;
+  holes.update(dt, lighting.pools, post.scene);
 }
 
 /** The ground under the mouse, from above, whatever stands in between. It doesn't jump when the mouse crosses the leaves of a tree. */

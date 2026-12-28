@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG, onConfig } from './config';
-import { cut, cutaway } from './cutaway';
+import { cutaway, treeCut } from './cutaway';
 import { bounced } from './light';
 import { AIR } from './grass';
 import { noise } from './paint';
@@ -281,9 +281,6 @@ function dense(cells: Map<number, number>, v: number): TreeShape {
   }
   return { nx, ny, nz, cells: out, voxel: v, x: -lo[0] * v, y: -lo[1] * v, z: -lo[2] * v };
 }
-
-/** Trees between the camera and the player are drawn with a hole in them, like `cut` does it for tunnels. */
-export const treeCut = { at: cut.at, y: { value: 0 }, r: { value: 0 } };
 
 /** How strongly all trees answer to the wind. */
 const wind = { value: 1 };

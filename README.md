@@ -368,6 +368,10 @@ exported level to change it.
 - **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
   replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
   mist and haze and grades the picture. The moods are `MOODS` in `src/leveldata.ts`.
+- **Visible things first**: `src/depthfirst.ts` draws ground, houses, walls and other massive things once without colour before the scene, so the graphics card
+  works out light only for what one sees. No lamp is ever left out, and what is behind the camera still lights and casts shadows. The other half is in `src/cutaway.ts`: the shader
+  that cuts holes for tunnels, roofs and trees keeps the card from skipping hidden pixels, so things only have it while something is cut open (`HOLES`). `Holes` makes these
+  shaders in the background after a level starts. In a village at night this halves the work of the graphics card.
 - **Still shadows**: `src/stillshadow.ts` keeps the shadow maps of what stands still, copies them and draws only what moves on top. It sees by itself
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.

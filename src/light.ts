@@ -457,6 +457,10 @@ export class Lighting {
   private readonly sky = new THREE.HemisphereLight(0xb8cce8, 0x3a3430, 2.1);
   private readonly slots: Slot[] = [];
   private readonly lanternSlots: Slot[] = [];
+  /** How many lights cast shadows. Another number means other shaders. */
+  get pools() {
+    return `${this.slots.length} ${this.lanternSlots.length}`;
+  }
   private shown: PlacedBox[] = [];
   private readonly bodies = new THREE.Group();
   private readonly right = new THREE.Vector3();

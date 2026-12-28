@@ -4,6 +4,7 @@ import type { LightingDef, WaterDef } from './leveldata';
 import { LAMPS, hazeLamps } from './light';
 import { Blur, type Sharp } from './blur';
 import { Bounce } from './bounce';
+import { DepthFirst } from './depthfirst';
 import { DEPTH, NOISE, NORMAL, pass } from './pass';
 import { LOOK } from './quality';
 import { Water } from './water';
@@ -18,7 +19,9 @@ const LEVELS = 6;
 export class Post {
   private readonly quad = new FullScreenQuad();
   private readonly size = new THREE.Vector2();
-  private readonly scene: THREE.WebGLRenderTarget;
+  /** What the scene is drawn into. */
+  readonly scene: THREE.WebGLRenderTarget;
+  readonly depthFirst: DepthFirst;
   private readonly ao: THREE.WebGLRenderTarget[];
   private readonly down: THREE.WebGLRenderTarget[];
   private readonly upward: THREE.WebGLRenderTarget[];
@@ -225,6 +228,7 @@ export class Post {
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const target = (o: THREE.RenderTargetOptions = {}) => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, ...o });
+    this.depthFirst = new DepthFirst(renderer);
     this.scene = target({ samples: 4, depthBuffer: true, depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType) });
     this.ao = [target(), target()];
     this.fog = [target(), target()];
@@ -288,7 +292,7 @@ export class Post {
       camera.layers.set(0);
     }
     r.setRenderTarget(this.scene);
-    r.render(scene, camera);
+    this.depthFirst.render(scene, camera);
     const depth = this.scene.depthTexture, out = this.outMat.uniforms;
     let picture = this.scene;
     if (water) {
