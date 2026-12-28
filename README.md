@@ -372,6 +372,10 @@ exported level to change it.
   works out light only for what one sees. No lamp is ever left out, and what is behind the camera still lights and casts shadows. The other half is in `src/cutaway.ts`: the shader
   that cuts holes for tunnels, roofs and trees keeps the card from skipping hidden pixels, so things only have it while something is cut open (`HOLES`). `Holes` makes these
   shaders in the background after a level starts. In a village at night this halves the work of the graphics card.
+- **Blasts without a stop**: when something breaks, its voxels are gone at once, for bullets, players and everybody else. What is drawn follows: the meshes of walls and
+  ground one frame later, those of houses, trees, cars and roads within `MESH_TIME` milliseconds per frame (`src/scenery.ts`), and a tree or pole starts to fall in the
+  frames after that, one per frame. `Sheet` in `src/voxel.ts` collects the faces of all voxel things in arrays that are used again. `Level.rehearse` breaks one thing of
+  each kind when a level starts and puts it back, so that the browser has made that code fast before the first grenade.
 - **Still shadows**: `src/stillshadow.ts` keeps the shadow maps of what stands still, copies them and draws only what moves on top. It sees by itself
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.

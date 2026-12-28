@@ -8,7 +8,8 @@ import { turfTexture } from './ground';
 import { applyPaint } from './paint';
 import { Flow } from './flow';
 import { Banks, Spray } from './foam';
-import { MoverPiece } from './placed';
+import type { VoxelPiece } from './piece';
+import { Fragile, MoverPiece, VehiclePiece } from './placed';
 import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
@@ -18,6 +19,8 @@ import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
 import { cutaway } from './cutaway';
 import { Door, type DoorState } from './door';
+
+const rehearsed = new Set<unknown>(); // kinds of things that broke before, see rehearse()
 
 /** Walls lower than this get no glowing trim. */
 const TRIM_MIN_HEIGHT = 0.6;
@@ -102,6 +105,7 @@ export class Level {
   /** The ground that is drawn: `terrain`, or the same with its tunnels cut open (editor). */
   view!: Terrain;
   private terrainHit = false;
+  private groundOld = false; // its mesh is not up to date
   /** Water that flows from the water blocks. */
   readonly flow: Flow;
   /** Edges of the level's water, with foam and drops. */
@@ -283,7 +287,7 @@ export class Level {
     this.floor.uniforms.uPlain.value = Number(!!def.ground);
     this.view = openTunnels ? t.opened() : t;
     this.ground.sync(this.view, !this.data.border);
-    this.terrainHit = false;
+    this.terrainHit = this.groundOld = false;
 
     this.solids = [];
     if (!this.data.border) return;
@@ -480,10 +484,30 @@ export class Level {
     this.terrain.restore();
     this.scenery.build(this.data, this.terrain);
     this.ground.sync(this.terrain, !this.data.border);
-    this.terrainHit = false;
+    this.terrainHit = this.groundOld = false;
     this.buildWalls();
     this.spawnTargets();
     this.runWater();
+  }
+
+  /**
+   * Breaks one thing of each kind a few times. The browser makes code fast only once it ran for a while, and
+   * that would be in the middle of the first explosion. Call `reset` afterwards.
+   */
+  rehearse() {
+    const kinds = new Map(this.scenery.pieces.map((p): [unknown, VoxelPiece] => [p.constructor, p])), out: RemovedVoxel[] = [];
+    for (const k of rehearsed) kinds.delete(k);
+    for (let seed = 1; seed <= 4; seed++) for (const [kind, p] of kinds) {
+      rehearsed.add(kind);
+      if (!p.alive) continue;
+      if (p.wait < Infinity) p.wait = 0;
+      const c = p.box.getCenter(new THREE.Vector3()).setY(p.box.min.y + 1);
+      if (p instanceof Fragile) p.hurt(c, p.maxHp / 5, seed, out);
+      if (p instanceof VehiclePiece) p.burn(out);
+      this.damageStatic(c, 1.9, seed, out);
+      this.settle();
+      this.settle(); // the meshes follow one frame later
+    }
   }
 
   // ---------- damage to walls and ground ----------
@@ -530,11 +554,14 @@ export class Level {
     const fallen = this.terrain.fallen.splice(0);
     this.scenery.settle(this.terrain, fallen);
     for (const w of this.walls) {
+      if (w.loose) w.collapse(fallen);
       if (!w.dirty) continue;
-      w.collapse(fallen);
-      w.rebuild();
+      // holes are drawn one frame later: there is enough to do in the one in which something breaks
+      if (w.late) w.rebuild();
+      w.late = !w.late;
     }
-    if (this.terrainHit) this.ground.follow(this.terrain, !this.data.border);
+    if (this.groundOld) this.ground.follow(this.terrain, !this.data.border);
+    this.groundOld = this.terrainHit;
     this.terrainHit = false;
     const broke = this.terrain.takeBroken();
     if (broke) this.scenery.uproot(broke, this.terrain);

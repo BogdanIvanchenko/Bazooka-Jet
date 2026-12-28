@@ -4,7 +4,7 @@ import { tone, rgbOf } from './model';
 import type { PathDef } from './paths';
 import { VoxelPiece } from './piece';
 import type { Terrain } from './terrain';
-import { hash3, type RemovedVoxel } from './voxel';
+import { LINEAR, hash3, sheet, type RemovedVoxel } from './voxel';
 
 /** A road along the smooth curve through its points. */
 export interface RoadDef {
@@ -178,55 +178,75 @@ export class RoadPiece extends VoxelPiece {
 
   /** Sides of the same colour next to each other are drawn as one. */
   geometry(): THREE.BufferGeometry {
-    const { nx, ny, nz } = this, s = V, pos: number[] = [], nor: number[] = [], col: number[] = [], ind: number[] = [], c = new THREE.Color();
-    const quad = (p: number[], n: [number, number, number], rgb: number, shade: number) => {
-      const v = pos.length / 3;
-      c.setHex(rgb);
-      for (let i = 0; i < 12; i += 3) {
-        pos.push(p[i] * s, p[i + 1] * s, p[i + 2] * s);
-        nor.push(...n);
-        col.push(c.r * shade, c.g * shade, c.b * shade);
+    const { nx, ny, nz, cells } = this, s = V, area = nx * nz;
+    sheet.clear();
+    /** One side: from corner a to b, c and d. */
+    const quad = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, dx: number, dy: number, dz: number, n0: number, n1: number, n2: number, rgb: number, shade: number) => {
+      sheet.room(1);
+      const { pos, nor, col, ind } = sheet, v = sheet.count, r = LINEAR[(rgb >> 16) & 255] * shade, g = LINEAR[(rgb >> 8) & 255] * shade, b = LINEAR[rgb & 255] * shade;
+      let i = 3 * v;
+      pos[i] = ax * s;
+      pos[i + 1] = ay * s;
+      pos[i + 2] = az * s;
+      pos[i + 3] = bx * s;
+      pos[i + 4] = by * s;
+      pos[i + 5] = bz * s;
+      pos[i + 6] = cx * s;
+      pos[i + 7] = cy * s;
+      pos[i + 8] = cz * s;
+      pos[i + 9] = dx * s;
+      pos[i + 10] = dy * s;
+      pos[i + 11] = dz * s;
+      for (const end = i + 12; i < end; i += 3) {
+        nor[i] = n0;
+        nor[i + 1] = n1;
+        nor[i + 2] = n2;
+        col[i] = r;
+        col[i + 1] = g;
+        col[i + 2] = b;
       }
-      ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
+      i = 1.5 * v;
+      ind[i] = ind[i + 3] = v;
+      ind[i + 1] = v + 1;
+      ind[i + 2] = ind[i + 4] = v + 2;
+      ind[i + 5] = v + 3;
+      sheet.count += 4;
     };
     for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) for (let x = 0; x < nx; ) {
-      if (!this.filled(x, y, z) || this.solid(x, y + 1, z)) {
+      const row = nx * (z + nz * y), up = y < ny - 1 ? area : 0, rgb = cells[row + x] & 0xffffff;
+      if (!cells[row + x] || (up && cells[row + x + up])) {
         x++;
         continue;
       }
-      const from = x, rgb = this.colorAt(x, y, z);
-      while (x < nx && this.filled(x, y, z) && !this.solid(x, y + 1, z) && this.colorAt(x, y, z) === rgb) x++;
-      quad([from, y + 1, z + 1, x, y + 1, z + 1, x, y + 1, z, from, y + 1, z], [0, 1, 0], rgb, 1);
+      const from = x;
+      while (x < nx && cells[row + x] && !(up && cells[row + x + up]) && (cells[row + x] & 0xffffff) === rgb) x++;
+      quad(from, y + 1, z + 1, x, y + 1, z + 1, x, y + 1, z, from, y + 1, z, 0, 1, 0, rgb, 1);
     }
     for (let y = 0; y < ny; y++) for (const d of [-1, 1]) {
       for (let z = 0; z < nz; z++) for (let x = 0; x < nx; ) {
-        const open = (i: number) => this.filled(i, y, z) && !this.solid(i, y, z + d);
-        if (!open(x)) {
+        const row = nx * (z + nz * y), by = z + d >= 0 && z + d < nz ? d * nx : 0, rgb = cells[row + x] & 0xffffff;
+        if (!cells[row + x] || (by && cells[row + x + by])) {
           x++;
           continue;
         }
-        const from = x, rgb = this.colorAt(x, y, z), f = z + Number(d > 0);
-        while (x < nx && open(x) && this.colorAt(x, y, z) === rgb) x++;
-        quad(d > 0 ? [from, y, f, x, y, f, x, y + 1, f, from, y + 1, f] : [x, y, f, from, y, f, from, y + 1, f, x, y + 1, f], [0, 0, d], rgb, 0.9);
+        const from = x, f = z + Number(d > 0);
+        while (x < nx && cells[row + x] && !(by && cells[row + x + by]) && (cells[row + x] & 0xffffff) === rgb) x++;
+        if (d > 0) quad(from, y, f, x, y, f, x, y + 1, f, from, y + 1, f, 0, 0, d, rgb, 0.9);
+        else quad(x, y, f, from, y, f, from, y + 1, f, x, y + 1, f, 0, 0, d, rgb, 0.9);
       }
       for (let x = 0; x < nx; x++) for (let z = 0; z < nz; ) {
-        const open = (i: number) => this.filled(x, y, i) && !this.solid(x + d, y, i);
-        if (!open(z)) {
+        const row = x + area * y, by = x + d >= 0 && x + d < nx ? d : 0, rgb = cells[row + nx * z] & 0xffffff;
+        if (!cells[row + nx * z] || (by && cells[row + nx * z + by])) {
           z++;
           continue;
         }
-        const from = z, rgb = this.colorAt(x, y, z), f = x + Number(d > 0);
-        while (z < nz && open(z) && this.colorAt(x, y, z) === rgb) z++;
-        quad(d > 0 ? [f, y, z, f, y, from, f, y + 1, from, f, y + 1, z] : [f, y, from, f, y, z, f, y + 1, z, f, y + 1, from], [d, 0, 0], rgb, 0.9);
+        const from = z, f = x + Number(d > 0);
+        while (z < nz && cells[row + nx * z] && !(by && cells[row + nx * z + by]) && (cells[row + nx * z] & 0xffffff) === rgb) z++;
+        if (d > 0) quad(f, y, z, f, y, from, f, y + 1, from, f, y + 1, z, d, 0, 0, rgb, 0.9);
+        else quad(f, y, from, f, y, z, f, y + 1, z, f, y + 1, from, d, 0, 0, rgb, 0.9);
       }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.setIndex(ind);
-    geo.computeBoundingSphere();
-    return geo;
+    return sheet.geometry(false);
   }
 
   /** Every column lies on the ground below it. */

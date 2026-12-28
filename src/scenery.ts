@@ -30,6 +30,7 @@ export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'pole
 const TILE = 4; // metres
 const ROCKS = 10; // different rocks per patch and size
 
+const MESH_TIME = 3.5; // milliseconds per frame for meshes of what broke
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
 const BLOW = 0.6; // metres: hits on a trunk this close to each other add up
@@ -119,27 +120,23 @@ export class TreePiece extends VoxelPiece {
       this.empty(x, h, z);
     }
     // branches and leaves go with the part of the trunk that is closer along the wood
-    const side = new Uint8Array(cells.length), queue: number[] = [];
-    let tall = 0;
-    for (let i = 0; i < cells.length; i++) if (this.cells[i] && !(this.cells[i] & SOFT)) {
+    const now = this.cells, side = new Uint8Array(now.length), queue = new Uint32Array(now.length), top = area * (ny - 1);
+    let tall = 0, n = 0;
+    for (let i = 0; i < now.length; i++) if (now[i] && !(now[i] & SOFT)) {
       const h = Math.floor(i / area);
       side[i] = h > y ? 2 : 1;
       if (h > y) tall = h - y;
-      queue.push(i);
+      queue[n++] = i;
     }
     if (tall * v < 0.4) return; // only crumbs
-    for (let q = 0; q < queue.length; q++) {
-      const i = queue[q], x = i % nx, z = Math.floor(i / nx) % nz, h = Math.floor(i / area), go = (j: number) => {
-        if (!this.cells[j] || side[j]) return;
-        side[j] = side[i];
-        queue.push(j);
-      };
-      if (x) go(i - 1);
-      if (x < nx - 1) go(i + 1);
-      if (z) go(i - nx);
-      if (z < nz - 1) go(i + nx);
-      if (h) go(i - area);
-      if (h < ny - 1) go(i + area);
+    for (let q = 0; q < n; q++) {
+      const i = queue[q], x = i % nx, z = ((i / nx) | 0) % nz, k = side[i];
+      if (x && now[i - 1] && !side[i - 1]) side[(queue[n++] = i - 1)] = k;
+      if (x < nx - 1 && now[i + 1] && !side[i + 1]) side[(queue[n++] = i + 1)] = k;
+      if (z && now[i - nx] && !side[i - nx]) side[(queue[n++] = i - nx)] = k;
+      if (z < nz - 1 && now[i + nx] && !side[i + nx]) side[(queue[n++] = i + nx)] = k;
+      if (i >= area && now[i - area] && !side[i - area]) side[(queue[n++] = i - area)] = k;
+      if (i < top && now[i + area] && !side[i + area]) side[(queue[n++] = i + area)] = k;
     }
     this.fell((i) => side[i] === 2, y, seed);
   }
@@ -164,7 +161,10 @@ export class TreePiece extends VoxelPiece {
     // and to the side where its crown is heavier
     dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
     if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
-    this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => (this.wait = 0) });
+    this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => {
+      this.wait = 0;
+      this.rush = true; // the part that falls is drawn from now on
+    } });
     this.wait = Infinity;
   }
 
@@ -642,7 +642,11 @@ export class Scenery {
   private stacks: { p: CraftBlock | CraftPiece; on: VoxelPiece[]; key: number }[] = [];
   private readonly stackKey = (on: VoxelPiece[]) => on.reduce((n, q) => n + (q.alive ? q.changes : 1e7), 0);
 
-  /** Once per frame: lets loose pieces fall and brings the meshes in line. */
+  /** What broke and isn't drawn like that yet. */
+  private readonly stale = new Set<VoxelPiece>();
+  private late = false; // it waits for the next frame
+
+  /** Once per frame: lets loose pieces fall and brings the meshes in line, which may take a few frames. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
     for (const g of this.glowing) {
       if (g.p.alive && g.changes === g.p.changes) continue;
@@ -660,6 +664,7 @@ export class Scenery {
       s.p.shaken = true;
     }
     const now = performance.now() / 1000;
+    let broke = false;
     for (const p of this.pieces) {
       if (p instanceof MoverPiece) p.watch();
       if (!p.alive || !(p.dirty || p.shaken)) continue;
@@ -675,27 +680,47 @@ export class Scenery {
       }
       if (!p.dirty) continue;
       p.dirty = false;
-      if (p.glass) {
-        if (p.glass.userData.own) p.glass.geometry.dispose();
-        p.glass.geometry = p.glassGeometry()!;
-        p.glass.userData.own = true;
-      }
-      if (p.patch()) {
-        p.mesh!.visible = p.alive;
-        continue;
-      }
-      if (p.slot && !p.mesh) { // from now on it is drawn on its own
-        p.slot.mesh.setMatrixAt(p.slot.i, NONE);
-        p.slot.mesh.instanceMatrix.needsUpdate = true;
-      }
-      if (!p.mesh) this.show(p, p.geometry());
-      else {
-        if (p.mesh.userData.own) p.mesh.geometry.dispose();
-        p.mesh.geometry = p.geometry();
-      }
-      p.mesh!.userData.own = true;
-      p.mesh!.visible = p.alive;
+      p.rush ||= !p.alive;
+      p.cracks = true;
+      this.stale.add(p);
+      broke = true;
     }
+    // when something breaks there is enough to do, so its mesh follows in the next frame
+    this.late = broke && !this.late;
+    const until = performance.now() + MESH_TIME;
+    let first = !this.late;
+    for (const p of this.stale) {
+      if (!p.rush && !first && (this.late || performance.now() > until)) continue;
+      first = false;
+      this.redraw(p, p.rush ? Infinity : until);
+      if (p.behind) continue;
+      this.stale.delete(p);
+      p.rush = false;
+    }
+  }
+
+  private redraw(p: VoxelPiece, until: number) {
+    if (p.glass && p.cracks) {
+      p.cracks = false;
+      if (p.glass.userData.own) p.glass.geometry.dispose();
+      p.glass.geometry = p.glassGeometry()!;
+      p.glass.userData.own = true;
+    }
+    if (p.patch(until)) {
+      p.mesh!.visible = p.alive;
+      return;
+    }
+    if (p.slot && !p.mesh) { // from now on it is drawn on its own
+      p.slot.mesh.setMatrixAt(p.slot.i, NONE);
+      p.slot.mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (!p.mesh) this.show(p, p.geometry());
+    else {
+      if (p.mesh.userData.own) p.mesh.geometry.dispose();
+      p.mesh.geometry = p.geometry();
+    }
+    p.mesh!.userData.own = true;
+    p.mesh!.visible = p.alive;
   }
 
   raycast(o: THREE.Vector3, d: THREE.Vector3, max: number): { t: number; piece: VoxelPiece } | null {
@@ -749,6 +774,7 @@ export class Scenery {
   }
 
   clear() {
+    this.stale.clear();
     for (const p of this.pieces) p.free();
     for (const m of this.group.children as THREE.Mesh[]) {
       if (m.userData.own || (m instanceof THREE.InstancedMesh && m.material === this.grassMat)) m.geometry.dispose();

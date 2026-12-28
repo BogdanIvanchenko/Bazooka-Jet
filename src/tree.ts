@@ -311,13 +311,24 @@ function swaying<T extends THREE.Material>(mat: T): T {
 export const treeMat = cutaway(swaying(new THREE.MeshLambertMaterial({ vertexColors: true })), 'tree', treeCut);
 export const treeShadow = swaying(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
 
+const bends = new WeakMap<TreeShape, { high: Float64Array; wide: Float64Array }>();
 /** Tells the vertices of a tree how much they move. */
 export function addSway(geo: THREE.BufferGeometry, s: TreeShape, sway: number): THREE.BufferGeometry {
-  const p = geo.getAttribute('position'), out = new Float32Array(p.count * 2), tall = s.ny * s.voxel - s.y, wide = (Math.max(s.nx, s.nz) * s.voxel) / 2, big = Math.min(2, tall / 4);
-  for (let i = 0; i < p.count; i++) {
-    const h = Math.max(0, (p.getY(i) - s.y) / tall);
-    out[i * 2] = sway * h ** 1.6 * big;
-    out[i * 2 + 1] = sway * h ** 0.5 * Math.min(1, Math.hypot(p.getX(i) - s.x, p.getZ(i) - s.z) / wide) ** 1.3 * big;
+  const p = geo.getAttribute('position').array, n = p.length / 3, out = new Float32Array(n * 2), v = s.voxel, big = Math.min(2, (s.ny * v - s.y) / 4), w = s.nx + 1;
+  let m = bends.get(s);
+  if (!m) bends.set(s, (m = { high: new Float64Array((s.ny + 1) * 2).fill(NaN), wide: new Float64Array(w * (s.nz + 1)).fill(NaN) }));
+  const { high, wide } = m;
+  for (let i = 0; i < n; i++) {
+    // all corners are on the grid, so each height and distance is worked out only once
+    const x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2], h = 2 * Math.round(y / v), k = Math.round(x / v) + w * Math.round(z / v);
+    if (Number.isNaN(high[h])) {
+      const up = Math.max(0, (y - s.y) / (s.ny * v - s.y));
+      high[h] = up ** 1.6;
+      high[h + 1] = up ** 0.5;
+    }
+    if (Number.isNaN(wide[k])) wide[k] = Math.min(1, Math.hypot(x - s.x, z - s.z) / ((Math.max(s.nx, s.nz) * v) / 2)) ** 1.3;
+    out[i * 2] = sway * high[h] * big;
+    out[i * 2 + 1] = sway * high[h + 1] * wide[k] * big;
   }
   geo.setAttribute('aSway', new THREE.BufferAttribute(out, 2));
   return geo;

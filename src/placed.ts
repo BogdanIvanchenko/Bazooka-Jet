@@ -234,19 +234,27 @@ export class VehiclePiece extends Fragile {
 
   /** Only a black, rusty wreck is left, without its windows. */
   burn(out?: RemovedVoxel[]) {
-    this.burnt = true;
     const { nx, nz } = this, cells = this.cells.slice(), seed = this.id;
     for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      if (!c) continue;
-      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz)), soft = (s: number) => hash3((x + hash3(y >> 1, z >> 1, 7, seed) * s) >> s, (y + hash3(x >> 1, z >> 1, 8, seed) * s) >> s, (z + hash3(x >> 1, y >> 1, 9, seed) * s) >> s, seed + s), rust = Math.min(1, Math.max(0, (0.45 * soft(3) + 0.3 * soft(1) + 0.25 * hash3(x, y, z, seed + 9) - 0.42) * 3.2));
-      if (c & GLASS || hash3(x, y, z, seed) < 0.03) {
-        out?.push(this.removedAt(x, y, z));
-        cells[i] = 0;
-      } else cells[i] = tone(blend(c & 0xffffff, blend(0x1b1a1d, 0x40302a, rust), 0.94), 0.75 + 0.4 * hash3(x, y, z, 3));
+      if (!cells[i]) continue;
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      if (!(cells[i] & GLASS) && hash3(x, y, z, seed) >= 0.03) continue;
+      out?.push(this.removedAt(x, y, z));
+      cells[i] = 0;
     }
+    this.burnt = true;
     this.cells = cells;
     this.redraw();
+  }
+  /** What burnt is only worked out where one sees it. */
+  colorAt(x: number, y: number, z: number): number {
+    const c = super.colorAt(x, y, z), seed = this.id;
+    if (!this.burnt) return c;
+    // patches of rust, with frayed edges
+    const X = hash3(y >> 1, z >> 1, 7, seed), Y = hash3(x >> 1, z >> 1, 8, seed), Z = hash3(x >> 1, y >> 1, 9, seed);
+    const large = hash3((x + X * 3) >> 3, (y + Y * 3) >> 3, (z + Z * 3) >> 3, seed + 3), small = hash3((x + X) >> 1, (y + Y) >> 1, (z + Z) >> 1, seed + 1);
+    const rust = Math.min(1, Math.max(0, (0.45 * large + 0.3 * small + 0.25 * hash3(x, y, z, seed + 9) - 0.42) * 3.2));
+    return tone(blend(c, blend(0x1b1a1d, 0x40302a, rust), 0.94), 0.75 + 0.4 * hash3(x, y, z, 3)) & 0xffffff;
   }
 
   /** The largest part of it stays, as long as there is ground below its wheels. */
@@ -299,7 +307,10 @@ export class PolePiece extends Fragile {
     const dir = new THREE.Vector3(this.foot.x - from.x, 0, this.foot.z - from.z), a = hash3(1, 2, 3, seed) * 2 * Math.PI;
     if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
     this.wait = Infinity; // it is still drawn whole until the other part is ready
-    this.felled.push({ shape: { ...this.model, cells }, origin: o.clone(), sway: 0, at: new THREE.Vector3(this.foot.x, o.y + layer * v, this.foot.z), dir: dir.normalize(), ready: () => (this.wait = 0) });
+    this.felled.push({ shape: { ...this.model, cells }, origin: o.clone(), sway: 0, at: new THREE.Vector3(this.foot.x, o.y + layer * v, this.foot.z), dir: dir.normalize(), ready: () => {
+      this.wait = 0;
+      this.rush = true;
+    } });
   }
 
   settle(terrain: Terrain, out: RemovedVoxel[]) {

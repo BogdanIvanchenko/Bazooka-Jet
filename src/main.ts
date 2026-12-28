@@ -114,7 +114,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -611,6 +611,7 @@ function startLevel(data: LevelData) {
   follow.on = level.data.camera.behind;
   showLook();
   setView();
+  if (mode !== 'edit') level.rehearse();
   resetLevel();
 }
 

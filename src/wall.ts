@@ -144,6 +144,7 @@ export class VoxelWall extends VoxelGrid {
       this.restDirty = true;
     }
     c[VoxelWall.local(x, y, z)] = 0;
+    this.loose = true;
     // faces of the neighbours show now, also across chunk borders
     for (let b = y - 1; b <= y + 1; b += 2)
       for (let k = z - 1; k <= z + 1; k += 2)
@@ -152,6 +153,10 @@ export class VoxelWall extends VoxelGrid {
     this.dirtyChunks.add(i);
   }
 
+  /** Voxels are gone since the last `collapse`. */
+  loose = false;
+  /** Its mesh waits since the last frame. */
+  late = false;
   get dirty(): boolean {
     return this.dirtyChunks.size > 0;
   }
@@ -213,6 +218,7 @@ export class VoxelWall extends VoxelGrid {
                   this.empty(x, y, z);
                 }
         }
+    this.loose = false;
   }
 
   /** Brings the meshes in line with the voxels. They are made for the place where it was built. */

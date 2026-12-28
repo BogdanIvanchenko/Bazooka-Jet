@@ -4,28 +4,35 @@ import { CLEAR, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
 
+let spare = new Uint32Array(0);
+/** Room for `n` numbers, which the next one who asks gets too. */
+function scratch(n: number): Uint32Array {
+  if (spare.length < n) spare = new Uint32Array(n);
+  return spare;
+}
+
+/** In which block each side of a voxel is, of meshes that several pieces share. */
+const blocksOf = new WeakMap<THREE.BufferAttribute | THREE.InterleavedBufferAttribute, Uint32Array>();
+
 /** Which voxels hang together: each has the number of its lump, from 1. */
 export function lumps(cells: Uint32Array, nx: number, ny: number, nz: number): { of: Uint32Array; sizes: number[] } {
-  const of = new Uint32Array(cells.length), sizes = [0], area = nx * nz, queue: number[] = [];
+  const of = new Uint32Array(cells.length), sizes = [0], area = nx * nz, top = area * (ny - 1), queue = scratch(cells.length);
   for (let i = 0; i < cells.length; i++) {
     if (!cells[i] || of[i]) continue;
-    const no = sizes.length, visit = (k: number) => {
-      if (!cells[k] || of[k]) return;
-      of[k] = no;
-      queue.push(k);
-    };
-    queue.length = 0;
-    visit(i);
-    for (let q = 0; q < queue.length; q++) {
-      const j = queue[q], x = j % nx, z = Math.floor(j / nx) % nz;
-      if (x) visit(j - 1);
-      if (x < nx - 1) visit(j + 1);
-      if (z) visit(j - nx);
-      if (z < nz - 1) visit(j + nx);
-      if (j >= area) visit(j - area);
-      if (j < area * (ny - 1)) visit(j + area);
+    const no = sizes.length;
+    let n = 1;
+    queue[0] = i;
+    of[i] = no;
+    for (let q = 0; q < n; q++) {
+      const j = queue[q], x = j % nx, z = ((j / nx) | 0) % nz;
+      if (x && cells[j - 1] && !of[j - 1]) of[(queue[n++] = j - 1)] = no;
+      if (x < nx - 1 && cells[j + 1] && !of[j + 1]) of[(queue[n++] = j + 1)] = no;
+      if (z && cells[j - nx] && !of[j - nx]) of[(queue[n++] = j - nx)] = no;
+      if (z < nz - 1 && cells[j + nx] && !of[j + nx]) of[(queue[n++] = j + nx)] = no;
+      if (j >= area && cells[j - area] && !of[j - area]) of[(queue[n++] = j - area)] = no;
+      if (j < top && cells[j + area] && !of[j + area]) of[(queue[n++] = j + area)] = no;
     }
-    sizes.push(queue.length);
+    sizes.push(n);
   }
   return { of, sizes };
 }
@@ -41,6 +48,7 @@ export class VoxelPiece extends VoxelGrid {
   shaken = false; // the ground near it broke
   through = false; // characters walk through it
   wait = 0; // seconds of performance.now(): it isn't worked out again before then
+  rush = false; // its mesh can't wait until there is time for it
   protected rooted = 1; // so many of the lowest layers hold up what is on them
   protected whole = false; // it is always made again as one mesh
   /** Voxels with this mark break along with the ones next to them. */
@@ -50,12 +58,13 @@ export class VoxelPiece extends VoxelGrid {
   mask: ((i: number) => boolean) | null = null;
   /** The part of it that one sees through; a child of the mesh. */
   glass: THREE.Mesh | null = null;
+  cracks = false; // that mesh isn't up to date
   private own = false;
   private anew = false;
   /** Of large ones only the blocks of voxels that were hit are made again: as meshes of their own, while they are left out of the first one. */
   private readonly hit = new Set<number>();
   private parts: Map<number, THREE.Mesh> | null = null;
-  private quads = new Uint32Array(0); // the block of every side of a voxel in the first mesh
+  private quads: Uint32Array = new Uint32Array(0); // the block of every side of a voxel in the first mesh
 
   constructor(protected cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: Origin, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
     super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
@@ -112,6 +121,9 @@ export class VoxelPiece extends VoxelGrid {
   protected idx(x: number, y: number, z: number): number {
     return x + this.nx * (z + this.nz * y);
   }
+  protected get list() {
+    return this.cells;
+  }
   filled(x: number, y: number, z: number): boolean {
     return this.cells[this.idx(x, y, z)] !== 0;
   }
@@ -132,6 +144,8 @@ export class VoxelPiece extends VoxelGrid {
     this.dirty = true;
     this.changes++;
     // the voxels next to it show now, or are lit differently
+    const far = (k: number) => (k + 1) & 14; // 0 for those at the edge of their block
+    if (far(x) && far(y) && far(z)) return void this.hit.add(this.block(x, y, z));
     for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
   }
   protected yields(x: number, y: number, z: number): boolean {
@@ -166,8 +180,12 @@ export class VoxelPiece extends VoxelGrid {
     return this.surface(x0, x1, y0, y1, z0, z1, true);
   }
 
-  /** Brings the mesh in line with the voxels. False if it has to be made anew as a whole. */
-  patch(): boolean {
+  /** Not all blocks that were hit are drawn as they are now. */
+  get behind(): boolean {
+    return this.hit.size > 0;
+  }
+  /** Brings the mesh in line with the voxels, as far as it gets `until` then (performance.now()). False if it has to be made anew as a whole. */
+  patch(until = Infinity): boolean {
     const m = this.mesh;
     if (!m || this.anew || this.whole || this.cells.length < 8000) {
       if (m && this.anew) this.join(m);
@@ -183,37 +201,38 @@ export class VoxelPiece extends VoxelGrid {
       index.setUsage(THREE.DynamicDrawUsage);
       g.setIndex(index);
       g.boundingSphere = all.boundingSphere!.clone();
-      this.quads = new Uint32Array(index.count / 6);
-      for (let q = 0; q < this.quads.length; q++) {
-        const at = [0, 1, 2].map((k) => {
-          const i = 12 * q + k, s = c.getComponent(k); // the middle of the four corners, half a voxel inwards
-          return Math.floor((p[i] + p[i + 3] + p[i + 6] + p[i + 9]) / (4 * s) - n[i] * 0.5);
-        });
-        this.quads[q] = this.block(at[0], at[1], at[2]);
+      const known = blocksOf.get(all.getAttribute('position'));
+      this.quads = known ?? new Uint32Array(index.count / 6);
+      if (!known) {
+        blocksOf.set(all.getAttribute('position'), this.quads);
+        const mid = (i: number, s: number) => Math.floor((p[i] + p[i + 3] + p[i + 6] + p[i + 9]) / (4 * s) - n[i] * 0.5); // of the four corners, half a voxel inwards
+        for (let q = 0; q < this.quads.length; q++) this.quads[q] = this.block(mid(12 * q, c.x), mid(12 * q + 1, c.y), mid(12 * q + 2, c.z));
       }
       this.parts = new Map();
       m.geometry = g;
     }
-    const index = m.geometry.index!, fresh = [...this.hit].filter((b) => !this.parts!.has(b));
-    if (fresh.length) {
-      const gone = new Set(fresh);
-      for (let q = 0; q < this.quads.length; q++) if (gone.has(this.quads[q])) (index.array as Uint32Array).fill(0, 6 * q, 6 * q + 6);
-      index.needsUpdate = true;
-    }
+    const index = m.geometry.index!.array as Uint32Array, fresh = new Set<number>();
     for (const b of this.hit) {
       const x = 16 * (b & 63), y = 16 * ((b >> 6) & 63), z = 16 * (b >> 12), geo = this.geometry(x, x + 16, y, y + 16, z, z + 16), old = this.parts.get(b);
+      this.hit.delete(b);
       if (old) {
         old.geometry.dispose();
         old.geometry = geo;
-        continue;
+      } else {
+        fresh.add(b);
+        const part = new THREE.Mesh(geo, m.material);
+        part.castShadow = part.receiveShadow = true;
+        part.customDepthMaterial = m.customDepthMaterial;
+        m.add(part);
+        this.parts.set(b, part);
       }
-      const part = new THREE.Mesh(geo, m.material);
-      part.castShadow = part.receiveShadow = true;
-      part.customDepthMaterial = m.customDepthMaterial;
-      m.add(part);
-      this.parts.set(b, part);
+      if (performance.now() > until) break;
     }
-    this.hit.clear();
+    if (fresh.size) {
+      const { quads } = this;
+      for (let q = 0; q < quads.length; q++) if (fresh.has(quads[q])) index.fill(0, 6 * q, 6 * q + 6);
+      m.geometry.index!.needsUpdate = true;
+    }
     return true;
   }
 
@@ -249,21 +268,17 @@ export class VoxelPiece extends VoxelGrid {
     if (this.shaken && !this.held(terrain)) this.drop(null, out);
     this.shaken = false;
     if (!this.dirty) return;
-    const { nx, ny, nz, cells } = this, seen = new Uint8Array(cells.length), queue: number[] = [];
-    const visit = (i: number) => {
-      if (!cells[i] || seen[i]) return;
-      seen[i] = 1;
-      queue.push(i);
-    };
-    for (let i = 0; i < Math.min(ny, this.rooted) * nx * nz; i++) visit(i);
-    for (let i = queue.pop(); i !== undefined; i = queue.pop()) {
-      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
-      if (x) visit(i - 1);
-      if (x < nx - 1) visit(i + 1);
-      if (z) visit(i - nx);
-      if (z < nz - 1) visit(i + nx);
-      if (y) visit(i - nx * nz);
-      if (y < ny - 1) visit(i + nx * nz);
+    const { nx, ny, nz, cells } = this, area = nx * nz, top = area * (ny - 1), seen = new Uint8Array(cells.length), queue = scratch(cells.length);
+    let n = 0;
+    for (let i = 0; i < Math.min(ny, this.rooted) * area; i++) if (cells[i]) seen[(queue[n++] = i)] = 1;
+    while (n) {
+      const i = queue[--n], x = i % nx, z = ((i / nx) | 0) % nz;
+      if (x && cells[i - 1] && !seen[i - 1]) seen[(queue[n++] = i - 1)] = 1;
+      if (x < nx - 1 && cells[i + 1] && !seen[i + 1]) seen[(queue[n++] = i + 1)] = 1;
+      if (z && cells[i - nx] && !seen[i - nx]) seen[(queue[n++] = i - nx)] = 1;
+      if (z < nz - 1 && cells[i + nx] && !seen[i + nx]) seen[(queue[n++] = i + nx)] = 1;
+      if (i >= area && cells[i - area] && !seen[i - area]) seen[(queue[n++] = i - area)] = 1;
+      if (i < top && cells[i + area] && !seen[i + area]) seen[(queue[n++] = i + area)] = 1;
     }
     this.drop(seen, out);
     this.cracked.length = 0;
@@ -279,6 +294,12 @@ export class VoxelPiece extends VoxelGrid {
   }
 
   protected drop(keep: Uint8Array | null, out: RemovedVoxel[]) {
-    this.release((i) => !keep?.[i], out);
+    const { nx, nz } = this, n = this.cells.length;
+    for (let i = 0; i < n; i++) {
+      if (!this.cells[i] || (keep && keep[i])) continue;
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      out.push(this.removedAt(x, y, z));
+      this.empty(x, y, z);
+    }
   }
 }

@@ -34,7 +34,61 @@ const FACES = [
 
 const AO_CURVE = [0.52, 0.7, 0.85, 1.0];
 
-const LINEAR = Array.from({ length: 256 }, (_, v) => new THREE.Color(v).b); // sRGB byte → linear
+/** sRGB byte → linear */
+export const LINEAR = Array.from({ length: 256 }, (_, v) => new THREE.Color(v).b);
+
+/** Collects the sides of voxels in memory that is used again and again, as meshes are made while one plays. */
+class Sheet {
+  pos = new Float32Array(3 << 12);
+  nor = new Float32Array(3 << 12);
+  col = new Float32Array(3 << 12);
+  glow = new Float32Array(1 << 12);
+  ind = new Uint32Array(6 << 10);
+  count = 0; // corners so far
+
+  clear() {
+    this.count = 0;
+  }
+  /** Makes room for `n` more sides. */
+  room(n: number) {
+    const need = this.count + 4 * n;
+    if (need <= this.glow.length) return;
+    const size = Math.max(need, 2 * this.glow.length), more = (a: Float32Array, k: number) => {
+      const b = new Float32Array(k * size);
+      b.set(a);
+      return b;
+    };
+    this.pos = more(this.pos, 3);
+    this.nor = more(this.nor, 3);
+    this.col = more(this.col, 3);
+    this.glow = more(this.glow, 1);
+    const ind = new Uint32Array(1.5 * size);
+    ind.set(this.ind);
+    this.ind = ind;
+  }
+  /** What was collected, as a mesh. */
+  geometry(glows: boolean): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry(), n = this.count, m = 1.5 * n, p = this.pos.slice(0, 3 * n);
+    geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(this.nor.slice(0, 3 * n), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, 3 * n), 3));
+    if (glows) geo.setAttribute('glow', new THREE.BufferAttribute(this.glow.slice(0, n), 1));
+    geo.setIndex(new THREE.BufferAttribute(n > 65535 ? this.ind.slice(0, m) : new Uint16Array(this.ind.subarray(0, m)), 1));
+    // like computeBoundingSphere()
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], c = new THREE.Vector3();
+    for (let k = 0; k < 3; k++) for (let i = k; i < p.length; i += 3) {
+      if (p[i] < lo[k]) lo[k] = p[i];
+      if (p[i] > hi[k]) hi[k] = p[i];
+    }
+    if (n) c.set((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5);
+    let most = 0;
+    for (let i = 0; i < p.length; i += 3) most = Math.max(most, (c.x - p[i]) ** 2 + (c.y - p[i + 1]) ** 2 + (c.z - p[i + 2]) ** 2);
+    geo.boundingSphere = new THREE.Sphere(c, Math.sqrt(most));
+    return geo;
+  }
+}
+export const sheet = new Sheet();
+let mask = new Uint8Array(0); // what is where, for `surface`: 0 nothing, 1 a voxel, 2 one that one sees through
 
 /** A box of voxels in the world: rays, craters and collisions, whatever the storage. */
 export abstract class VoxelGrid {
@@ -81,6 +135,10 @@ export abstract class VoxelGrid {
   protected clear(_x: number, _y: number, _z: number): boolean {
     return false;
   }
+  /** All voxels in one list, x + nx * (z + nz * y), 0 where there is none. Null if they are kept in another way. */
+  protected get list(): Uint32Array | null {
+    return null;
+  }
   /** How much light of its own colour each voxel gives. Null if none does. */
   protected shine: ((x: number, y: number, z: number) => number) | null = null;
 
@@ -103,67 +161,86 @@ export abstract class VoxelGrid {
    * the origin. `linear` matches the colours of plain materials.
    */
   protected surface(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, linear = false, glass = false): THREE.BufferGeometry {
-    const pos: number[] = [];
-    const nor: number[] = [];
-    const col: number[] = [];
-    const ind: number[] = [], glow: number[] = [];
-    const s = this.cell, { glassy, shine } = this;
-    const tone = (v: number) => (linear ? LINEAR[v & 255] : (v & 255) / 255);
-    let v = 0;
-    for (let y = y0; y < Math.min(y1, this.ny); y++)
-      for (let z = z0; z < Math.min(z1, this.nz); z++)
-        for (let x = x0; x < Math.min(x1, this.nx); x++) {
-          if (!this.filled(x, y, z)) continue;
-          if (glassy && this.clear(x, y, z) !== glass) continue;
-          const c = this.colorAt(x, y, z), own = shine ? shine(x, y, z) : 0;
-          const r = tone(c >> 16), g = tone(c >> 8), b = tone(c);
-          for (const f of FACES) {
-            const [fx, fy, fz] = f.n;
-            if (this.solid(x + fx, y + fy, z + fz) && (!glassy || glass || !this.clear(x + fx, y + fy, z + fz))) continue;
-            const ao: number[] = [];
-            for (const corner of f.c) {
-              // AO: look at the 3 voxels touching this corner in the layer in front of the face.
-              const ox = x + fx, oy = y + fy, oz = z + fz;
-              const dx = fx !== 0 ? 0 : corner[0] * 2 - 1;
-              const dy = fy !== 0 ? 0 : corner[1] * 2 - 1;
-              const dz = fz !== 0 ? 0 : corner[2] * 2 - 1;
-              // the two in-plane directions
-              let s1: boolean, s2: boolean, cr: boolean;
-              if (fx !== 0) {
-                s1 = this.solid(ox, oy + dy, oz);
-                s2 = this.solid(ox, oy, oz + dz);
-                cr = this.solid(ox, oy + dy, oz + dz);
-              } else if (fy !== 0) {
-                s1 = this.solid(ox + dx, oy, oz);
-                s2 = this.solid(ox, oy, oz + dz);
-                cr = this.solid(ox + dx, oy, oz + dz);
-              } else {
-                s1 = this.solid(ox + dx, oy, oz);
-                s2 = this.solid(ox, oy + dy, oz);
-                cr = this.solid(ox + dx, oy + dy, oz);
-              }
-              const level = own ? 3 : s1 && s2 ? 0 : 3 - (Number(s1) + Number(s2) + Number(cr));
-              if (shine) glow.push(own);
-              ao.push(AO_CURVE[level]);
-              pos.push((x + corner[0]) * s.x, (y + corner[1]) * s.y, (z + corner[2]) * s.z);
-              nor.push(fx, fy, fz);
-              const shade = AO_CURVE[level];
-              col.push(r * shade, g * shade, b * shade);
+    const { nx, ny, nz, cell: s, glassy, shine, list } = this;
+    x1 = Math.max(x0, Math.min(x1, nx));
+    y1 = Math.max(y0, Math.min(y1, ny));
+    z1 = Math.max(z0, Math.min(z1, nz));
+    // the range and one voxel around it
+    const w = x1 - x0 + 2, area = w * (z1 - z0 + 2), size = area * (y1 - y0 + 2);
+    if (mask.length < size) mask = new Uint8Array(size);
+    else mask.fill(0, 0, size);
+    const all = mask, xa = Math.max(0, x0 - 1), xb = Math.min(nx, x1 + 1);
+    for (let y = Math.max(0, y0 - 1); y < Math.min(ny, y1 + 1); y++) for (let z = Math.max(0, z0 - 1); z < Math.min(nz, z1 + 1); z++) {
+      const to = 1 - x0 + w * (z - z0 + 1) + area * (y - y0 + 1), from = nx * (z + nz * y);
+      if (list) {
+        for (let x = xa; x < xb; x++) if (list[from + x]) all[to + x] = 1;
+      } else for (let x = xa; x < xb; x++) if (this.filled(x, y, z)) all[to + x] = 1;
+      if (glassy) for (let x = xa; x < xb; x++) if (all[to + x] && this.clear(x, y, z)) all[to + x] = 2;
+    }
+    // where the neighbours are in the mask: in front of each side, and next to that at its corners
+    const front = new Int32Array(6), beside = new Int32Array(6 * 4 * 2), corners = new Float64Array(6 * 4 * 3), step = [1, area, w];
+    FACES.forEach(({ n, c }, f) => {
+      const axis = n.findIndex((k) => k !== 0);
+      front[f] = n[axis] * step[axis];
+      c.forEach((at, k) => {
+        [0, 1, 2].filter((a) => a !== axis).forEach((a, i) => (beside[8 * f + 2 * k + i] = (at[a] * 2 - 1) * step[a]));
+        for (let a = 0; a < 3; a++) corners[12 * f + 3 * k + a] = at[a];
+      });
+    });
+    const kind = glass ? 2 : 1, shade = [0, 0, 0, 0];
+    sheet.clear();
+    for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) {
+      const row = 1 - x0 + w * (z - z0 + 1) + area * (y - y0 + 1);
+      for (let x = x0; x < x1; x++) {
+        const at = row + x;
+        if (glassy ? all[at] !== kind : !all[at]) continue;
+        let own = 0, r = 0, g = 0, b = 0, fresh = true;
+        for (let f = 0; f < 6; f++) {
+          const o = at + front[f], next = all[o];
+          if (next && (glass || next === 1)) continue;
+          if (fresh) {
+            fresh = false;
+            const c = this.colorAt(x, y, z), R = (c >> 16) & 255, G = (c >> 8) & 255, B = c & 255;
+            if (linear) {
+              r = LINEAR[R];
+              g = LINEAR[G];
+              b = LINEAR[B];
+            } else {
+              r = R / 255;
+              g = G / 255;
+              b = B / 255;
             }
-            // Flip the quad diagonal so AO interpolates without artefacts.
-            if (ao[0] + ao[2] > ao[1] + ao[3]) ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
-            else ind.push(v + 1, v + 2, v + 3, v + 1, v + 3, v);
-            v += 4;
+            if (shine) own = shine(x, y, z);
+            sheet.room(6);
           }
+          const { pos, nor, col, glow, ind } = sheet, v = sheet.count, n = FACES[f].n;
+          for (let k = 0; k < 4; k++) {
+            // ambient occlusion: the 3 voxels that touch this corner in the layer in front of the side
+            const e = 8 * f + 2 * k, s1 = beside[e], s2 = beside[e + 1], a = all[o + s1] ? 1 : 0, d = all[o + s2] ? 1 : 0;
+            const dark = AO_CURVE[own ? 3 : a && d ? 0 : 3 - (a + d + (all[o + s1 + s2] ? 1 : 0))], q = 3 * (v + k), j = 12 * f + 3 * k;
+            shade[k] = dark;
+            glow[v + k] = own;
+            pos[q] = (x + corners[j]) * s.x;
+            pos[q + 1] = (y + corners[j + 1]) * s.y;
+            pos[q + 2] = (z + corners[j + 2]) * s.z;
+            nor[q] = n[0];
+            nor[q + 1] = n[1];
+            nor[q + 2] = n[2];
+            col[q] = r * dark;
+            col[q + 1] = g * dark;
+            col[q + 2] = b * dark;
+          }
+          // the diagonal goes where the shades run smoothly
+          const i = 1.5 * v, turn = shade[0] + shade[2] > shade[1] + shade[3] ? 0 : 1;
+          ind[i] = ind[i + 3] = v + turn;
+          ind[i + 1] = v + 1 + turn;
+          ind[i + 2] = ind[i + 4] = v + 2 + turn;
+          ind[i + 5] = turn ? v : v + 3;
+          sheet.count += 4;
         }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    if (shine) geo.setAttribute('glow', new THREE.Float32BufferAttribute(glow, 1));
-    geo.setIndex(v > 65535 ? new THREE.Uint32BufferAttribute(ind, 1) : new THREE.Uint16BufferAttribute(ind, 1));
-    geo.computeBoundingSphere();
-    return geo;
+      }
+    }
+    return sheet.geometry(!!shine);
   }
 
   /**
@@ -247,10 +324,10 @@ export abstract class VoxelGrid {
     for (let y = y0; y <= y1; y++)
       for (let z = z0; z <= z1; z++)
         for (let x = x0; x <= x1; x++) {
-          if (!this.filled(x, y, z) || !this.yields(x, y, z)) continue;
-          const dx = (x + 0.5) * s.x - cx, dy = (y + 0.5) * s.y - cy, dz = (z + 0.5) * s.z - cz;
+          const dx = (x + 0.5) * s.x - cx, dy = (y + 0.5) * s.y - cy, dz = (z + 0.5) * s.z - cz, off = dx * dx + dy * dy + dz * dz;
+          if (off > rr * rr || !this.filled(x, y, z) || !this.yields(x, y, z)) continue;
           const lim = radius * (0.8 + 0.4 * hash3(x, y, z, seed));
-          if (dx * dx + dy * dy + dz * dz > lim * lim) continue;
+          if (off > lim * lim) continue;
           out?.push(this.removedAt(x, y, z));
           this.empty(x, y, z);
           removed++;
@@ -384,6 +461,9 @@ export class VoxelTarget extends VoxelGrid {
     return x + this.nx * (z + this.nz * y);
   }
 
+  protected get list() {
+    return this.colors;
+  }
   filled(x: number, y: number, z: number): boolean {
     return this.colors[this.idx(x, y, z)] !== 0;
   }

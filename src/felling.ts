@@ -171,16 +171,20 @@ class Fall {
 /** The trees that are falling. Only for the eye: that the part is gone from the level is settled when the trunk breaks. */
 export class Felling {
   private readonly falls: Fall[] = [];
+  private readonly next: Felled[] = [];
 
   constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects) {}
 
   update(dt: number) {
-    for (const f of this.level.scenery.felled.splice(0)) this.falls.push(new Fall(this.scene, this.level, this.effects, f));
+    // one per frame, and not in the one in which it broke: there is enough to do then
+    const f = this.next.shift();
+    if (f) this.falls.push(new Fall(this.scene, this.level, this.effects, f));
+    this.next.push(...this.level.scenery.felled.splice(0));
     for (let i = this.falls.length - 1; i >= 0; i--) if (!this.falls[i].update(dt)) this.falls.splice(i, 1);
   }
 
   clear() {
-    for (const f of this.level.scenery.felled.splice(0)) f.ready();
+    for (const f of [...this.next.splice(0), ...this.level.scenery.felled.splice(0)]) f.ready();
     for (const f of this.falls.splice(0)) f.free();
   }
 }
