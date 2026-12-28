@@ -186,8 +186,8 @@ export class Dots {
   private at: THREE.Vector3[] = [];
   private mids: boolean[] = [];
 
-  /** `mids` says which are the smaller ones. */
-  show(points: THREE.Vector3[], mids: boolean[], camera: THREE.Camera, hot: number | null) {
+  /** `mids` says which are the smaller ones; `zoom` makes them larger, for cameras with a narrow view. */
+  show(points: THREE.Vector3[], mids: boolean[], camera: THREE.Camera, hot: number | null, zoom = 1) {
     this.at = points;
     this.mids = mids;
     while (this.group.children.length < points.length) {
@@ -200,7 +200,7 @@ export class Dots {
       if (!c.visible) return;
       const mid = mids[i], mat = (c as THREE.Mesh).material as THREE.MeshBasicMaterial;
       c.position.copy(points[i]);
-      c.scale.setScalar(camera.position.distanceTo(points[i]) * (mid ? 0.0045 : 0.008) * (hot === i ? 1.4 : 1));
+      c.scale.setScalar(camera.position.distanceTo(points[i]) * (mid ? 0.0045 : 0.008) * zoom * (hot === i ? 1.4 : 1));
       mat.color.set(hot === i ? HOT : mid ? 0xffc78e : 0xff9a3c);
     });
   }

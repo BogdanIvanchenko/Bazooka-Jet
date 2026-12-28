@@ -40,6 +40,7 @@
 #md-left { left: 10px; width: 136px; padding: 8px; }
 #md-left h3 { margin: 0 0 6px; font-size: 13px; }
 #md-left .ed-tools button { width: 100%; }
+#md-left .ed-tools + h3 { margin-top: 10px; }
 #md-side { right: 10px; width: 304px; padding: 0 12px 10px; }
 #md-side h3 { margin: 10px 0 6px; font-size: 13px; }
 
@@ -72,7 +73,10 @@
 .md-head::after { content: ''; width: 18px; }
 #modeler .md-ops { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 8px; }
 #modeler .md-ops button { padding: 4px 2px; font-size: 12px; }
+#modeler .md-ops.three { grid-template-columns: repeat(3, 1fr); }
+#modeler .md-ops.two { grid-template-columns: repeat(2, 1fr); }
 #modeler .md-acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 8px 0 4px; }
+#modeler .md-acts.two { grid-template-columns: 1fr; }
 #modeler .md-acts button { padding: 4px 2px; font-size: 12px; }
 .md-colors { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 #modeler .md-colors button { width: 22px; height: 22px; padding: 0; }
@@ -86,7 +90,9 @@
 #md-stats { font-variant-numeric: tabular-nums; }
 #md-stats .bad { color: #ffc040; }
 #md-tip { position: absolute; padding: 3px 9px; border-radius: 4px; background: rgba(16, 18, 23, 0.9); font-variant-numeric: tabular-nums; pointer-events: none; transform: translate(16px, 16px); }
-#md-tip[hidden], #md-empty[hidden] { display: none; }
+#md-tip[hidden], #md-empty[hidden], #md-hint[hidden] { display: none; }
+#md-hint { position: absolute; left: 50%; top: calc(var(--top, 46px) + 10px); transform: translateX(calc(-50% - 85px)); max-width: min(560px, 45vw); padding: 7px 14px; font-size: 13px; background: rgba(16, 18, 23, 0.92); border: 1px solid #ff9a3c; border-radius: 6px; pointer-events: none; }
+#md-hint span { color: #8f97a3; }
 #md-empty { position: absolute; left: 50%; top: 30%; transform: translateX(-50%); width: 380px; max-width: 60vw; padding: 16px 20px; text-align: center; background: rgba(16, 18, 23, 0.92); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; }
 #md-empty p { margin: 0 0 10px; color: #b8bec8; }
 #md-empty div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }

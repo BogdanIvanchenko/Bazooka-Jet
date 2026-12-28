@@ -42,6 +42,8 @@ export interface PlacedBox extends SoftBoxDef {
   y: number;
   /** Width of its beam in degrees, for flashlights; else it is wide. */
   beam?: number;
+  /** One of many small ones, which never cast shadows. */
+  plain?: true;
 }
 /** How the shaders get the edge of a beam: less than half, which tells it from the marks of other lights. */
 const beamEdge = (b: PlacedBox) => (b.beam ? Math.cos(THREE.MathUtils.degToRad(b.beam / 2)) * 0.49 : 0);
@@ -514,7 +516,8 @@ export class Lighting {
     this.turn++;
     const rest = [
       ...this.assign(dt, now.filter((b) => !b.lantern), focus, this.slots, POOL, 0),
-      ...this.assign(dt, now.filter((b) => b.lantern), focus, this.lanternSlots, LANTERN_POOL, SHADOW_BOXES),
+      ...this.assign(dt, now.filter((b) => b.lantern && !b.plain), focus, this.lanternSlots, LANTERN_POOL, SHADOW_BOXES),
+      ...now.filter((b) => b.plain).sort((a, b) => Math.hypot(a.x - focus.x, a.z - focus.z) - Math.hypot(b.x - focus.x, b.z - focus.z)),
     ].slice(0, MAX_BOXES);
     rest.forEach((b, i) => this.write(FIRST_PLAIN + i, b, 0));
     boxCount[0] = rest.length + this.writePanels(panels, focus, FIRST_PLAIN + rest.length, MAX_PLAIN - rest.length);

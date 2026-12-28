@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Shape } from './scatter';
+import { CLEAR, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
 
@@ -16,6 +17,11 @@ export class VoxelPiece extends VoxelGrid {
   wait = 0; // seconds of performance.now(): it isn't worked out again before then
   protected rooted = 1; // so many of the lowest layers hold up what is on them
   protected whole = false; // it is always made again as one mesh
+  /** Voxels with this mark break along with the ones next to them. */
+  protected brittle = 0;
+  private cracked: number[] = [];
+  /** The part of it that one sees through; a child of the mesh. */
+  glass: THREE.Mesh | null = null;
   private own = false;
   private anew = false;
   /** Of large ones only the blocks of voxels that were hit are made again: as meshes of their own, while they are left out of the first one. */
@@ -27,11 +33,34 @@ export class VoxelPiece extends VoxelGrid {
     super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
   }
 
+  /** For models of one's own: they may have glass, and voxels that glow. */
+  special(): this {
+    let all = 0;
+    for (const c of this.cells) all |= c;
+    this.glassy = !!(all & CLEAR);
+    if (this.glassy) this.brittle = CLEAR;
+    if (glowOf(all)) this.shine = (x, y, z) => GLOWS[glowOf(this.cells[this.idx(x, y, z)])];
+    return this;
+  }
+  get glows(): boolean {
+    return !!this.shine;
+  }
+  protected clear(x: number, y: number, z: number): boolean {
+    return (this.cells[this.idx(x, y, z)] & CLEAR) !== 0;
+  }
+  /** Mesh of what one sees through, or null. */
+  glassGeometry(x0 = 0, x1 = this.nx, y0 = 0, y1 = this.ny, z0 = 0, z1 = this.nz): THREE.BufferGeometry | null {
+    return this.glassy ? this.surface(x0, x1, y0, y1, z0, z1, true, true) : null;
+  }
+
   protected idx(x: number, y: number, z: number): number {
     return x + this.nx * (z + this.nz * y);
   }
   filled(x: number, y: number, z: number): boolean {
     return this.cells[this.idx(x, y, z)] !== 0;
+  }
+  has(i: number): boolean {
+    return this.cells[i] !== 0;
   }
   colorAt(x: number, y: number, z: number): number {
     return this.cells[this.idx(x, y, z)] & 0xffffff;
@@ -41,11 +70,27 @@ export class VoxelPiece extends VoxelGrid {
       this.cells = this.cells.slice();
       this.own = true;
     }
-    this.cells[this.idx(x, y, z)] = 0;
+    const i = this.idx(x, y, z);
+    if (this.cells[i] & this.brittle) this.cracked.push(i);
+    this.cells[i] = 0;
     this.dirty = true;
     this.changes++;
     // the voxels next to it show now, or are lit differently
     for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
+  }
+  carve(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): number {
+    // glass gives way even where walls hardly do
+    const n = super.carve(c, this.brittle ? Math.max(r, this.cell.x * 0.8) : r, seed, out), { nx, ny, nz } = this;
+    for (let i = this.cracked.pop(); i !== undefined; i = this.cracked.pop()) {
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const X = x + a, Y = y + b, Z = z + d;
+        if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz || !(this.cells[this.idx(X, Y, Z)] & this.brittle)) continue;
+        out?.push(this.removedAt(X, Y, Z));
+        this.empty(X, Y, Z);
+      }
+    }
+    return n;
   }
   private block(x: number, y: number, z: number): number {
     return (x >> 4) + 64 * ((y >> 4) + 64 * (z >> 4));
@@ -120,13 +165,18 @@ export class VoxelPiece extends VoxelGrid {
   /** One mesh again, whose geometry is about to be replaced. */
   private join(m: THREE.Mesh) {
     const parts = [...(this.parts?.values() ?? [])];
-    this.free();
+    this.freeBlocks();
     m.remove(...parts);
     m.userData.own = false;
   }
 
   /** Lets go of meshes that no other one shares. */
   free() {
+    if (this.glass?.userData.own) this.glass.geometry.dispose();
+    this.glass = null;
+    this.freeBlocks();
+  }
+  private freeBlocks() {
     if (!this.mesh || !this.parts) return;
     const g = this.mesh.geometry;
     if (!this.mesh.userData.own) for (const name of Object.keys(g.attributes)) g.deleteAttribute(name); // others use them too
@@ -157,6 +207,7 @@ export class VoxelPiece extends VoxelGrid {
       if (y < ny - 1) visit(i + nx * nz);
     }
     this.drop(seen, out);
+    this.cracked.length = 0;
     this.alive = seen.includes(1);
   }
 

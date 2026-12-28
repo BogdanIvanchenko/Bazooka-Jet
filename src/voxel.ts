@@ -71,6 +71,13 @@ export abstract class VoxelGrid {
   /** 0xRRGGBB of a voxel that is there. */
   abstract colorAt(x: number, y: number, z: number): number;
   protected abstract empty(x: number, y: number, z: number): void;
+  /** Are there voxels that one sees through, and is this one of them? They have a mesh of their own. */
+  protected glassy = false;
+  protected clear(_x: number, _y: number, _z: number): boolean {
+    return false;
+  }
+  /** How much light of its own colour each voxel gives. Null if none does. */
+  protected shine: ((x: number, y: number, z: number) => number) | null = null;
 
   solid(x: number, y: number, z: number): boolean {
     return x >= 0 && y >= 0 && z >= 0 && x < this.nx && y < this.ny && z < this.nz && this.filled(x, y, z);
@@ -85,23 +92,24 @@ export abstract class VoxelGrid {
    * Mesh of the voxels in a range of the grid (face culling + per-vertex AO), relative to
    * the origin. `linear` matches the colours of plain materials.
    */
-  protected surface(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, linear = false): THREE.BufferGeometry {
+  protected surface(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, linear = false, glass = false): THREE.BufferGeometry {
     const pos: number[] = [];
     const nor: number[] = [];
     const col: number[] = [];
-    const ind: number[] = [];
-    const s = this.cell;
+    const ind: number[] = [], glow: number[] = [];
+    const s = this.cell, { glassy, shine } = this;
     const tone = (v: number) => (linear ? LINEAR[v & 255] : (v & 255) / 255);
     let v = 0;
     for (let y = y0; y < Math.min(y1, this.ny); y++)
       for (let z = z0; z < Math.min(z1, this.nz); z++)
         for (let x = x0; x < Math.min(x1, this.nx); x++) {
           if (!this.filled(x, y, z)) continue;
-          const c = this.colorAt(x, y, z);
+          if (glassy && this.clear(x, y, z) !== glass) continue;
+          const c = this.colorAt(x, y, z), own = shine ? shine(x, y, z) : 0;
           const r = tone(c >> 16), g = tone(c >> 8), b = tone(c);
           for (const f of FACES) {
             const [fx, fy, fz] = f.n;
-            if (this.solid(x + fx, y + fy, z + fz)) continue;
+            if (this.solid(x + fx, y + fy, z + fz) && (!glassy || glass || !this.clear(x + fx, y + fy, z + fz))) continue;
             const ao: number[] = [];
             for (const corner of f.c) {
               // AO: look at the 3 voxels touching this corner in the layer in front of the face.
@@ -124,7 +132,8 @@ export abstract class VoxelGrid {
                 s2 = this.solid(ox, oy + dy, oz);
                 cr = this.solid(ox + dx, oy + dy, oz);
               }
-              const level = s1 && s2 ? 0 : 3 - (Number(s1) + Number(s2) + Number(cr));
+              const level = own ? 3 : s1 && s2 ? 0 : 3 - (Number(s1) + Number(s2) + Number(cr));
+              if (shine) glow.push(own);
               ao.push(AO_CURVE[level]);
               pos.push((x + corner[0]) * s.x, (y + corner[1]) * s.y, (z + corner[2]) * s.z);
               nor.push(fx, fy, fz);
@@ -141,6 +150,7 @@ export abstract class VoxelGrid {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    if (shine) geo.setAttribute('glow', new THREE.Float32BufferAttribute(glow, 1));
     geo.setIndex(v > 65535 ? new THREE.Uint32BufferAttribute(ind, 1) : new THREE.Uint16BufferAttribute(ind, 1));
     geo.computeBoundingSphere();
     return geo;

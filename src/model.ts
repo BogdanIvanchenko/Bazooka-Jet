@@ -4,6 +4,13 @@ import type { Shape } from './scatter';
 /** In the cells of a model: there is a voxel, and it is glass, which breaks as a whole pane. */
 export const FULL = 0x1000000;
 export const GLASS = 0x4000000;
+/** Glass that one sees through, and how bright a voxel glows by itself (1–7): in models of one's own. */
+export const CLEAR = 0x40000000;
+const GLOW = 0x8000000;
+export const glowBits = (level: number) => GLOW * level;
+export const glowOf = (cell: number) => (cell >>> 27) & 7;
+/** How much light of its own colour it gives, by those levels. */
+export const GLOWS = [0, 0.25, 0.45, 0.7, 1, 1.4, 2, 3];
 
 /** Voxels of a house, vehicle or pole. The place it stands on is at (x, y, z), metres from its corner. */
 export interface Model extends Shape {
@@ -76,7 +83,7 @@ export function crop(m: Model): Model {
 }
 
 /** The last models that were made, by what they were made from. */
-export class Shelf<T extends { geo: THREE.BufferGeometry }> {
+export class Shelf<T extends { geo: THREE.BufferGeometry; glass?: THREE.BufferGeometry | null }> {
   private readonly all = new Map<string, T>();
   constructor(private readonly most: number) {}
   get(key: string, make: () => T): T {
@@ -85,6 +92,7 @@ export class Shelf<T extends { geo: THREE.BufferGeometry }> {
     else {
       m = make();
       if (this.all.size >= this.most) for (const [k, old] of this.all) {
+        old.glass?.dispose();
         old.geo.dispose(); // what is still drawn comes back by itself
         this.all.delete(k);
         break;

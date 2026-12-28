@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { craftKey, craftModel, roots, type CraftDef, type CraftSpot } from './craft';
+import { CRAFT, copies, craftKey, craftModel, roots, type CraftDef, type CraftSpot, type Crafted } from './craft';
 import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
 import type { Felled } from './felling';
-import { GLASS, Shelf, blend, tone, type Model } from './model';
+import { GLASS, Shelf, blend, glowOf, tone, type Model } from './model';
 import { VoxelPiece, type Origin } from './piece';
 import { poleKey, poleModel, type PoleDef } from './poles';
 import type { Terrain } from './terrain';
@@ -14,7 +14,7 @@ const VEHICLE_ID = 10000, POLE_ID = 20000, CRAFT_ID = 30000;
 
 interface Made { shape: Model; geo: THREE.BufferGeometry }
 const make = (shape: Model): Made => ({ shape, geo: new VoxelPiece(shape.cells, shape, new THREE.Vector3(), shape.voxel, {}, null).geometry() });
-const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120), crafts = new Shelf<Made>(150);
+const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120), crafts = new Shelf<MadeCraft>(150);
 
 /** Its floor is above the highest ground below it, and its foundation goes down to the lowest. */
 export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number; rough: number } {
@@ -29,8 +29,38 @@ export const madeVehicle = (l: VehicleDef): Made => vehicles.get([l.type, l.colo
 export const madePole = (p: PoleDef, turn: number): Made => poles.get(poleKey(p, turn), () => make(poleModel(p, turn)));
 
 const NOTHING: Model = { cells: new Uint32Array(1), nx: 1, ny: 1, nz: 1, voxel: 0.05, x: 0.025, y: 0, z: 0.025 };
+/** Light that a glowing part of a model gives: where it is from the corner of the model, and some of the voxels it comes from. */
+export interface CraftLight { x: number; y: number; z: number; color: string; power: number; range: number; cells: number[] }
+interface MadeCraft extends Made { glass: THREE.BufferGeometry | null; glows: boolean; lights: CraftLight[] }
 /** A model that was built in the model editor. */
-export const madeCraft = (d: CraftDef, turn: number): Made => crafts.get(`${craftKey(d)}/${turn}`, () => make(craftModel(d, turn) ?? NOTHING));
+export const madeCraft = (d: CraftDef, turn: number): MadeCraft => crafts.get(`${craftKey(d)}/${turn}`, () => {
+  const m = craftModel(d, turn, d.voxel, true), shape = m ?? NOTHING, p = new VoxelPiece(shape.cells, shape, new THREE.Vector3(), shape.voxel, {}, null).special();
+  return { shape, geo: p.geometry(), glass: p.glassGeometry(), glows: p.glows, lights: m?.owner ? craftLights(d, turn, m, m.owner) : [] };
+});
+
+function craftLights(d: CraftDef, turn: number, m: Crafted, owner: Uint8Array): CraftLight[] {
+  const out: CraftLight[] = [], v = m.voxel;
+  d.parts.forEach((p, no) => {
+    if (p.mat !== 'glow' || !p.light || p.off || out.length >= CRAFT.lights) return;
+    // one for each of its copies, as long as there aren't too many
+    const all = copies(p, turn, v).slice(0, CRAFT.lights - out.length).map((c) => ({ x: c.at[0] + m.x, y: c.at[1] - m.low, z: c.at[2] + m.z, sum: [0, 0, 0], cells: [] as number[] }));
+    for (let i = 0; i < owner.length; i++) {
+      if (owner[i] !== no || !glowOf(m.cells[i])) continue;
+      const x = ((i % m.nx) + 0.5) * v, z = ((Math.floor(i / m.nx) % m.nz) + 0.5) * v, y = (Math.floor(i / (m.nx * m.nz)) + 0.5) * v;
+      let best = all[0], away = Infinity;
+      for (const c of all) {
+        const q = (c.x - x) ** 2 + (c.y - y) ** 2 + (c.z - z) ** 2;
+        if (q < away) [best, away] = [c, q];
+      }
+      best.cells.push(i);
+      best.sum[0] += x;
+      best.sum[1] += y;
+      best.sum[2] += z;
+    }
+    for (const { sum, cells: c } of all) if (c.length) out.push({ x: sum[0] / c.length, y: sum[1] / c.length, z: sum[2] / c.length, color: p.color, power: 0.15 * p.glow, range: p.light, cells: c.filter((_, i) => i % Math.ceil(c.length / 40) === 0) });
+  });
+  return out;
+}
 
 const corner = (m: Model, x: number, y: number, z: number) => new THREE.Vector3(x - m.x, y - m.y, z - m.z);
 
@@ -63,7 +93,7 @@ export function craftFloor(s: Pick<CraftSpot, 'x' | 'z' | 'y'>, houses: HouseDef
 
 /** A house. It breaks bit by bit, but a pane of glass breaks as a whole. */
 export class HousePiece extends VoxelPiece {
-  private cracked: number[] = [];
+  protected brittle = GLASS;
   /** The layer of voxels that is its floor. */
   readonly level: number;
 
@@ -74,25 +104,6 @@ export class HousePiece extends VoxelPiece {
   /** How much larger or smaller holes are than in something of 75 HP per m³. */
   get soft() {
     return Math.cbrt(75 / this.def.hp);
-  }
-  protected empty(x: number, y: number, z: number) {
-    const i = this.idx(x, y, z);
-    if (this.cells[i] & GLASS) this.cracked.push(i);
-    super.empty(x, y, z);
-  }
-  carve(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]): number {
-    // glass gives way even where walls hardly do
-    const n = super.carve(c, Math.max(r, this.cell.x * 0.8), seed, out), { nx, ny, nz } = this;
-    for (let i = this.cracked.pop(); i !== undefined; i = this.cracked.pop()) {
-      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
-      for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
-        const X = x + a, Y = y + b, Z = z + d;
-        if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz || !(this.cells[this.idx(X, Y, Z)] & GLASS)) continue;
-        out?.push(this.removedAt(X, Y, Z));
-        this.empty(X, Y, Z);
-      }
-    }
-    return n;
   }
 }
 
@@ -267,6 +278,7 @@ export class CraftBlock extends VoxelPiece {
     super(m.cells, m, at, m.voxel, { craft: i }, null);
     this.through = def.pass;
     this.rooted = roots(m);
+    this.special();
   }
   /** How much larger or smaller holes are than in something of 75 HP per m³. */
   get soft() {
@@ -289,6 +301,7 @@ export class CraftPiece extends Fragile {
     super(CRAFT_ID + i, def.hp, m, at, { craft: i });
     this.through = def.pass;
     this.rooted = roots(m);
+    this.special();
     let n = 0;
     for (const c of m.cells) if (c) n++;
     this.size = n;
@@ -316,9 +329,11 @@ export class CraftPiece extends Fragile {
   }
 }
 
-export function placeCraft(d: CraftDef, s: CraftSpot, i: number, t: Terrain, houses: HouseDef[]): { piece: CraftBlock | CraftPiece; geo: THREE.BufferGeometry } {
-  const { shape, geo } = madeCraft(d, s.turn), floor = craftFloor(s, houses, t), at = corner(shape, s.x, floor + s.up, s.z), lifted = floor + s.up > t.floorOf(s) + 0.05; // what is on a table or a floor doesn't need the ground
-  return { piece: d.breaks === 'falls' || d.breaks === 'explodes' ? new CraftPiece(d, shape, at, i, lifted) : new CraftBlock(d, shape, at, i, lifted), geo };
+/** Where the corner of a model is that stands in a level. */
+export const craftCorner = (d: CraftDef, s: CraftSpot, t: Terrain, houses: HouseDef[]) => corner(madeCraft(d, s.turn).shape, s.x, craftFloor(s, houses, t) + s.up, s.z);
+export function placeCraft(d: CraftDef, s: CraftSpot, i: number, t: Terrain, houses: HouseDef[]): CraftBlock | CraftPiece {
+  const { shape } = madeCraft(d, s.turn), floor = craftFloor(s, houses, t), at = corner(shape, s.x, floor + s.up, s.z), lifted = floor + s.up > t.floorOf(s) + 0.05; // what is on a table or a floor doesn't need the ground
+  return d.breaks === 'falls' || d.breaks === 'explodes' ? new CraftPiece(d, shape, at, i, lifted) : new CraftBlock(d, shape, at, i, lifted);
 }
 
 export function placeHouse(h: HouseDef, i: number, t: Terrain): { piece: HousePiece; geo: THREE.BufferGeometry } {

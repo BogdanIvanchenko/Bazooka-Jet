@@ -2270,9 +2270,9 @@ export class Editor {
 
   /** Puts rocks, grass and drawn walls on the ground again when something changed. */
   private syncScenery() {
-    const { level } = this.host, on = this.patches.length || this.lines.length || this.roads.length || this.poles.length;
+    const { level } = this.host, on = this.patches.length || this.lines.length || this.roads.length || this.poles.length || this.items.some((i) => i.kind === 'craft' && library.get(i.model)!.parts.some((p) => p.light && p.mat === 'glow' && !p.off));
     level.scenery.shown = !this.openTunnels;
-    if (!on && !level.scenery.pieces.length && !level.scenery.count.grass) return;
+    if (!on && !level.scenery.pieces.length && !level.scenery.lamps.length && !level.scenery.count.grass) return;
     // while something is dragged it follows as often as the computer can take
     if (this.drag && performance.now() - this.sceneryAt < Math.max(this.drag.mode === 'sculpt' ? 150 : 0, 4 * this.sceneryTook)) return;
     const walls = this.items.filter((i): i is WallItem => i.kind === 'wall').map(({ x, z, sx, sz }) => ({ x, z, sx, sz })), at = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).map(({ x, z }) => ({ x, z }));

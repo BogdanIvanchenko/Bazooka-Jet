@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { BARE, BLADES, GrassMotion, type Tuft, type Walker } from './grass';
 import { CONFIG } from './config';
+import { CRAFT } from './craft';
+import { glassMaterial, shiningMaterial } from './craftmat';
+import { cutaway } from './cutaway';
 import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
 import type { Beam, PlacedBox } from './light';
@@ -9,7 +12,7 @@ import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
 import { VoxelPiece } from './piece';
-import { CraftBlock, CraftPiece, Fragile, HousePiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
+import { CraftBlock, CraftPiece, Fragile, HousePiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
 import { hash3, type RemovedVoxel } from './voxel';
@@ -226,7 +229,7 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
   return { key, ...m };
 }
 const wireMat = new THREE.MeshLambertMaterial({ color: 0x141416 });
-const LAMP_ID = 30000; // numbers of their lights
+const LAMP_ID = 30000, CRAFT_LIGHT = 40000; // numbers of their lights, and of those in models
 
 /** Wires that hang between two poles, as thin three-sided tubes. */
 function wires(from: number[][], to: number[][]): THREE.BufferGeometry {
@@ -272,6 +275,10 @@ export class Scenery {
   readonly fragile: Fragile[] = [];
   /** The lamps on poles that still stand. */
   lamps: PlacedBox[] = [];
+  /** Voxels of models that light up what is around them, and the number of their lamp. */
+  private glowing: { p: VoxelPiece; id: number; cells: number[]; changes: number }[] = [];
+  private readonly shiningMat = cutaway(shiningMaterial(), 'shining', undefined, true);
+  private readonly glassMat = cutaway(glassMaterial(), 'glass');
   private poleCount = 0;
   /** Parts of trees that rays go through, as they aren't drawn. */
   hidden: ((p: THREE.Vector3) => boolean) | null = null;
@@ -360,11 +367,21 @@ export class Scenery {
     const models = new Map(d.models.map((m) => [m.id, m]));
     const high: (CraftBlock | CraftPiece)[] = [];
     if (d.drawTrees !== false) d.crafts.forEach((s, i) => {
-      const { piece, geo } = placeCraft(models.get(s.model)!, s, i, terrain, d.houses);
-      this.show(piece, geo);
+      const def = models.get(s.model)!, { geo, glass, glows, lights } = madeCraft(def, s.turn), piece = placeCraft(def, s, i, terrain, d.houses);
+      this.show(piece, geo, glows ? this.shiningMat : this.mat);
+      if (glass) {
+        const m = (piece.glass = new THREE.Mesh(glass, this.glassMat));
+        m.receiveShadow = true;
+        piece.mesh!.add(m);
+      }
+      lights.forEach(({ cells }, k) => this.glowing.push({ p: piece, id: CRAFT_LIGHT + i * CRAFT.lights + k, cells, changes: 0 }));
       if (piece instanceof CraftPiece) this.fragile.push(piece);
       if (piece.lifted) high.push(piece);
       put(piece);
+    });
+    d.crafts.forEach((s, i) => {
+      const def = models.get(s.model)!, { lights } = madeCraft(def, s.turn), at = lights.length ? craftCorner(def, s, terrain, d.houses) : null;
+      if (at) lights.forEach((l, k) => this.lamps.push({ id: CRAFT_LIGHT + i * CRAFT.lights + k, x: at.x + l.x, y: at.y + l.y, z: at.z + l.z, up: 0, w: 0.3, d: 0.3, turn: 0, tilt: 0, color: l.color, power: l.power, range: l.range, soft: 1, lantern: true, plain: true }));
     });
     this.stacks = high.flatMap((p) => {
       const on = this.near((p.box.min.x + p.box.max.x) / 2, (p.box.min.z + p.box.max.z) / 2, Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2).filter((q) => q !== p && restsOn(p, q));
@@ -579,6 +596,13 @@ export class Scenery {
 
   /** Once per frame: lets loose pieces fall and brings the meshes in line. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
+    for (const g of this.glowing) {
+      if (g.p.alive && g.changes === g.p.changes) continue;
+      g.changes = g.p.changes;
+      if (g.p.alive && g.cells.filter((i) => g.p.has(i)).length > g.cells.length * 0.4) continue;
+      this.lamps = this.lamps.filter((b) => b.id !== g.id);
+      this.glowing = this.glowing.filter((q) => q !== g);
+    }
     for (const s of this.stacks) {
       const key = this.stackKey(s.on);
       if (key === s.key) continue;
@@ -602,6 +626,11 @@ export class Scenery {
       }
       if (!p.dirty) continue;
       p.dirty = false;
+      if (p.glass) {
+        if (p.glass.userData.own) p.glass.geometry.dispose();
+        p.glass.geometry = p.glassGeometry()!;
+        p.glass.userData.own = true;
+      }
       if (p.patch()) {
         p.mesh!.visible = p.alive;
         continue;
@@ -680,6 +709,7 @@ export class Scenery {
     this.pieces.length = 0;
     this.trees.length = this.felled.length = this.fragile.length = this.poleCount = 0;
     this.lamps = [];
+    this.glowing = [];
     this.tiles.clear();
     this.fields.length = 0;
     this.tufts.clear();

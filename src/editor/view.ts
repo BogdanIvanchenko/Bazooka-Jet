@@ -8,6 +8,7 @@ import { paintedShape, type TargetType } from '../shapes';
 import { wallPieces, type DesignDef } from '../scatter';
 import { VoxelPiece } from '../piece';
 import type { CraftDef } from '../craft';
+import { glassMat, shiningMat } from '../craftmat';
 import { madeCraft, madeHouse, madeVehicle } from '../placed';
 import { treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
@@ -76,6 +77,13 @@ function numberTexture(n: number): THREE.Texture {
   return t;
 }
 
+function craftMesh(d: CraftDef, turn: number): THREE.Mesh {
+  const { geo, glass, glows } = madeCraft(d, turn), m = new THREE.Mesh(geo, glows ? shiningMat : voxelMat);
+  m.castShadow = m.receiveShadow = true;
+  if (glass) m.add(new THREE.Mesh(glass, glassMat));
+  return m;
+}
+
 /** Mesh for an item; call placeObject to position it. */
 export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Group {
   const g = new THREE.Group();
@@ -95,7 +103,7 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
     g.children[0].customDepthMaterial = treeShadow;
   } else if (i.kind === 'house') add(madeHouse(i, 0).geo, voxelMat);
   else if (i.kind === 'vehicle') add(madeVehicle(i).geo, voxelMat);
-  else if (i.kind === 'craft') add(madeCraft(library.get(i.model)!, i.turn).geo, voxelMat);
+  else if (i.kind === 'craft') g.add(craftMesh(library.get(i.model)!, i.turn));
   else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
@@ -223,7 +231,7 @@ export function disposeObject(g: THREE.Group) {
   }
   g.traverse((o) => {
     if (o instanceof THREE.Sprite) o.material.dispose();
-    else if (o instanceof THREE.Mesh && ![trimMat, voxelMat, spawnMat, waterMat, treeMat].includes(o.material)) o.material.dispose();
+    else if (o instanceof THREE.Mesh && ![trimMat, voxelMat, spawnMat, waterMat, treeMat, glassMat, shiningMat].includes(o.material)) o.material.dispose();
   });
 }
 
@@ -236,7 +244,7 @@ export function makeGhost(i: Exclude<Prop, ZoneItem>, objectRes: number): THREE.
     const own = o.material as THREE.Material;
     o.material = own.clone();
     if (i.kind === 'wall' && own !== trimMat) own.dispose();
-    Object.assign(o.material, { transparent: true, opacity: 0.6 });
+    Object.assign(o.material, { transparent: true, opacity: Math.min(own.opacity, 0.6) });
     o.castShadow = false;
   });
   return g;
@@ -283,7 +291,7 @@ export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
 /** Pictures of models. */
 export function craftPictures(defs: CraftDef[]): string[] {
   return pictures(defs.map((d) => () => {
-    const { shape: s, geo } = madeCraft(d, 0), g = new THREE.Mesh(geo, voxelMat);
+    const { shape: s } = madeCraft(d, 0), g = craftMesh(d, 0);
     return { g, box: new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(s.nx, s.ny, s.nz).multiplyScalar(s.voxel)), done: () => {} };
   }));
 }
