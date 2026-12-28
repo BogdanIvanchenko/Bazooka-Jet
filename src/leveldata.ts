@@ -472,7 +472,7 @@ export function parseLevel(raw: unknown): LevelData {
   };
   const off = (v: unknown) => (v === true ? { off: true as const } : {});
   const count = (k: RefKind) => {
-    const v = l[({ zone: 'zones', target: 'targets', wall: 'walls', light: 'softBoxes', fire: 'fires', spring: 'springs', spawn: 'spawns' } as const)[k]];
+    const v = l[({ zone: 'zones', target: 'targets', wall: 'walls', light: 'softBoxes', fire: 'fires', spring: 'springs', spawn: 'spawns', craft: 'crafts' } as const)[k]];
     return Array.isArray(v) ? v.length : 0;
   };
   for (const [k, most] of [['zones', RULE_LIMITS.zones], ['rules', RULE_LIMITS.rules]] as const) if (Array.isArray(l[k]) && (l[k] as unknown[]).length > most) throw new Error(`“${k}” has more than ${most} entries`);
@@ -599,7 +599,7 @@ export function parseLevel(raw: unknown): LevelData {
     models,
     crafts: list(l.crafts ?? [], 'crafts', (t, at): CraftSpot => {
       if (!models.some((m) => m.id === t.model)) throw new Error(`${at}.model “${String(t.model)}” is not in “models”`);
-      return { model: t.model as string, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), turn: num(t.turn, `${at}.turn`, 0, 360), up: num(t.up ?? 0, `${at}.up`, ...CRAFT.up), ...height(t.y, at) };
+      return { model: t.model as string, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), turn: num(t.turn, `${at}.turn`, 0, 360), up: num(t.up ?? 0, `${at}.up`, ...CRAFT.up), ...(t.still === true && { still: true as const }), ...height(t.y, at) };
     }),
     poles: list(l.poles ?? [], 'poles', (p, at): PoleDef => {
       const own = defaultPole();

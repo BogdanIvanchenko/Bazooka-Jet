@@ -225,7 +225,7 @@ to other rules, finish the level. It runs once or every time, with a *Pause* in 
 
 Dragging the orange dot of a selected zone or target to an object makes a rule, or adds an action to it. Arrows show what starts what; click one to open its rule. The
 ⌖ button picks an object in the level. *At start: Off* lets a light, fire or water block wait for a rule. With nothing selected all rules are
-listed, else those of the selected object. In a playtest the zones are shown, light up when they start something, and a list tells which
+listed, else those of the selected object. For models that move see *Moving models* below. In a playtest the zones are shown, light up when they start something, and a list tells which
 rules ran and how switches and counters stand; Z hides that.
 
 **Doors.** The *Door* in the bottom bar is a wall that slides: down into the ground, up, or to a side, shown by a blue outline. *Slides* in its
@@ -233,6 +233,12 @@ panel sets that, and makes a door of any other wall too. *Takes* is how long it 
 doors, and can start when one has opened or closed, or ask whether it is; dragging the orange dot of a zone to a door makes it open. A door waits for players in its
 way and carries those on top of it. *Shots: Do nothing* keeps bullets, grenades and explosions from breaking a door or wall; new doors have it on. Checks count doors
 as open, and tell about a door that nothing opens.
+
+**Moving models.** Rules also control the movements of models, such as a lift or a gate. *It moves: By a rule* in the panel of a placed model lets it wait where it was
+built. The action *Move a model* takes it to its other end, back to its start, to whichever of these it isn't at, or once there and back; it can also keep it moving or
+stop it anywhere. It turns round in the middle of its way too, without a jump. If a model has several movements, choose one by its name or all of them. For a spinning
+part the other end is half a turn. *A model has arrived* starts a rule when it stands at an end after such an action, and the condition *A moving model* asks for that.
+Dragging the orange dot of a zone or target to a moving model makes such a rule, and lets the model wait for it. Checks tell about models that wait for nothing.
 
 **Playing a level online.** *Play co-op* at the top sends the level to the co-op server and starts it for everyone who is online, instead of what
 they play. Who joins later gets it too, as it is by then, with all damage and what the rules did. F2 takes you back to the editor while the others go on.
@@ -344,7 +350,7 @@ exported level to change it.
 - **Houses, vehicles, roads and poles**: `src/houses.ts`, `src/vehicles.ts`, `src/roads.ts` and `src/poles.ts` build the same voxels from the same settings for every player (`src/model.ts` holds the shared
   tools); equal ones share a mesh until they are hit. `src/placed.ts` puts them on the ground and says how they break. `floorAt` in `src/level.ts` is the height to stand on: ground, road or floor.
 - **Models of your own**: `src/craft.ts` works out for every voxel how far it is from the shapes, so every player gets the same model from the list of parts that the level carries (`models`, and `crafts` for where they stand). Drawn parts keep their points as fractions of their size. Voxels changed by hand come after the parts and are stored as runs of text (`dots`). Glass and glow are marks on a voxel (`src/model.ts`) with materials of their own (`src/craftmat.ts`).
-  `src/warp.ts` bends a place back to where it was in the straight part. `src/moves.ts` tells where moving parts are at a moment of the clock that all players share (`clock` in the relay); hits carry their moment (`w`), so that everybody makes the same hole in a moving part. `src/vox.ts` reads `.vox` files and keeps their voxels as text in the part.
+  `src/warp.ts` bends a place back to where it was in the straight part. `src/moves.ts` tells where moving parts are at a moment of the clock that all players share (`clock` in the relay); `Drive` keeps what rules did to the movements of a model and when, and works out from that where they are. Hits carry their moment (`w`), and so do these actions, so that everybody makes the same hole in a moving part. `src/vox.ts` reads `.vox` files and keeps their voxels as text in the part.
   `src/editor/modeler.ts` is the model editor, `src/editor/library.ts` keeps the models in the browser; one in a level that differs from the one kept gets a name with “(2)”.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).

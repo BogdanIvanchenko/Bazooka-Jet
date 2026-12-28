@@ -1339,7 +1339,7 @@ function frame(now: number) {
   nadeRelease = false;
 
   projectiles.update(dt);
-  rules.update(dt, !net.online || net.lead === net.id);
+  rules.update(dt, !net.online || (net.lead === net.id && net.inStep));
   level.updateDoors(dt, rules.players());
 
   for (let i = 0; i < pendingExplosions.length; i++) {

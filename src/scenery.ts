@@ -15,6 +15,7 @@ import { VoxelPiece } from './piece';
 import { CraftBlock, CraftPart, CraftPiece, Fragile, HousePiece, MoverPiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
+import type { Steer } from './moves';
 import { hash3, type RemovedVoxel } from './voxel';
 
 /** What the scenery is made from, and what it keeps clear of. */
@@ -275,6 +276,7 @@ export class Scenery {
   readonly fragile: (Fragile | CraftPart)[] = [];
   /** Parts of models that move. */
   readonly movers: MoverPiece[] = [];
+  private readonly crafts: (CraftBlock | CraftPiece | MoverPiece)[][] = []; // the pieces of each model
   /** The lamps on poles that still stand. */
   lamps: PlacedBox[] = [];
   /** Voxels of models that light up what is around them, and the number of their lamp. */
@@ -382,6 +384,7 @@ export class Scenery {
         put(p);
       }
       this.movers.push(...movers);
+      this.crafts.push([piece, ...movers]);
       this.fragile.push(...parts);
       if (piece instanceof CraftPiece) this.fragile.push(piece);
       if (piece.lifted) high.push(piece);
@@ -577,6 +580,17 @@ export class Scenery {
     run();
     go(now);
   }
+  private driveOf(i: number) {
+    return this.crafts[i]?.find((p): p is MoverPiece => p instanceof MoverPiece && p.alive)?.drive;
+  }
+  /** Lets a rule start or stop movements of the i-th model, at a time in seconds or now. */
+  steer(i: number, name: string, to: Steer, secs = this.moment ?? 0) {
+    this.driveOf(i)?.steer(name, to, secs);
+  }
+  /** At which end these movements of it stand, if they do. */
+  stands(i: number, name: string) {
+    return this.driveOf(i)?.stands(name, this.moment ?? 0) ?? null;
+  }
   /** Height of the road or the floor of a house that is left at a place, or −Infinity. */
   slabAt(x: number, z: number, indoors = false): number {
     for (const p of this.tiles.get(Scenery.tile(x, z)) ?? []) {
@@ -743,6 +757,7 @@ export class Scenery {
     this.group.clear();
     this.pieces.length = 0;
     this.trees.length = this.felled.length = this.fragile.length = this.movers.length = this.poleCount = 0;
+    this.crafts.length = 0;
     this.moved = NaN;
     this.lamps = [];
     this.glowing = [];

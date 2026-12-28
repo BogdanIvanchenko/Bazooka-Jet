@@ -194,7 +194,7 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
     m.geometry = geo;
     m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
-  } else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, performance.now() / 1000);
+  } else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, i.still ? 0 : performance.now() / 1000);
   else if (i.kind === 'house' || i.kind === 'vehicle') {
     const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
     m.geometry = geo;

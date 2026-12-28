@@ -77,6 +77,7 @@ export interface CraftSpot {
   z: number;
   turn: number; // degrees
   up: number; // above the ground, or the floor of a house, metres
+  still?: true; // what moves of it waits for a rule
   y?: number;
 }
 

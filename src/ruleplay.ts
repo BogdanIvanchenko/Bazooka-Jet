@@ -5,6 +5,7 @@ import type { Fires } from './fire';
 import type { Level } from './level';
 import { WEATHERS, moodOf, type LightingDef } from './leveldata';
 import type { Lighting, PlacedBox } from './light';
+import type { Steer } from './moves';
 import type { ActMsg, ImpactMsg } from './net';
 import { ACTS, RuleRunner, WHENS, say, type Part, type RulePlayer, type RuleState, type RuleWorld } from './rules';
 import type { RemovedVoxel, VoxelTarget } from './voxel';
@@ -181,6 +182,9 @@ export class RulePlay implements RuleWorld {
   doors() {
     return this.host.level.doorStates();
   }
+  stands(ref: string, move: string) {
+    return this.host.level.scenery.stands(Number(ref.split(':')[1]), move);
+  }
   gone(ref: string) {
     const [kind, i] = ref.split(':');
     return kind === 'wall' ? !this.host.level.wall(Number(i)) : !this.host.level.targets[Number(i)].alive;
@@ -193,15 +197,15 @@ export class RulePlay implements RuleWorld {
     const [kind, no] = String(p.what).split(':');
     if ((p.type === 'blow' || p.type === 'remove') && (p.what === null || this.gone(String(p.what)))) return;
     const m = p.type === 'blow' && kind === 'wall' ? this.host.level.doorSpots(null, 0, Number(no)) : [];
-    if (!this.host.share({ t: 'act', p, ...(m.length && { m }), ...(p.type === 'blow' && { w: this.host.level.scenery.moment }) })) this.run({ t: 'act', p }, true);
+    if (!this.host.share({ t: 'act', p, ...(m.length && { m }), ...((p.type === 'blow' || p.type === 'motion') && { w: this.host.level.scenery.moment }) })) this.run({ t: 'act', p }, true);
   }
 
   /** Does what a rule says, here. Without `fx` it happened before this player came. */
   run({ p, m, w }: ActMsg, fx: boolean) {
-    this.host.level.scenery.at(w, () => this.host.level.withDoors(m, () => this.apply(p, fx)));
+    this.host.level.scenery.at(w, () => this.host.level.withDoors(m, () => this.apply(p, fx, w)));
   }
 
-  private apply(p: Part, fx: boolean) {
+  private apply(p: Part, fx: boolean, w?: number) {
     const { level, effects } = this.host, [kind, no] = String(p.what).split(':'), i = Number(no), start = () => level.data.spawns[i];
     if (p.type === 'message') {
       if (!fx) return;
@@ -213,6 +217,7 @@ export class RulePlay implements RuleWorld {
     else if (p.type === 'finish') this.finished = String(p.text) || 'Level complete';
     else if (p.what === null || p.what === undefined) return; // nothing was chosen
     else if (p.type === 'move') fx && this.host.move(level.standAt(start()));
+    else if (p.type === 'motion') level.scenery.steer(i, String(p.move), p.to as Steer, w);
     else if (p.type === 'turn') {
       const turn = (was: boolean) => (p.to === 'flip' ? !was : p.to === 'on');
       if (kind === 'light') this.lampOn[i].on = turn(this.lampOn[i].on);

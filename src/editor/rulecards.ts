@@ -14,6 +14,8 @@ export interface CardHost {
   /** Things a rule can point at. */
   options(f: RefField): { id: number; name: string }[];
   nameOf(id: string | number): string;
+  /** Names of the movements of a model. */
+  movesOf(id: Value): string[];
   /** Lets the user click an object in the level. */
   pick(f: RefField, done: (id: number) => void): void;
   /** Marks the arrows of a rule while the mouse is over its card. */
@@ -67,14 +69,19 @@ function known(rules: RuleDef[], group: string): string[] {
 
 /** The cards of `shown`. `open` holds the ids of those that are unfolded. */
 export function ruleCards(host: CardHost, shown: EditRule[], open: Set<number>): HTMLElement[] {
-  const field = (p: Part, f: Field): HTMLElement => {
+  const field = (p: Part, f: Field, fields: Field[]): HTMLElement => {
     const set = (v: Value) => {
       p[f.key] = v;
+      if (f.kind === 'ref') for (const o of fields) if (o.kind === 'move' && o.of === f.key) p[o.key] = ''; // another model has others
       host.commit();
     };
     let input: HTMLElement;
     if (f.kind === 'choice') input = select(Object.entries(f.options), String(p[f.key]), f.label, set);
-    else if (f.kind === 'ref') {
+    else if (f.kind === 'move') {
+      const now = String(p[f.key]), list = host.movesOf(p[f.of]), lost = !!now && !list.includes(now);
+      input = select([['', 'All of them'], ...(lost ? [[now, `${now} (deleted)`] as [string, string]] : []), ...list.map((n): [string, string] => [n, n])], now, f.label, set);
+      input.classList.toggle('ed-missing', lost);
+    } else if (f.kind === 'ref') {
       const list = host.options(f), now = p[f.key], lost = now !== null && now !== 'any' && !list.some((o) => o.id === now);
       const s = select(
         [...(now === null || lost ? [['', lost ? 'Deleted' : 'Choose…'] as [string, string]] : []), ...(f.any ? [['any', f.any] as [string, string]] : []), ...list.map((o): [string, string] => [String(o.id), o.name])],
@@ -112,7 +119,7 @@ export function ruleCards(host: CardHost, shown: EditRule[], open: Set<number>):
         replace(q);
         host.commit();
       }), ...tools),
-      ...defs[p.type].fields.map((f) => field(p, f)));
+      ...defs[p.type].fields.filter((f) => f.kind !== 'move' || p[f.key] !== '' || host.movesOf(p[f.of]).length > 1).map((f) => field(p, f, defs[p.type].fields)));
 
   const group = (title: string, defs: Defs, list: Part[], most: number, add: string, first: string) => [
     make('h4', {}, title),

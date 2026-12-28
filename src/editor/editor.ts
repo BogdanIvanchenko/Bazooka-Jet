@@ -25,7 +25,7 @@ import { brushWeight, GROUND_MAX, GROUND_MIN, Sculpt, type Brush, type BrushMode
 import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
-  areaDefs, itemBox, itemFoot, itemLabels, itemName, itemSize, itemsOf, newId, modelOf, refFits, round3, rulesOf, sideways, toLevel, turnItem,
+  areaDefs, itemBox, itemFoot, itemLabels, itemName, itemSize, itemsOf, newId, modelOf, movesOf, refFits, round3, rulesOf, sideways, toLevel, turnItem,
   craftsIn, type AreaItem, type CraftItem, type Extras, type Item, type FireItem, type HouseItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type TreeItem, type VehicleItem, type WallItem, type ZoneItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
@@ -157,6 +157,7 @@ const ZONE_COLORS = ['#4fc3ff', '#c58bff', '#7ddc6f', '#ff7ab0', '#ffd24a', '#4f
 const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: Record<string, string>]>> = {
   wall: (i) => (i.kind === 'wall' && i.door ? ['door', { to: i.door.open ? 'close' : 'open' }] : ['blow', {}]), target: () => ['blow', {}], spawn: () => ['move', {}],
   light: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], fire: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }], spring: (i) => ['turn', { to: 'off' in i && i.off ? 'on' : 'off' }],
+  craft: (i) => ['motion', { to: i.kind === 'craft' && library.get(i.model)!.moves.every((m) => m.kind === 'spin') ? 'go' : 'there' }],
 };
 
 const PATH_TOOL = { tool: 'path' as const, label: 'Path', key: '', icon: '<path d="M6 40C10 26 40 30 38 18 37 10 24 12 26 4h12c0 6 14 4 15 14 1 14-26 12-27 22z"/>' };
@@ -551,6 +552,10 @@ export class Editor {
     const c = crafts[0], d = library.get(c.model)!, all = (v: Partial<CraftItem>) => crafts.forEach((q) => Object.assign(q, v));
     this.rangeField(p, 'Turned', '', c.turn, 345, 15, '°', (turn) => all({ turn }), true);
     this.numberField(p, 'Lifted', () => c.up, (up) => all({ up }), ...CRAFT.up, 0.05);
+    if (crafts.every((q) => movesOf(q).length)) this.choiceField(p, 'It moves', 'Rules can start and stop it in play either way', ['All the time', 'By a rule'], Number(!!c.still), (still) => crafts.forEach((q) => {
+      if (still) q.still = true;
+      else delete q.still;
+    }));
     if (crafts.some((q) => q.model !== c.model)) return;
     p.append(el('div', { className: 'dim' }, `${BREAK_NAMES[CRAFT_BREAKS.indexOf(d.breaks)]}${d.breaks === 'never' ? '' : `, ${d.breaks === 'bits' ? 'strength' : 'health'} ${d.hp}`}${d.pass ? ', players go through it' : ''}`),
       el('div', { className: 'ed-row' }, this.button('Edit model', () => this.build(d), 'Changes all that stand in the level')));
@@ -3285,6 +3290,10 @@ export class Editor {
     add.className = 'ed-add';
     const cards = ruleCards({
       rules: this.rules, newId, commit: () => this.commit(), nameOf: this.nameOf,
+      movesOf: (id) => {
+        const i = this.items.find((q) => q.id === id);
+        return i ? movesOf(i) : [];
+      },
       set: (rules) => {
         this.rules = rules;
         this.hotRule = null;
@@ -3331,7 +3340,7 @@ export class Editor {
     const hit = this.pick()?.item, zone = f.of.includes('zone') ? this.zoneAt() ?? (at && this.zoneAround(at)) : null;
     const item = hit && refFits(f, hit) ? hit : zone;
     if (!item) {
-      this.toast(`That doesn’t fit here. Click a ${f.doors ? 'door' : f.of.map((k) => ({ zone: 'zone', target: 'target', wall: 'wall', light: 'light', fire: 'fire', spring: 'water block', spawn: 'player spawn' })[k]).join(' or ')}, or press Esc.`, true);
+      this.toast(`That doesn’t fit here. Click a ${f.doors ? 'door' : f.of.map((k) => ({ zone: 'zone', target: 'target', wall: 'wall', light: 'light', fire: 'fire', spring: 'water block', spawn: 'player spawn', craft: 'model with a movement' })[k]).join(' or ')}, or press Esc.`, true);
       return;
     }
     this.picking = null;
@@ -3480,13 +3489,19 @@ export class Editor {
   private finishLink(from: Item) {
     const to = this.pick()?.item;
     if (!to || to === from) {
-      if (this.mouse.distanceTo(this.downAt) >= 4) this.toast('Drop the arrow on an object: a light, fire, water block, wall, target or player spawn', true);
+      if (this.mouse.distanceTo(this.downAt) >= 4) this.toast('Drop the arrow on an object: a light, fire, water block, wall, target, moving model or player spawn', true);
+      return;
+    }
+    if (to.kind === 'craft' && !movesOf(to).length) {
+      this.toast(`${this.nameOf(to.id)} has no movement. Give one of its parts a Movement in the model editor first`, true);
       return;
     }
     const [type, set] = LINK_ACTS[to.kind]!(to), act = newPart(ACTS, type, { ...set, what: to.id });
     const fresh = this.newRule(from), had = this.rules.find((r) => !r.ifs.length && JSON.stringify(r.when) === JSON.stringify(fresh.when));
     if (had && had.acts.length >= RULE_LIMITS.acts) return;
     if (!had && this.rules.length >= RULE_LIMITS.rules) return;
+    // the first rule for a model: from now on it waits for that
+    if (to.kind === 'craft' && !this.rules.some((r) => r.acts.some((a) => a.type === 'motion' && a.what === to.id))) to.still = true;
     const rule = had ?? fresh;
     rule.acts.push(act);
     if (!had) this.rules = [...this.rules, rule];

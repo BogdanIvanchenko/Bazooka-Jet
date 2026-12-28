@@ -94,6 +94,11 @@ export class Net {
     return (performance.now() + this.ahead) / 1000;
   }
 
+  /** Is that clock right by now? An older server never tells; then it doesn't matter. */
+  get inStep(): boolean {
+    return this.way < Infinity || performance.now() - this.since > 1500;
+  }
+
   /** Leaves co-op (level editor and playtests) until open() is called. */
   close(status: string) {
     clearTimeout(this.retry);
@@ -123,6 +128,7 @@ export class Net {
         this.online = true;
         this.lead = m.lead;
         this.asked = 0;
+        this.since = performance.now();
         this.askTime();
       }
       if (m.t === 'clock') {
@@ -144,6 +150,7 @@ export class Net {
   }
 
   private asked = 0;
+  private since = 0; // when it was asked first
   private way = Infinity; // how long the best answer about the time took, ms
   private askTime() {
     if (!this.asked++) this.way = Infinity;

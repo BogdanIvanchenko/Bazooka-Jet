@@ -3,7 +3,7 @@ import { CRAFT, copies, craftKey, craftModel, groupsOf, roots, shareTouch, units
 import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
 import type { Felled } from './felling';
 import { GLASS, Shelf, blend, glowOf, tone, type Model } from './model';
-import { poseOf, sweptBox } from './moves';
+import { Drive, poseOf, sweptBox } from './moves';
 import { VoxelPiece, lumps, type Origin } from './piece';
 import { poleKey, poleModel, type PoleDef } from './poles';
 import type { Terrain } from './terrain';
@@ -333,7 +333,7 @@ export class MoverPiece extends VoxelPiece {
   private first: Uint32Array | null = null; // the lumps it had when it was whole
 
   /** `base` is where the middle of the model is at height 0. */
-  constructor(readonly def: CraftDef, readonly made: MadeGroup, private readonly on: VoxelPiece, private readonly base: THREE.Vector3, lift: number, private readonly turn: number, i: number) {
+  constructor(readonly def: CraftDef, readonly made: MadeGroup, private readonly on: VoxelPiece, private readonly base: THREE.Vector3, lift: number, private readonly turn: number, i: number, readonly drive: Drive) {
     super(made.shape.cells, made.shape, corner(made.shape, base.x, base.y + lift, base.z), made.shape.voxel, { craft: i }, null);
     this.through = def.pass;
     this.special();
@@ -352,7 +352,7 @@ export class MoverPiece extends VoxelPiece {
 
   /** Goes to where it is at a time in seconds. */
   pose(secs: number) {
-    poseOf(this.def.moves, this.made.group, secs, this.turn, this.now).premultiply(this.foot).multiply(this.unfoot);
+    poseOf(this.def.moves, this.made.group, secs, this.turn, this.now, this.drive).premultiply(this.foot).multiply(this.unfoot);
     this.back.copy(this.now).invert();
     this.level = Math.abs(this.now.elements[5] - 1) < 1e-9;
   }
@@ -602,10 +602,10 @@ export const craftCorner = (d: CraftDef, s: CraftSpot, t: Terrain, houses: House
 export function placeCraft(d: CraftDef, s: CraftSpot, i: number, t: Terrain, houses: HouseDef[]): { piece: CraftBlock | CraftPiece; movers: MoverPiece[]; parts: CraftPart[] } {
   const made = madeCraft(d, s.turn), { shape } = made, floor = craftFloor(s, houses, t), at = corner(shape, s.x, floor + s.up, s.z), lifted = floor + s.up > t.floorOf(s) + 0.05; // what is on a table or a floor doesn't need the ground
   const piece = d.breaks === 'falls' || d.breaks === 'explodes' ? new CraftPiece(d, shape, at, i, lifted, made.movers.map((q) => q.shape)) : new CraftBlock(d, shape, at, i, lifted);
-  const base = new THREE.Vector3(s.x, floor + s.up - made.lift, s.z), movers: MoverPiece[] = [];
+  const base = new THREE.Vector3(s.x, floor + s.up - made.lift, s.z), movers: MoverPiece[] = [], drive = new Drive(d.moves, s.still);
   for (const q of made.movers) { // those that carry others come first
     const { on } = d.moves[q.group - 1];
-    movers.push(new MoverPiece(d, q, movers.find((o) => o.made.group === on) ?? piece, base, made.lift, s.turn, i));
+    movers.push(new MoverPiece(d, q, movers.find((o) => o.made.group === on) ?? piece, base, made.lift, s.turn, i, drive));
   }
   if (piece instanceof CraftPiece) piece.movers.push(...movers);
   const parts = [made, ...made.movers].flatMap((g, k) => [...g.boxes.keys()].map((no) => new CraftPart(made.units[no - 1], d, k ? movers[k - 1] : piece, g, g.unit!, no, i)));

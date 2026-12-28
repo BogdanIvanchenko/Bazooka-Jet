@@ -6,7 +6,7 @@ import { MOVE } from '../motor';
 import { HOUSE } from '../houses';
 import { houseSpot, placeHouse } from '../placed';
 import type { Terrain } from '../terrain';
-import { itemBox, itemFoot, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
+import { itemBox, itemFoot, itemName, movesOf, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
 import { library } from './library';
 import { insideLoop } from './outline';
@@ -245,6 +245,8 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   doors.forEach((d, i) => {
     if (d.kind === 'wall' && d.strong && !d.door!.open && !opened.has(d.id)) issues.push({ text: `Door ${i + 1} never opens: drag the orange dot of a zone to it`, ids: [d.id] });
   });
+  const steered = new Set(rules.flatMap((r) => r.acts.filter((a) => a.type === 'motion' && a.to !== 'halt').map((a) => a.what)));
+  for (const c of all) if (c.kind === 'craft' && c.still && movesOf(c).length && !steered.has(c.id)) issues.push({ text: `${itemName(c)} waits for a rule that moves it: drag the orange dot of a zone to it`, ids: [c.id] });
   issues.push(...checkRules(all, rules));
   return { issues, unreachable: far.list, traps: trap.list, cell: CELL };
 }
@@ -261,6 +263,8 @@ function checkRules(items: Item[], rules: EditRule[]): Issue[] {
       const open = defs[p.type].fields.some((f) => f.kind === 'ref' && p[f.key] === null) || refsOf(defs, p).some((id) => !ids.has(id));
       if (open) say(`has nothing chosen for “${defs[p.type].label}”`);
       else for (const f of defs[p.type].fields) if (f.kind === 'ref' && f.doors && !refFits(f, byId.get(Number(p[f.key]))!)) say(`needs a door, but its wall doesn’t slide`);
+      else if (f.kind === 'ref' && f.moves && !refFits(f, byId.get(Number(p[f.key]))!)) say('needs a model with a movement, but this one has none');
+      else if (f.kind === 'move' && p[f.key] && !movesOf(byId.get(Number(p[f.of]))!).includes(String(p[f.key]))) say(`uses the movement “${p[f.key]}”, which its model doesn’t have`);
     }
     if (!r.acts.length) say('has no action');
     if (r.when.type === 'signal' && !signals.has(r.when.name)) say(`waits for the signal “${r.when.name}”, which no rule sends`);

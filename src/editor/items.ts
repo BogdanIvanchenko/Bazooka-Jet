@@ -154,7 +154,9 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
 export const craftsIn = (items: Item[]): string[] => [...new Set(items.filter((i): i is CraftItem => i.kind === 'craft').map((i) => i.model))];
 
 /** Can a rule's field point at this item? */
-export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind) && (!f.doors || (i.kind === 'wall' && !!i.door));
+export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind) && (!f.doors || (i.kind === 'wall' && !!i.door)) && (!f.moves || movesOf(i).length > 0);
+/** The names of the movements that a model has. */
+export const movesOf = (i: Item): string[] => (i.kind === 'craft' ? [...new Set(library.get(i.model)!.moves.map((m) => m.name))] : []);
 
 /** The voxels of a tree, house, vehicle or model; undefined for other things. */
 export const modelOf = (i: Item): Model | undefined => (i.kind === 'tree' ? treeModel(i).shape : i.kind === 'house' ? madeHouse(i, 0).shape : i.kind === 'vehicle' ? madeVehicle(i).shape : i.kind === 'craft' ? madeCraft(library.get(i.model)!, i.turn).whole : undefined);
