@@ -4,7 +4,9 @@ import { targetShape } from '../shapes';
 import { TREE_NAMES, type TreeDef } from '../tree';
 import { HOUSE_NAMES, type HouseDef } from '../houses';
 import { VEHICLE_NAMES, type VehicleDef } from '../vehicles';
-import { madeHouse, madeVehicle } from '../placed';
+import { madeCraft, madeHouse, madeVehicle } from '../placed';
+import type { CraftSpot } from '../craft';
+import { library } from './library';
 import type { Model } from '../model';
 import { treeModel } from '../scenery';
 import { boxDepth, boxRotation } from '../light';
@@ -20,6 +22,8 @@ export type TargetItem = { id: number; kind: 'target' } & TargetDef;
 export type TreeItem = { id: number; kind: 'tree' } & TreeDef;
 export type HouseItem = { id: number; kind: 'house' } & HouseDef;
 export type VehicleItem = { id: number; kind: 'vehicle' } & VehicleDef;
+/** A model from the library. */
+export type CraftItem = { id: number; kind: 'craft' } & CraftSpot;
 export type SpawnItem = { id: number; kind: 'spawn' } & SpawnDef;
 export type LightItem = { id: number; kind: 'light' } & SoftBoxDef;
 export type FireItem = { id: number; kind: 'fire' } & FireDef;
@@ -30,7 +34,7 @@ export type ZoneItem = { id: number; kind: 'zone' } & ZoneDef;
 /** A selected part of the ground. With h = 0 and no texture it is only a selection and is never saved. */
 export type AreaItem = { id: number; kind: 'area' } & AreaDef;
 /** Things that stand on the ground. */
-export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
+export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
 export type Item = Prop | AreaItem;
 
 /** Level settings that are not objects. */
@@ -62,6 +66,7 @@ export function itemsOf(d: LevelData): Item[] {
     ...d.trees.map((t): Item => ({ id: newId(), kind: 'tree', ...t })),
     ...d.houses.map((h): Item => ({ id: newId(), kind: 'house', ...h })),
     ...d.vehicles.map((v): Item => ({ id: newId(), kind: 'vehicle', ...v })),
+    ...library.adopt(d.models, d.crafts).map((c): Item => ({ id: newId(), kind: 'craft', ...c })),
     ...d.terrain.areas.map((a): Item => ({ id: newId(), kind: 'area', ...a, points: a.points.map(([x, z]) => [x, z]) })),
     ...d.spawns.map((s): Item => ({ id: newId(), kind: 'spawn', ...s })),
     ...d.softBoxes.map((b): Item => ({ id: newId(), kind: 'light', ...b })),
@@ -109,7 +114,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
@@ -124,6 +129,9 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
     } else if (i.kind === 'vehicle') {
       const { id: _id, kind: _kind, ...def } = i;
       d.vehicles.push(def);
+    } else if (i.kind === 'craft') {
+      const { id: _id, kind: _kind, ...def } = i;
+      d.crafts.push(def);
     } else if (i.kind === 'spawn') d.spawns.push({ x: i.x, z: i.z, ...at(i) });
     else if (i.kind === 'light') {
       const { id: _id, kind: _kind, ...def } = i;
@@ -142,18 +150,21 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
   return d;
 }
 
+/** The models that stand in a level, each once. */
+export const craftsIn = (items: Item[]): string[] => [...new Set(items.filter((i): i is CraftItem => i.kind === 'craft').map((i) => i.model))];
+
 /** Can a rule's field point at this item? */
 export const refFits = (f: RefField, i: Item) => f.of.includes(i.kind as RefKind) && (!f.doors || (i.kind === 'wall' && !!i.door));
 
-/** The voxels of a tree, house or vehicle; undefined for other things. */
-export const modelOf = (i: Item): Model | undefined => (i.kind === 'tree' ? treeModel(i).shape : i.kind === 'house' ? madeHouse(i, 0).shape : i.kind === 'vehicle' ? madeVehicle(i).shape : undefined);
+/** The voxels of a tree, house, vehicle or model; undefined for other things. */
+export const modelOf = (i: Item): Model | undefined => (i.kind === 'tree' ? treeModel(i).shape : i.kind === 'house' ? madeHouse(i, 0).shape : i.kind === 'vehicle' ? madeVehicle(i).shape : i.kind === 'craft' ? madeCraft(library.get(i.model)!, i.turn).shape : undefined);
 /** Is it turned by a quarter, so that its width runs along z? */
 export const sideways = (h: HouseDef) => h.rot % 2 === 1;
 
 /** Width, height and depth of an item, metres (an area has no height of its own). */
 export function itemSize(i: Item): { x: number; y: number; z: number } {
   if (i.kind === 'wall') return { x: i.sx, y: i.h, z: i.sz };
-  if (i.kind === 'tree' || i.kind === 'house' || i.kind === 'vehicle') {
+  if (i.kind === 'tree' || i.kind === 'house' || i.kind === 'vehicle' || i.kind === 'craft') {
     const s = modelOf(i)!;
     return { x: s.nx * s.voxel, y: s.ny * s.voxel - s.y, z: s.nz * s.voxel };
   }
@@ -196,7 +207,7 @@ export function itemFoot(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
 export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
   const s = itemSize(i);
   if (i.kind === 'light') y += i.up - s.y / 2; // it hangs in the air
-  if (i.kind === 'spring') y += i.up;
+  if (i.kind === 'spring' || i.kind === 'craft') y += i.up;
   out.min.set(i.x - s.x / 2, y, i.z - s.z / 2);
   out.max.set(i.x + s.x / 2, y + s.y, i.z + s.z / 2);
   const m = modelOf(i);
@@ -217,6 +228,7 @@ export function itemName(i: Item): string {
   if (i.kind === 'tree') return TREE_NAMES[i.type];
   if (i.kind === 'house') return HOUSE_NAMES[i.type];
   if (i.kind === 'vehicle') return VEHICLE_NAMES[i.type];
+  if (i.kind === 'craft') return library.get(i.model)!.name;
   return targetShape(i.type).name;
 }
 
@@ -229,6 +241,6 @@ export function turnItem(i: Item, cx: number, cz: number) {
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
   if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
-  if (i.kind === 'tree' || i.kind === 'vehicle') i.turn = (i.turn + 90) % 360;
+  if (i.kind === 'tree' || i.kind === 'vehicle' || i.kind === 'craft') i.turn = (i.turn + 90) % 360;
   if (i.kind === 'target' || i.kind === 'house') i.rot = (i.rot + 1) % 4;
 }

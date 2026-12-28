@@ -26,7 +26,7 @@ import { Terrain, type Mask } from '../terrain';
 import { checkLevel, conflict, outside, type Strip } from './check';
 import {
   areaDefs, itemBox, itemFoot, itemLabels, itemName, itemSize, itemsOf, newId, modelOf, refFits, round3, rulesOf, sideways, toLevel, turnItem,
-  type AreaItem, type Extras, type Item, type FireItem, type HouseItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type TreeItem, type VehicleItem, type WallItem, type ZoneItem,
+  craftsIn, type AreaItem, type CraftItem, type Extras, type Item, type FireItem, type HouseItem, type LightItem, type Prop, type Settings, type SpringItem, type TargetItem, type TreeItem, type VehicleItem, type WallItem, type ZoneItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
 import { ruleCards, ruleRefs, type EditRule } from './rulecards';
@@ -37,12 +37,15 @@ import type { Shedding } from '../leaves';
 import { TREE, TREE_NAMES, TREE_TYPES, defaultTree } from '../tree';
 import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { VoxelPiece } from '../piece';
-import { houseSpot } from '../placed';
+import { craftFloor, houseSpot } from '../placed';
+import { CRAFT, CRAFT_BREAKS, newCraft, type CraftDef } from '../craft';
+import { library } from './library';
+import { BREAK_NAMES, Modeler } from './modeler';
 import { HOUSE, HOUSE_NAMES, HOUSE_TYPES, defaultHouse } from '../houses';
 import { VEHICLE, VEHICLE_NAMES, VEHICLE_TYPES, defaultVehicle } from '../vehicles';
 import { ROAD, defaultRoad, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
-import { Outlines, designPictures, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
+import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
 const SNAPS = [1, 0.5, 0.25];
@@ -65,7 +68,7 @@ const BOX_UP = 3.5;
 const LANTERN_MAX = 3; // metres wide
 
 /** Which objects the bar at the bottom shows. */
-const FILTERS = ['All', 'Objects', 'Houses', 'Vehicles', 'Trees', 'Effects'] as const;
+const FILTERS = ['All', 'Objects', 'Models', 'Houses', 'Vehicles', 'Trees', 'Effects'] as const;
 type Filter = (typeof FILTERS)[number];
 
 /** Where the browser remembers which groups of the panels are folded, and the filter. */
@@ -76,6 +79,7 @@ const UI_STORE = 'voxel-shooter.editor.ui';
 const FOLDED = ['Player camera', 'Weather', 'Sky', 'Water', 'Light', 'Fog', 'Picture'];
 
 interface Preset {
+  craft?: string; // the model it places
   label: string;
   key: string;
   make(): Placeable;
@@ -110,7 +114,7 @@ const PRESETS: Preset[] = [
 
 /** Things with handles. */
 type Handled = WallItem | SpringItem | AreaItem | LightItem | FireItem | ZoneItem | TreeItem | HouseItem;
-const MOST = { house: [HOUSE.most, 'houses'], vehicle: [VEHICLE.most, 'vehicles'], tree: [TREE.most, 'trees'], light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
+const MOST = { craft: [CRAFT.most, 'models'], house: [HOUSE.most, 'houses'], vehicle: [VEHICLE.most, 'vehicles'], tree: [TREE.most, 'trees'], light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
 
 /** Handles of a wall: one per side, plus its height (h). An area has its height and a handle to move it (m). */
 type Handle = '+x' | '-x' | '+z' | '-z' | 'h' | 'm';
@@ -276,6 +280,17 @@ export class Editor {
   private picturesOf = '';
   private readonly pictures = new Map<string, string>(); // of the objects, for the configurator
   readonly configurator = new Configurator(() => this.pictures);
+  private readonly modelTiles: HTMLElement[] = []; // after those of the presets
+  private readonly newTile = this.button('', () => this.build(null), 'Build your own object from simple shapes');
+  private modelPresets: Preset[] = [];
+  private modelsKey = '';
+  private readonly modelPics = new Map<CraftDef, string>();
+  /** The screen where models are built. */
+  readonly modeler = new Modeler({
+    change: (d) => this.keepModel(d),
+    close: (d, place) => this.modelerClosed(d, place),
+    remove: (d) => library.remove(d.id),
+  });
   private readonly selectedBridges = new Set<BridgeDef>(); // never together with anything else
   /** Settings for the next bridge and rock. `slope` is only for rocks, degrees. */
   private readonly spans: Record<SpanTool, Pick<BridgeDef, 'w' | 't' | 'arch' | 'soft' | 'rough' | 'tex'> & { slope: number }> = {
@@ -408,6 +423,7 @@ export class Editor {
     }
     this.setLevel(draft);
     this.last = this.snapshot();
+    problem ||= library.problem;
     try {
       this.kept = localStorage.getItem(KEPT_STORE);
     } catch { /* storage is blocked */ }
@@ -473,6 +489,71 @@ export class Editor {
     this.rules = rulesOf(d, this.items);
     this.openRules.clear();
     this.selected.clear();
+  }
+
+  /** A model was changed: also in the level. */
+  private keepModel(d: CraftDef): boolean {
+    const kept = library.keep(d);
+    if (this.items.some((i) => i.kind === 'craft' && i.model === d.id)) this.save();
+    return kept;
+  }
+
+  private modelerClosed(d: CraftDef | null, place: boolean) {
+    this.keys.clear();
+    this.refresh();
+    const p = place && d && this.modelPresets.find((q) => q.craft === d.id);
+    if (p) this.setPreset(p);
+  }
+
+  /** Opens the model editor, for a new model or one of the library. */
+  private build(d: CraftDef | null) {
+    if (this.drag) return;
+    this.setPreset(null);
+    if (library.full && !(d && library.isOwn(d.id))) return this.toast(`This browser keeps ${CRAFT.models} models. Delete one you don’t need first`, true);
+    this.modeler.open(d ?? newCraft(), !d);
+  }
+
+  /** Tiles of the models in the bar at the bottom. */
+  private syncModels() {
+    const used = craftsIn(this.items), key = `${library.version}/${used.join()}`;
+    if (key === this.modelsKey) return;
+    this.modelsKey = key;
+    const defs = [...library.list, ...used.filter((id) => !library.isOwn(id)).map((id) => library.get(id)!)], missing = defs.filter((d) => !this.modelPics.has(d));
+    if (missing.length) craftPictures(missing).forEach((pic, i) => this.modelPics.set(missing[i], pic));
+    for (const d of this.modelPics.keys()) if (!defs.includes(d)) this.modelPics.delete(d);
+    const now = this.preset?.craft;
+    this.modelPresets = defs.map((d) => ({ label: d.name, key: '', craft: d.id, make: () => ({ id: 0, kind: 'craft', model: d.id, x: 0, z: 0, turn: 0, up: 0 }) }));
+    for (const t of [...this.modelTiles.splice(0), this.newTile]) t.remove();
+    defs.forEach((d, i) => {
+      const p = this.modelPresets[i], pick = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${d.name}`), edit = this.button('', () => this.build(d), `Edit ${d.name}`);
+      pick.append(el('img', { src: this.modelPics.get(d)!, alt: '', draggable: false }), el('span', {}, d.name));
+      edit.className = 'ed-edit';
+      edit.ariaLabel = `Edit ${d.name}`;
+      edit.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14l1-4 7.5-7.5 3 3L6 13z"/></svg>';
+      this.modelTiles.push(el('div', { className: 'ed-design ed-model' }, pick, edit));
+    });
+    const add = this.newTile;
+    add.className = 'ed-new';
+    add.innerHTML = '<svg viewBox="0 0 62 44" aria-hidden="true"><path d="M31 5 52 14v17L31 40 10 31V14zM10 14l21 9 21-9M31 23v17"/></svg>';
+    add.append(el('span', {}, 'New model'));
+    this.palette.append(add, ...this.modelTiles);
+    this.showTiles();
+    if (now) this.setPreset(this.modelPresets.find((p) => p.craft === now) ?? null);
+  }
+
+  /** Shows the tiles that the filter lets through. */
+  private showTiles() {
+    PRESETS.forEach((p, i) => ((this.palette.children[i] as HTMLElement).hidden = this.filter !== 'All' && this.filter !== filterOf(p)));
+    for (const t of [this.newTile, ...this.modelTiles]) t.hidden = this.filter !== 'All' && this.filter !== 'Models';
+  }
+
+  private craftFields(p: HTMLElement, crafts: CraftItem[]) {
+    const c = crafts[0], d = library.get(c.model)!, all = (v: Partial<CraftItem>) => crafts.forEach((q) => Object.assign(q, v));
+    this.rangeField(p, 'Turned', '', c.turn, 345, 15, '°', (turn) => all({ turn }), true);
+    this.numberField(p, 'Lifted', () => c.up, (up) => all({ up }), ...CRAFT.up, 0.05);
+    if (crafts.some((q) => q.model !== c.model)) return;
+    p.append(el('div', { className: 'dim' }, `${BREAK_NAMES[CRAFT_BREAKS.indexOf(d.breaks)]}${d.breaks === 'never' ? '' : `, ${d.breaks === 'bits' ? 'strength' : 'health'} ${d.hp}`}${d.pass ? ', players go through it' : ''}`),
+      el('div', { className: 'ed-row' }, this.button('Edit model', () => this.build(d), 'Changes all that stand in the level')));
   }
 
   private snapshot(): string {
@@ -743,9 +824,10 @@ export class Editor {
       this.select([]);
     }
     PRESETS.forEach((q, i) => this.palette.children[i].classList.toggle('active', q === p));
+    this.modelPresets.forEach((q, i) => this.modelTiles[i].children[0].classList.toggle('active', q === p));
     if (p) {
       if (this.filter !== 'All' && this.filter !== filterOf(p)) this.setFilter('All'); // picked with its key
-      this.palette.children[PRESETS.indexOf(p)].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      (p.craft ? this.modelTiles[this.modelPresets.indexOf(p)] : this.palette.children[PRESETS.indexOf(p)]).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }
 
@@ -801,7 +883,7 @@ export class Editor {
   }
 
   private groundAt(i: Item): number {
-    return i.kind === 'house' ? houseSpot(i, this.host.level.terrain).base : i.kind === 'area' ? this.host.level.terrain.at(i.x, i.z) : i.kind === 'zone' ? zoneSpan(this.host.level.terrain, i).base : this.host.level.terrain.floorOf(i);
+    return i.kind === 'house' ? houseSpot(i, this.host.level.terrain).base : i.kind === 'craft' ? craftFloor(i, this.items.filter((q): q is HouseItem => q.kind === 'house'), this.host.level.terrain) : i.kind === 'area' ? this.host.level.terrain.at(i.x, i.z) : i.kind === 'zone' ? zoneSpan(this.host.level.terrain, i).base : this.host.level.terrain.floorOf(i);
   }
 
   /** The area under a point; the newest one when they overlap, a selected one first. */
@@ -826,8 +908,8 @@ export class Editor {
         const hit = new TreePiece(shape, 0, new THREE.Vector3(item.x - shape.x, y - shape.y, item.z - shape.z), 0).raycast(this.ray.ray.origin, this.ray.ray.direction, 600);
         if (!hit) continue;
         p.copy(hit.point);
-      } else if (item.kind === 'house' || item.kind === 'vehicle') { // through its windows and doors
-        const s = modelOf(item)!, hit = new VoxelPiece(s.cells, s, new THREE.Vector3(item.x - s.x, this.groundAt(item) - s.y, item.z - s.z), s.voxel, {}, null).raycast(this.ray.ray.origin, this.ray.ray.direction, 600);
+      } else if (item.kind === 'house' || item.kind === 'vehicle' || item.kind === 'craft') { // through its windows and doors
+        const s = modelOf(item)!, hit = new VoxelPiece(s.cells, s, new THREE.Vector3(item.x - s.x, this.groundAt(item) + (item.kind === 'craft' ? item.up : 0) - s.y, item.z - s.z), s.voxel, {}, null).raycast(this.ray.ray.origin, this.ray.ray.direction, 600);
         if (!hit) continue;
         p.copy(hit.point);
       }
@@ -858,7 +940,7 @@ export class Editor {
   private get handleItem(): Handled | null {
     if (this.selected.size !== 1 || this.preset || this.groundTool) return null;
     const i = this.selection[0];
-    return !i || i.kind === 'spawn' || i.kind === 'target' || i.kind === 'vehicle' ? null : i;
+    return !i || i.kind === 'spawn' || i.kind === 'target' || i.kind === 'vehicle' || i.kind === 'craft' ? null : i;
   }
 
   /**
@@ -2196,8 +2278,9 @@ export class Editor {
     const walls = this.items.filter((i): i is WallItem => i.kind === 'wall').map(({ x, z, sx, sz }) => ({ x, z, sx, sz })), at = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).map(({ x, z }) => ({ x, z }));
     const trees = this.items.filter((i): i is TreeItem => i.kind === 'tree').map(({ x, z, trunk }) => ({ x, z, trunk }));
     const houses = this.items.filter((i): i is HouseItem => i.kind === 'house'), vehicles = this.items.filter((i): i is VehicleItem => i.kind === 'vehicle');
-    const def = { trees, houses, vehicles, drawTrees: false as const, patches: this.patches, lines: this.lines, designs: this.designs, poles: this.poles, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
-    const key = JSON.stringify([def, this.groundKey]);
+    const crafts = this.items.filter((i): i is CraftItem => i.kind === 'craft'), models = craftsIn(crafts).map((id) => library.get(id)!);
+    const def = { trees, houses, vehicles, crafts, models, drawTrees: false as const, patches: this.patches, lines: this.lines, designs: this.designs, poles: this.poles, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
+    const key = JSON.stringify([{ ...def, models: library.version }, this.groundKey]);
     if (key === this.sceneryKey) return;
     this.sceneryKey = key;
     const t = performance.now();
@@ -2468,7 +2551,7 @@ export class Editor {
 
   /** Lets the water blocks flow around everything, and the rain land on it. */
   private syncAir() {
-    const solid = this.items.filter((i): i is WallItem | TargetItem | TreeItem | HouseItem | VehicleItem => (i.kind === 'wall' || i.kind === 'target' || i.kind === 'tree' || i.kind === 'house' || i.kind === 'vehicle') && !this.cutAway(i));
+    const solid = this.items.filter((i): i is WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem => (i.kind === 'wall' || i.kind === 'target' || i.kind === 'tree' || i.kind === 'house' || i.kind === 'vehicle' || (i.kind === 'craft' && !library.get(i.model)!.pass)) && !this.cutAway(i));
     const springs = this.items.filter((i): i is SpringItem => i.kind === 'spring' && !i.off && !this.cutAway(i)), { flow, sky, view, banks, scenery } = this.host.level, { water } = this.set;
     if (springs.length || this.set.weather || flow.active || water || this.lakeKey) {
       const key = JSON.stringify([springs, solid.map((i) => [i.x, i.z, i.y, i.kind === 'tree' ? [i.trunk, i.h] : [itemSize(i), i.kind === 'wall' || i.kind === 'target' ? i.tex?.relief : 0]]), this.set.water?.level, !!this.set.weather, this.openTunnels, scenery.version]);
@@ -2851,6 +2934,7 @@ export class Editor {
     this.nameInput.value = this.set.name;
     this.undoBtn.disabled = !this.undoStack.length;
     this.redoBtn.disabled = !this.redoStack.length;
+    this.syncModels();
     this.buildProps();
     this.buildChecks();
   }
@@ -2900,7 +2984,7 @@ export class Editor {
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
     const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
     const doors = this.items.filter((i) => i.kind === 'wall' && i.door).length;
-    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('tree') ? `${n('tree')} trees · ` : ''}${n('house') ? `${n('house')} houses · ` : ''}${n('vehicle') ? `${n('vehicle')} vehicles · ` : ''}${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.roads.length ? `${this.roads.length} roads · ` : ''}${posts ? `${posts} poles · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
+    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('tree') ? `${n('tree')} trees · ` : ''}${n('house') ? `${n('house')} houses · ` : ''}${n('vehicle') ? `${n('vehicle')} vehicles · ` : ''}${n('craft') ? `${n('craft')} models · ` : ''}${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.roads.length ? `${this.roads.length} roads · ` : ''}${posts ? `${posts} poles · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
   }
 
   private buildProps() {
@@ -2939,7 +3023,7 @@ export class Editor {
 
   private setFilter(f: Filter) {
     this.filter = f;
-    PRESETS.forEach((p, i) => ((this.palette.children[i] as HTMLElement).hidden = f !== 'All' && f !== filterOf(p)));
+    this.showTiles();
     FILTERS.forEach((g, i) => {
       const b = this.filterBtns.children[i];
       b.classList.toggle('active', g === f);
@@ -3095,6 +3179,8 @@ export class Editor {
     const houses = sel.filter((i): i is HouseItem => i.kind === 'house'), cars = sel.filter((i): i is VehicleItem => i.kind === 'vehicle');
     if (houses.length) this.houseFields(p, houses);
     if (cars.length) this.vehicleFields(p, cars);
+    const crafts = sel.filter((i): i is CraftItem => i.kind === 'craft');
+    if (crafts.length) this.craftFields(p, crafts);
     if (one?.kind === 'fire') this.fireFields(p, one);
     if (one?.kind === 'spring') this.springFields(p, one);
     if (one?.kind === 'light') {
@@ -3988,7 +4074,7 @@ export class Editor {
       this.refresh();
     });
     this.loadUi();
-    for (const f of FILTERS) this.filterBtns.append(this.button(f, () => this.setFilter(f), f === 'Effects' ? 'Lights, fire and water' : f === 'Objects' ? 'Walls, targets and spawns' : ''));
+    for (const f of FILTERS) this.filterBtns.append(this.button(f, () => this.setFilter(f), f === 'Effects' ? 'Lights, fire and water' : f === 'Objects' ? 'Walls, targets and spawns' : f === 'Models' ? 'Those you built yourself' : ''));
     this.palette.addEventListener('wheel', (e) => {
       if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       e.preventDefault();
@@ -4033,6 +4119,7 @@ export class Editor {
           ['Export', 'Save the level as a file', () => this.exportFile()],
           ['Back to saved', 'The level as it was when you last pressed Save', () => this.backToSaved()],
           null,
+          ['Model editor', 'Build your own objects from simple shapes', () => this.build(null)],
           ['Configurator', 'Weapons, inventory, objects, characters, effects', () => this.configurator.open()],
         ]), this.nameInput,
         this.button('Demo level', () => this.replace(DEMO_LEVEL, 'Demo level loaded. Undo brings the old one back.'), 'Sample arena with walls'),
@@ -4065,7 +4152,7 @@ function segmentDistance(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): 
   return a.clone().addScaledVector(d, t).distanceTo(p);
 }
 
-const filterOf = (p: Preset): Filter => (['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : p.make().kind === 'tree' ? 'Trees' : p.make().kind === 'house' ? 'Houses' : p.make().kind === 'vehicle' ? 'Vehicles' : 'Objects');
+const filterOf = (p: Preset): Filter => (p.craft ? 'Models' : ['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : p.make().kind === 'tree' ? 'Trees' : p.make().kind === 'house' ? 'Houses' : p.make().kind === 'vehicle' ? 'Vehicles' : 'Objects');
 /** The points of a stretch of a curve: those it had, new ends, and one next to each new end so that it keeps its shape. */
 function partOf(pts: Pt[], old: Pt[], a: number, b: number, step: number, most: number): Pt[] {
   const nodes = old.map((p) => pts.reduce((best, q, i) => (Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(pts[best][0] - p[0], pts[best][1] - p[1]) ? i : best), 0));

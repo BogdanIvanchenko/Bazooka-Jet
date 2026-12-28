@@ -9,13 +9,13 @@ import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
 import { VoxelPiece } from './piece';
-import { Fragile, HousePiece, PolePiece, VehiclePiece, clearOfHouse, clearOfVehicle, madePole, placeHouse, placeVehicle } from './placed';
+import { CraftBlock, CraftPiece, Fragile, HousePiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
 import { hash3, type RemovedVoxel } from './voxel';
 
 /** What the scenery is made from, and what it keeps clear of. */
-export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'objectRes' | 'water'> & {
+export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'models' | 'crafts' | 'objectRes' | 'water'> & {
   trees: { x: number; z: number; trunk: number }[]; // with all their settings, unless
   drawTrees?: false; // … the editor draws them itself, like houses and vehicles
   walls: { x: number; z: number; sx: number; sz: number }[];
@@ -357,6 +357,19 @@ export class Scenery {
         put(piece);
       });
     }
+    const models = new Map(d.models.map((m) => [m.id, m]));
+    const high: (CraftBlock | CraftPiece)[] = [];
+    if (d.drawTrees !== false) d.crafts.forEach((s, i) => {
+      const { piece, geo } = placeCraft(models.get(s.model)!, s, i, terrain, d.houses);
+      this.show(piece, geo);
+      if (piece instanceof CraftPiece) this.fragile.push(piece);
+      if (piece.lifted) high.push(piece);
+      put(piece);
+    });
+    this.stacks = high.flatMap((p) => {
+      const on = this.near((p.box.min.x + p.box.max.x) / 2, (p.box.min.z + p.box.max.z) / 2, Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2).filter((q) => q !== p && restsOn(p, q));
+      return on.length ? [{ p, on, key: this.stackKey(on) }] : [];
+    });
     const posts: { x: number; z: number; r: number }[] = [];
     d.poles.forEach((p, line) => {
       let last: { piece: PolePiece; ends: number[][] } | null = null;
@@ -398,6 +411,7 @@ export class Scenery {
       && !d.trees.some((t) => Math.hypot(x - t.x, z - t.z) < t.trunk * 0.7 + r)
       && !d.houses.some((h) => !clearOfHouse(h, x, z, r))
       && !d.vehicles.some((v) => !clearOfVehicle(v, x, z, r))
+      && !d.crafts.some((s) => !clearOfCraft(models.get(s.model)!, s, x, z, r))
       && !posts.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + r)
       && !(terrain.road && [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => terrain.road!.at(x + a, z + b) > -Infinity))
       && !along.some(({ t, pts }) => pts.some((q) => Math.abs(q[0] - x) < t + r + 0.2 && Math.hypot(q[0] - x, q[1] - z) < t + r));
@@ -508,9 +522,9 @@ export class Scenery {
     return this.pieces.some((q) => q.box.min.x < x1 && q.box.max.x > x0 && q.box.min.z < z1 && q.box.max.z > z0);
   }
 
-  /** Vehicles among those with health. */
-  get vehicles(): VehiclePiece[] {
-    return this.fragile.filter((p) => p instanceof VehiclePiece);
+  /** Those that do something when their health is gone. */
+  get bursting(): (VehiclePiece | CraftPiece)[] {
+    return this.fragile.filter((p) => p instanceof VehiclePiece || p instanceof CraftPiece);
   }
   /** Height of the road or the floor of a house that is left at a place, or −Infinity. */
   slabAt(x: number, z: number, indoors = false): number {
@@ -543,8 +557,8 @@ export class Scenery {
         if (ground) p.shaken = true;
         continue;
       }
-      const h = p instanceof TreePiece ? inTree : p instanceof HousePiece ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
-      if (!p.alive || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
+      const h = p instanceof TreePiece ? inTree : p instanceof HousePiece || p instanceof CraftBlock ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
+      if (!p.alive || !h || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
       if (p instanceof TreePiece) {
         p.strike(c, r, h, seed, out);
         this.felled.push(...p.felled.splice(0));
@@ -559,12 +573,24 @@ export class Scenery {
     }
   }
 
+  /** Models that stand on other things, and how those were when that was looked at last. */
+  private stacks: { p: CraftBlock | CraftPiece; on: VoxelPiece[]; key: number }[] = [];
+  private readonly stackKey = (on: VoxelPiece[]) => on.reduce((n, q) => n + (q.alive ? q.changes : 1e7), 0);
+
   /** Once per frame: lets loose pieces fall and brings the meshes in line. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
+    for (const s of this.stacks) {
+      const key = this.stackKey(s.on);
+      if (key === s.key) continue;
+      s.key = key;
+      if (s.on.some((q) => restsOn(s.p, q))) continue;
+      s.p.lifted = false; // nothing holds it any more
+      s.p.shaken = true;
+    }
     const now = performance.now() / 1000;
     for (const p of this.pieces) {
       if (!p.alive || !(p.dirty || p.shaken)) continue;
-      if (p instanceof TreePiece || p instanceof HousePiece || p instanceof Fragile) {
+      if (p instanceof TreePiece || p instanceof HousePiece || p instanceof CraftBlock || p instanceof Fragile) {
         if (p instanceof PolePiece && p.felled.length) this.felled.push(...p.felled.splice(0)); // broken by a shot
         if (now < p.wait) continue;
         p.wait = now + REMESH;

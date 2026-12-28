@@ -4,14 +4,17 @@ import type { Terrain } from './terrain';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
 
 /** What a piece belongs to: its number in one of the lists of the level. */
-export type Origin = { patch?: number; line?: number; tree?: number; house?: number; vehicle?: number; road?: number; pole?: number };
+export type Origin = { patch?: number; line?: number; tree?: number; house?: number; vehicle?: number; road?: number; pole?: number; craft?: number };
 
 /** A rock, or a piece of a drawn wall. It shares its model until it is damaged. */
 export class VoxelPiece extends VoxelGrid {
   mesh: THREE.Mesh | null = null;
   dirty = false;
+  changes = 0; // goes up with every voxel that is lost
   shaken = false; // the ground near it broke
+  through = false; // characters walk through it
   wait = 0; // seconds of performance.now(): it isn't worked out again before then
+  protected rooted = 1; // so many of the lowest layers hold up what is on them
   protected whole = false; // it is always made again as one mesh
   private own = false;
   private anew = false;
@@ -40,11 +43,19 @@ export class VoxelPiece extends VoxelGrid {
     }
     this.cells[this.idx(x, y, z)] = 0;
     this.dirty = true;
+    this.changes++;
     // the voxels next to it show now, or are lit differently
     for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
   }
   private block(x: number, y: number, z: number): number {
     return (x >> 4) + 64 * ((y >> 4) + 64 * (z >> 4));
+  }
+
+  blocksCircle(px: number, pz: number, radius: number, yMin: number, yMax: number): boolean {
+    return !this.through && super.blocksCircle(px, pz, radius, yMin, yMax);
+  }
+  supportUnder(px: number, pz: number, radius: number, maxY: number): number {
+    return this.through ? -Infinity : super.supportUnder(px, pz, radius, maxY);
   }
 
   geometry(x0 = 0, x1 = this.nx, y0 = 0, y1 = this.ny, z0 = 0, z1 = this.nz): THREE.BufferGeometry {
@@ -135,7 +146,7 @@ export class VoxelPiece extends VoxelGrid {
       seen[i] = 1;
       queue.push(i);
     };
-    for (let i = 0; i < nx * nz; i++) visit(i);
+    for (let i = 0; i < Math.min(ny, this.rooted) * nx * nz; i++) visit(i);
     for (let i = queue.pop(); i !== undefined; i = queue.pop()) {
       const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
       if (x) visit(i - 1);

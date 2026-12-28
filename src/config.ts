@@ -70,7 +70,7 @@ export const SECTIONS: SectionDef[] = [
       num('grass', 'Grass shadows', 50, 0, 100, 5, '%', 'How much of the grass in the beam casts a shadow. At 0 none does, which is the fastest. In co-op this setting stays your own'),
     ] },
   ] },
-  { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone. Houses, vehicles and poles have a health of their own, which is set in the level editor.', items: [
+  { key: 'objects', label: 'Objects', note: 'An object explodes when its health is gone. Houses, vehicles, poles and models have a health of their own, which is set in the level editor.', items: [
     ...TARGET_TYPES.map((t) => hp(t, targetShape(t).name)),
     hp('wall', 'Walls', 75, 'HP per m³', 'They break bit by bit: more health, smaller holes'),
     hp('door', 'Doors', 75, 'HP per m³', 'Unless a door is set to be unbreakable'),

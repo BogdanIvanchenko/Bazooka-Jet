@@ -8,6 +8,7 @@ import { houseSpot, placeHouse } from '../placed';
 import type { Terrain } from '../terrain';
 import { itemBox, itemFoot, itemName, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
+import { library } from './library';
 import { insideLoop } from './outline';
 import { ruleRefs, type EditRule } from './rulecards';
 
@@ -54,6 +55,10 @@ export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name:
     const o = a.kind === 'house' ? b : a;
     if (o.kind !== 'house' && o.kind !== 'vehicle' && o.kind !== 'tree') return null;
   }
+  if (a.kind === 'craft' || b.kind === 'craft') { // these can be put together with anything, also on top of each other
+    if (a.kind !== 'spawn' && b.kind !== 'spawn') return null;
+    if ((a.kind === 'craft' && library.get(a.model)?.pass) || (b.kind === 'craft' && library.get(b.model)?.pass) || ba.min.y >= bb.max.y - EPS || bb.min.y >= ba.max.y - EPS) return null;
+  }
   if (a.kind === 'spawn' || b.kind === 'spawn') {
     const [s, o] = a.kind === 'spawn' ? [a, b] : [b, a];
     if (o.kind === 'wall' && o.h <= STEP) return null; // low enough to stand on
@@ -85,7 +90,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
       if (houseSpot(a, terrain).rough > HOUSE.deep) issues.push({ text: `${name(a)} stands on ground that is too steep`, ids: [a.id] });
       const { piece } = placeHouse(a, 0, terrain), y = piece.origin.y + (piece.level + 1) * piece.cell.y;
       for (const s of spawns) if (piece.blocksCircle(s.x, s.z, PLAYER_RADIUS, y + STEP, y + BODY)) issues.push({ text: `${name(s)} is blocked by ${name(a).toLowerCase()}`, ids: [s.id, a.id] });
-    } else if ((a.kind === 'target' || a.kind === 'vehicle') && !terrain.flat) {
+    } else if ((a.kind === 'target' || a.kind === 'vehicle' || (a.kind === 'craft' && !a.up)) && !terrain.flat) {
       const b = boxes[i];
       const [lo, hi] = terrain.range(b.min.x, b.max.x, b.min.z, b.max.z);
       if (hi - lo > 0.5) issues.push({ text: `${name(a)} stands on uneven ground`, ids: [a.id] });

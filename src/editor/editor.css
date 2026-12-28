@@ -69,6 +69,12 @@ body.editing #hud { display: none; }
 .ed-design .ed-edit svg { width: 14px; height: 14px; fill: none; stroke: #e6e9ee; stroke-width: 1.6; stroke-linejoin: round; }
 .ed-over { margin: 6px 0; font-size: 12px; color: #ffc040; }
 
+#editor .ed-model > button:first-child { width: 82px; }
+.ed-model[hidden] { display: none; }
+.ed-model span { max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-new { border-style: dashed !important; }
+.ed-new svg { width: 48px; height: 40px; margin: 2px 0; fill: rgba(255, 154, 60, 0.14); stroke: #ff9a3c; stroke-width: 2.5; stroke-linejoin: round; }
+
 #editor label.ed-wide select { width: 156px; }
 
 .ed-group { border-bottom: 1px solid rgba(255, 255, 255, 0.08); }

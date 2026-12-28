@@ -4,7 +4,7 @@ import { Felling } from './felling';
 import { treeCut } from './tree';
 import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
 import { Level, STEP } from './level';
-import { Fragile, VehiclePiece } from './placed';
+import { CraftPiece, Fragile, VehiclePiece } from './placed';
 import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Sky, type SkyDef } from './sky';
@@ -115,7 +115,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
 (window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
-const pendingExplosions: { t: VoxelTarget | VehiclePiece; delay: number }[] = [];
+const pendingExplosions: { t: VoxelTarget | VehiclePiece | CraftPiece; delay: number }[] = [];
 const queued = new Set<number>();
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -169,7 +169,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
 }
 
 function checkExplosions(fx: boolean) {
-  for (const t of [...level.targets, ...level.scenery.vehicles]) {
+  for (const t of [...level.targets, ...level.scenery.bursting]) {
     if (!t.shouldExplode || queued.has(t.id)) continue;
     queued.add(t.id);
     if (fx) pendingExplosions.push({ t, delay: 0.12 + Math.random() * 0.12 });
@@ -204,10 +204,14 @@ function updateRams(dt: number) {
 
 const BURST = { r: 2.2, damage: 250 };
 /** No health left: it bursts, and the blast hurts its neighbours. */
-function explodeTarget(t: VoxelTarget | VehiclePiece, fx: boolean) {
+function explodeTarget(t: VoxelTarget | VehiclePiece | CraftPiece, fx: boolean) {
   if (!t.alive) return;
   if (t instanceof VehiclePiece) {
     explodeVehicle(t, fx);
+    return;
+  }
+  if (t instanceof CraftPiece) {
+    explodeCraft(t, fx);
     return;
   }
   const rest: RemovedVoxel[] = [];
@@ -238,6 +242,20 @@ function explodeVehicle(t: VehiclePiece, fx: boolean) {
     }
   }
   if (t.def.boom) applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
+}
+
+/** A model of one's own without health: it falls apart, or explodes. */
+function explodeCraft(t: CraftPiece, fx: boolean) {
+  const rest: RemovedVoxel[] = [], c = t.centre, boom = t.def.breaks === 'explodes';
+  t.shatter(fx ? rest : undefined);
+  level.touched(c, t.box.getSize(new THREE.Vector3()).length() / 2);
+  c.y = Math.min(c.y, t.box.min.y + 1);
+  if (fx) {
+    effects.voxelDebris(rest, c.clone().setY(t.box.min.y), boom ? 10 : 3, boom ? 1000 : 700);
+    if (boom) effects.explosion(c, 2.2);
+    else effects.dustBurst(c, UP, 24, 2);
+  }
+  if (boom) applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: t.id * 7919 + 13, k: 'x', ...blast(c, BURST.r, BURST.damage) }, fx);
 }
 
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
@@ -1207,6 +1225,10 @@ function frame(now: number) {
   sharpness.frame(now);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'edit') {
+    if (editor.modeler.isOpen) { // a page of its own over all this
+      editor.modeler.update(dt);
+      return;
+    }
     editor.update(dt);
     level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
     leaves.update(dt, editor.shedding(), leafFloor);

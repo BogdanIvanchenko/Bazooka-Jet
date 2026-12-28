@@ -12,6 +12,7 @@ import { PATH, type PathDef } from './paths';
 import { ROAD, defaultRoad, type RoadDef } from './roads';
 import { POLE, defaultPole, type PoleDef } from './poles';
 import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
+import { CRAFT, parseCraft, type CraftDef, type CraftSpot } from './craft';
 import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './vehicles';
 import { DESIGN, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
@@ -308,6 +309,8 @@ export interface LevelData {
   trees: TreeDef[];
   houses: HouseDef[];
   vehicles: VehicleDef[];
+  models: CraftDef[]; // made in the model editor, those that stand in this level
+  crafts: CraftSpot[]; // where they stand
   poles: PoleDef[]; // rows of them
   patches: PatchDef[]; // painted rocks and grass
   lines: LineDef[]; // drawn walls
@@ -456,6 +459,8 @@ export function parseLevel(raw: unknown): LevelData {
   few(l.trees ?? [], 'trees', TREE.most);
   few(l.houses ?? [], 'houses', HOUSE.most);
   few(l.vehicles ?? [], 'vehicles', VEHICLE.most);
+  few(l.crafts ?? [], 'crafts', CRAFT.most);
+  const models = few(l.models ?? [], 'models', CRAFT.models).map((m, i) => parseCraft(m, `models[${i}]`));
   few(l.poles ?? [], 'poles', POLE.most);
   few(ground.roads ?? [], 'terrain.roads', ROAD.most);
   const water = l.water ? obj(l.water, 'water') : null;
@@ -591,6 +596,11 @@ export function parseLevel(raw: unknown): LevelData {
         voxel: num(t.voxel, `${at}.voxel`, VEHICLE.voxels[0], VEHICLE.voxels[VEHICLE.voxels.length - 1]), turn: num(t.turn, `${at}.turn`, 0, 360), hp: num(t.hp, `${at}.hp`, ...VEHICLE.hp), boom: t.boom !== false, ...height(t.y, at),
       };
     }),
+    models,
+    crafts: list(l.crafts ?? [], 'crafts', (t, at): CraftSpot => {
+      if (!models.some((m) => m.id === t.model)) throw new Error(`${at}.model “${String(t.model)}” is not in “models”`);
+      return { model: t.model as string, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), turn: num(t.turn, `${at}.turn`, 0, 360), up: num(t.up ?? 0, `${at}.up`, ...CRAFT.up), ...height(t.y, at) };
+    }),
     poles: list(l.poles ?? [], 'poles', (p, at): PoleDef => {
       const own = defaultPole();
       return {
@@ -695,5 +705,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
 }

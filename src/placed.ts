@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { craftKey, craftModel, roots, type CraftDef, type CraftSpot } from './craft';
 import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
 import type { Felled } from './felling';
 import { GLASS, Shelf, blend, tone, type Model } from './model';
@@ -9,11 +10,11 @@ import { vehicleModel, vehicleReach, type VehicleDef } from './vehicles';
 import { hash3, type RemovedVoxel } from './voxel';
 
 /** Things that are hurt as a whole, and what weapons call them: numbers above those of the targets. */
-const VEHICLE_ID = 10000, POLE_ID = 20000;
+const VEHICLE_ID = 10000, POLE_ID = 20000, CRAFT_ID = 30000;
 
 interface Made { shape: Model; geo: THREE.BufferGeometry }
 const make = (shape: Model): Made => ({ shape, geo: new VoxelPiece(shape.cells, shape, new THREE.Vector3(), shape.voxel, {}, null).geometry() });
-const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120);
+const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120), crafts = new Shelf<Made>(150);
 
 /** Its floor is above the highest ground below it, and its foundation goes down to the lowest. */
 export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number; rough: number } {
@@ -27,6 +28,10 @@ export function madeHouse(h: HouseDef, deep: number): Made {
 export const madeVehicle = (l: VehicleDef): Made => vehicles.get([l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/'), () => make(vehicleModel(l)));
 export const madePole = (p: PoleDef, turn: number): Made => poles.get(poleKey(p, turn), () => make(poleModel(p, turn)));
 
+const NOTHING: Model = { cells: new Uint32Array(1), nx: 1, ny: 1, nz: 1, voxel: 0.05, x: 0.025, y: 0, z: 0.025 };
+/** A model that was built in the model editor. */
+export const madeCraft = (d: CraftDef, turn: number): Made => crafts.get(`${craftKey(d)}/${turn}`, () => make(craftModel(d, turn) ?? NOTHING));
+
 const corner = (m: Model, x: number, y: number, z: number) => new THREE.Vector3(x - m.x, y - m.y, z - m.z);
 
 /** Is there room for something r metres around, beside a house or vehicle? */
@@ -37,6 +42,23 @@ export function clearOfHouse(h: HouseDef, x: number, z: number, r: number): bool
 export function clearOfVehicle(v: VehicleDef, x: number, z: number, r: number): boolean {
   const [rx, , rz] = vehicleReach(v.type), a = (v.turn * Math.PI) / 180, dx = x - v.x, dz = z - v.z;
   return Math.abs(dx * Math.cos(a) - dz * Math.sin(a)) > rx + r || Math.abs(dx * Math.sin(a) + dz * Math.cos(a)) > rz + r;
+}
+
+export function clearOfCraft(d: CraftDef, s: CraftSpot, x: number, z: number, r: number): boolean {
+  const { shape: m } = madeCraft(d, s.turn), v = m.voxel, dx = x - s.x + m.x, dz = z - s.z + m.z;
+  return dx < -r || dz < -r || dx > m.nx * v + r || dz > m.nz * v + r;
+}
+
+/** What a model stands on: the ground, or the floor of the house around it. */
+export function craftFloor(s: Pick<CraftSpot, 'x' | 'z' | 'y'>, houses: HouseDef[], t: Terrain): number {
+  const floor = t.floorOf(s);
+  for (const h of houses) {
+    const [w, d] = h.rot % 2 ? [h.d, h.w] : [h.w, h.d];
+    if (Math.abs(s.x - h.x) > w / 2 || Math.abs(s.z - h.z) > d / 2) continue;
+    const { base } = houseSpot(h, t);
+    if (Math.abs(base - floor) < HOUSE.deep + 1) return base + houseVoxel(h);
+  }
+  return floor;
 }
 
 /** A house. It breaks bit by bit, but a pane of glass breaks as a whole. */
@@ -225,6 +247,78 @@ export class PolePiece extends Fragile {
     if (this.shaken && !this.broken && !this.held(terrain)) this.break(this.foot.y + 0.1, this.foot.clone().add(new THREE.Vector3(0.1, 0, 0)), this.id);
     if (this.wait !== Infinity) super.settle(terrain, out);
   }
+}
+
+/** Does the lowest layer of a piece stand on another one? */
+export function restsOn(p: VoxelPiece, q: VoxelPiece): boolean {
+  const { origin: o, cell: s } = p, { origin: a, cell: b } = q;
+  if (!q.alive || p.box.min.x > q.box.max.x || p.box.max.x < q.box.min.x || p.box.min.z > q.box.max.z || p.box.max.z < q.box.min.z || o.y > q.box.max.y + 0.15 || o.y < q.box.min.y) return false;
+  for (let z = 0; z < p.nz; z++) for (let x = 0; x < p.nx; x++) {
+    if (!p.filled(x, 0, z)) continue;
+    const X = Math.floor((o.x + (x + 0.5) * s.x - a.x) / b.x), Z = Math.floor((o.z + (z + 0.5) * s.z - a.z) / b.z);
+    for (const d of [0.02, 0.1]) if (q.solid(X, Math.floor((o.y - d - a.y) / b.y), Z)) return true;
+  }
+  return false;
+}
+
+/** A model of one's own that breaks bit by bit, or not at all. */
+export class CraftBlock extends VoxelPiece {
+  constructor(readonly def: CraftDef, m: Model, at: THREE.Vector3, i: number, public lifted: boolean) {
+    super(m.cells, m, at, m.voxel, { craft: i }, null);
+    this.through = def.pass;
+    this.rooted = roots(m);
+  }
+  /** How much larger or smaller holes are than in something of 75 HP per m³. */
+  get soft() {
+    return this.def.breaks === 'never' ? 0 : Math.cbrt(75 / this.def.hp);
+  }
+  settle(terrain: Terrain, out: RemovedVoxel[]) {
+    if (this.def.breaks === 'never') this.shaken = false;
+    else super.settle(terrain, out);
+  }
+  protected held(t: Terrain) {
+    return this.lifted || super.held(t);
+  }
+}
+
+/** A model of one's own with health: it falls apart or explodes when that is gone. */
+export class CraftPiece extends Fragile {
+  private readonly size: number; // voxels it has
+
+  constructor(readonly def: CraftDef, m: Model, at: THREE.Vector3, i: number, public lifted: boolean) {
+    super(CRAFT_ID + i, def.hp, m, at, { craft: i });
+    this.through = def.pass;
+    this.rooted = roots(m);
+    let n = 0;
+    for (const c of m.cells) if (c) n++;
+    this.size = n;
+  }
+  get shouldExplode(): boolean {
+    return this.alive && this.hp <= 0;
+  }
+  get centre(): THREE.Vector3 {
+    return this.box.getCenter(new THREE.Vector3());
+  }
+  hurt(c: THREE.Vector3, damage: number, seed: number, out?: RemovedVoxel[]) {
+    if (!this.alive) return;
+    this.hp -= damage;
+    this.dent(c, damage, 0.05 * this.size, seed, out);
+  }
+  protected held(t: Terrain) {
+    return this.lifted || super.held(t);
+  }
+  /** Nothing of it stays. */
+  shatter(out?: RemovedVoxel[]) {
+    const { nx, ny, nz } = this;
+    if (out) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) if (this.filled(x, y, z)) out.push(this.removedAt(x, y, z));
+    this.alive = false;
+    if (this.mesh) this.mesh.visible = false;
+  }
+}
+
+export function placeCraft(d: CraftDef, s: CraftSpot, i: number, t: Terrain, houses: HouseDef[]): { piece: CraftBlock | CraftPiece; geo: THREE.BufferGeometry } {
+  const { shape, geo } = madeCraft(d, s.turn), floor = craftFloor(s, houses, t), at = corner(shape, s.x, floor + s.up, s.z), lifted = floor + s.up > t.floorOf(s) + 0.05; // what is on a table or a floor doesn't need the ground
+  return { piece: d.breaks === 'falls' || d.breaks === 'explodes' ? new CraftPiece(d, shape, at, i, lifted) : new CraftBlock(d, shape, at, i, lifted), geo };
 }
 
 export function placeHouse(h: HouseDef, i: number, t: Terrain): { piece: HousePiece; geo: THREE.BufferGeometry } {

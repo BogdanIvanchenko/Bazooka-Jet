@@ -7,11 +7,13 @@ import { applyPaint, type TextureDef } from '../paint';
 import { paintedShape, type TargetType } from '../shapes';
 import { wallPieces, type DesignDef } from '../scatter';
 import { VoxelPiece } from '../piece';
-import { madeHouse, madeVehicle } from '../placed';
+import type { CraftDef } from '../craft';
+import { madeCraft, madeHouse, madeVehicle } from '../placed';
 import { treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
+import { library } from './library';
 import { itemBox, type Item, type Prop, type ZoneItem } from './items';
 
 const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -93,6 +95,7 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
     g.children[0].customDepthMaterial = treeShadow;
   } else if (i.kind === 'house') add(madeHouse(i, 0).geo, voxelMat);
   else if (i.kind === 'vehicle') add(madeVehicle(i).geo, voxelMat);
+  else if (i.kind === 'craft') add(madeCraft(library.get(i.model)!, i.turn).geo, voxelMat);
   else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
@@ -154,10 +157,10 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     const m = g.children[0] as THREE.Mesh, { shape, geo } = treeModel(i);
     m.geometry = geo;
     m.position.set(-shape.x, treeFoot(y, low) - y - shape.y, -shape.z);
-  } else if (i.kind === 'house' || i.kind === 'vehicle') {
-    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
+  } else if (i.kind === 'house' || i.kind === 'vehicle' || i.kind === 'craft') {
+    const m = g.children[0] as THREE.Mesh, { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : i.kind === 'vehicle' ? madeVehicle(i) : madeCraft(library.get(i.model)!, i.turn);
     m.geometry = geo;
-    m.position.set(-shape.x, -shape.y, -shape.z);
+    m.position.set(-shape.x, (i.kind === 'craft' ? i.up : 0) - shape.y, -shape.z);
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
@@ -274,6 +277,14 @@ export function thumbnails(items: Exclude<Prop, ZoneItem>[]): string[] {
     const g = makeObject(i);
     placeObject(g, i);
     return { g, box: itemBox(i), done: () => disposeObject(g) };
+  }));
+}
+
+/** Pictures of models. */
+export function craftPictures(defs: CraftDef[]): string[] {
+  return pictures(defs.map((d) => () => {
+    const { shape: s, geo } = madeCraft(d, 0), g = new THREE.Mesh(geo, voxelMat);
+    return { g, box: new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(s.nx, s.ny, s.nz).multiplyScalar(s.voxel)), done: () => {} };
   }));
 }
 

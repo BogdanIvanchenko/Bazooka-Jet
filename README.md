@@ -165,6 +165,14 @@ around players who are inside. Houses break bit by bit, and what has nothing und
 **Vehicles.** The *Vehicles* filter has a sedan, a limousine, a coupe, a pickup, an SUV, a motorcycle and a tractor, with colours for paint, seats and trim, and the damage they take.
 Shots dent a vehicle. When it has taken too much, it explodes or, with *Burns out*, only becomes a wreck. Nobody can drive them. A level holds up to 60.
 
+**Models of your own.** *New model* in the *Models* filter (or *Model editor* in the menu) opens the model editor. A model is a list of simple shapes: box, sphere, cylinder, cone, capsule, ring and wedge (1–7).
+Each one does something with those above it in the list: *Join*, *Cut* out of them, keep only the *Overlap*, or *Paint* them; *Softness* melts it into them. It has a size, a *Rounding*, a *Hollow* with a wall thickness, a colour,
+two mirrors and rows along X, Y and Z. *Move* (E), *Turn* (R) and *Size* (T) work with handles or numbers, *Snap* keeps to the voxels (Alt does the opposite), *Pivot* sets what stays in place, and *Align* lines several parts up with the one selected last.
+Parts can be switched off or dragged to another place in the list. The figure shows how large it all is.
+Under *Model* are the voxel size (2 to 16.7 cm), what happens when it is shot (it breaks bit by bit, falls apart, explodes or never breaks), its strength or health, and whether players go through it. The line at the bottom counts the voxels and warns of too many, and of some that hang in the air.
+*Place in level* takes it to the level, where it can be turned and lifted, stands on the floor of a house, and falls when what it was put on breaks. Editing a model changes all of its copies in the level.
+Models are saved in the browser (up to 60) and travel along with a level in its file and in co-op; *Export* and *Import* handle one as a file. A level holds up to 200.
+
 **Scatter brush.** *Rocks* and *Grass* are painted, with a brush size, density, size, variation and two colours; Shift or *Erase* takes them away. Grass has 2 to 80 tufts per m² and a *Thickness* of its blades. A selected patch has a line around it with orange dots on it: drag one to move the edge, a small one adds a dot, Shift+click removes one. Painting on and erasing change the edge too, and erasing can leave holes or several pieces. While painting, *Move dots* shows the dots.
 Painting on adds to the selected patch, *New patch* starts one with settings of its own. Players hide behind rocks and can shoot them to pieces;
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
@@ -327,6 +335,8 @@ exported level to change it.
   `strike` of `TreePiece` in `src/scenery.ts` adds up the hits on a trunk and takes out the part that falls; `src/felling.ts` tips it over, only for the eye, in blocks that shatter one by one (`FALL`).
 - **Houses, vehicles, roads and poles**: `src/houses.ts`, `src/vehicles.ts`, `src/roads.ts` and `src/poles.ts` build the same voxels from the same settings for every player (`src/model.ts` holds the shared
   tools); equal ones share a mesh until they are hit. `src/placed.ts` puts them on the ground and says how they break. `floorAt` in `src/level.ts` is the height to stand on: ground, road or floor.
+- **Models of your own**: `src/craft.ts` works out for every voxel how far it is from the shapes, so every player gets the same model from the list of parts that the level carries (`models`, and `crafts` for where they stand).
+  `src/editor/modeler.ts` is the model editor, `src/editor/library.ts` keeps the models in the browser; one in a level that differs from the one kept gets a name with “(2)”.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.
