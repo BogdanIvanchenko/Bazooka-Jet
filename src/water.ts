@@ -122,7 +122,7 @@ export class Water {
   private readonly eye = new THREE.PerspectiveCamera();
 
   resize(w: number, h: number) {
-    this.target.setSize(Math.max(1, Math.ceil(w / 2)), Math.max(1, Math.ceil(h / 2)));
+    this.target.setSize(Math.max(1, Math.ceil(w)), Math.max(1, Math.ceil(h)));
   }
 
   /** Draws the mirror image and sets the material up. Call after the scene itself, which draws the shadows. */

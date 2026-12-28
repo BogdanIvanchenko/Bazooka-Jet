@@ -88,7 +88,7 @@ export class Bounce {
     }`, { tDepth: this.shared.tDepth, uInv: this.shared.uInv, tMap: { value: null }, tOld: { value: null }, uWorld: { value: null }, uOldView: bounced.uBounceView, uNew: { value: 1 } });
 
   resize(w: number, h: number) {
-    for (const t of this.targets) t.setSize(Math.max(1, Math.ceil(w / 2)), Math.max(1, Math.ceil(h / 2)));
+    for (const t of this.targets) t.setSize(Math.max(1, Math.ceil(w)), Math.max(1, Math.ceil(h)));
     this.fresh = true;
   }
 

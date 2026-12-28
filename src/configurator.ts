@@ -120,6 +120,15 @@ export class Configurator {
       changed();
     };
     const label = el('label', { title: f.hint ?? '' }, el('span', {}, f.label));
+    if (f.kind === 'choice') {
+      const input = el('select', {}, ...Object.entries(f.options).map(([value, text]) => el('option', { value }, text)));
+      input.value = String(get());
+      input.addEventListener('change', () => take(input.value));
+      label.append(input);
+      const row = el('div', { className: 'cf-row' }, label);
+      if (f.hint) row.append(el('small', {}, f.hint));
+      return row;
+    }
     if (f.kind !== 'number') {
       const input = el('input', { type: f.kind, value: String(get()) });
       if (f.kind === 'text') input.maxLength = 16;

@@ -8,6 +8,7 @@ import { TARGET_TYPES, targetShape, type TargetType } from './shapes';
 export type Field = { key: string; label: string; hint?: string } & (
   | { kind: 'number'; start: number; min: number; max: number; step: number; unit: string }
   | { kind: 'color' | 'text'; start: string }
+  | { kind: 'choice'; start: string; options: Record<string, string> }
 );
 export interface ItemDef { key: string; label: string; note?: string; fields: Field[] }
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
@@ -20,8 +21,10 @@ export interface Config {
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number }; picture: { sharp: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
 }
+export const QUALITIES = { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' };
+export type QualityKey = keyof typeof QUALITIES;
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
 export type RoleKey = (typeof ROLES)[number];
 
@@ -101,8 +104,10 @@ export const SECTIONS: SectionDef[] = [
       num('reach', 'Reach', 10, 1, 40, 0.5, 'm', 'Characters further away than this feel nothing'),
       num('sway', 'Body reaction', 100, 0, 300, 5, '%', 'How much the upper body is thrown back. At 0 it stays upright'),
     ] },
-    { key: 'picture', label: 'Picture', note: 'For displays with very fine pixels, like those of MacBooks. In co-op this setting stays your own.', fields: [
-      num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'If the computer cannot keep up with the display, the picture is drawn with fewer pixels, down to this. It gets sharper again when there is time. At 100 it always stays at its sharpest. It never goes below an ordinary display'),
+    { key: 'picture', label: 'Picture quality', note: 'In co-op these settings stay your own.', fields: [
+      { key: 'quality', label: 'Quality', kind: 'choice', start: 'auto', options: QUALITIES, hint: 'Lower: rougher shadows and edges, coarser mist and mirror images, and on Low a less sharp picture. Auto changes it while you play, and never by more than the frames per second need' },
+      num('fps', 'Frames per second', 90, 30, 240, 5, 'fps', 'For Auto: it lowers the quality if there are fewer, and raises it when there is time. A display with 60 Hz never shows more than 60'),
+      num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'For Auto: how much of its sharpness the picture may lose, as a last resort. Displays with very fine pixels, like those of MacBooks, lose some of it first, as it hardly shows there'),
     ] },
   ] },
 ];
@@ -112,6 +117,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** A value that fits the field; anything else becomes the default. */
 export function fitValue(f: Field, v: unknown): number | string {
   if (f.kind === 'number') return typeof v === 'number' && Number.isFinite(v) ? Math.min(f.max, Math.max(f.min, Number((Math.round(v / f.step) * f.step).toFixed(3)))) : f.start;
+  if (f.kind === 'choice') return typeof v === 'string' && Object.hasOwn(f.options, v) ? v : f.start;
   if (f.kind === 'color') return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : f.start;
   return (typeof v === 'string' && v.trim().slice(0, 16)) || f.start;
 }
@@ -138,9 +144,23 @@ export function useConfig(raw: unknown) {
   for (const f of heard) f();
 }
 
-/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows and how sharp the picture is at least, 0–1. */
-export const MINE = { grass: 0.5, sharp: 0.6 };
-const keepMine = () => Object.assign(MINE, { grass: CONFIG.inventory.flashlight.grass / 100, sharp: CONFIG.effects.picture.sharp / 100 });
+/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at and how sharp it stays at least (0–1). */
+export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6 };
+let own = CONFIG; // this player's settings, also while others are in use
+function keepMine() {
+  own = structuredClone(CONFIG);
+  const { picture } = own.effects;
+  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100 });
+}
+const store = () => localStorage.setItem(STORE, JSON.stringify(own));
+
+/** The button in the game. */
+export function setQuality(q: QualityKey) {
+  MINE.quality = own.effects.picture.quality = CONFIG.effects.picture.quality = q;
+  try {
+    store();
+  } catch { /* blocked: until the page is closed */ }
+}
 
 /** Back to this player's own settings. */
 export function loadConfig() {
@@ -157,7 +177,7 @@ export function saveConfig(raw: unknown): boolean {
   useConfig(raw);
   keepMine();
   try {
-    localStorage.setItem(STORE, JSON.stringify(CONFIG));
+    store();
     return true;
   } catch {
     return false;

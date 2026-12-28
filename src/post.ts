@@ -5,6 +5,7 @@ import { LAMPS, hazeLamps } from './light';
 import { Blur, type Sharp } from './blur';
 import { Bounce } from './bounce';
 import { DEPTH, NOISE, NORMAL, pass } from './pass';
+import { LOOK } from './quality';
 import { Water } from './water';
 
 const LEVELS = 6;
@@ -31,6 +32,7 @@ export class Post {
   /** Is there a sky box? */
   sky = false;
   private readonly mixed: THREE.WebGLRenderTarget; // the picture before it is blurred
+  private made = ''; // what the targets are made for
 
   private readonly aoMat = pass(/* glsl */ `
     varying vec2 vUv; uniform float uRadius, uScale; uniform vec2 uPx;
@@ -235,14 +237,21 @@ export class Post {
 
   private resize() {
     const s = this.renderer.getDrawingBufferSize(this.size);
-    if (s.x === this.scene.width && s.y === this.scene.height) return;
+    const { samples, mirror } = LOOK, fine = Math.max(LOOK.fine, this.renderer.getPixelRatio() > 1.4 ? 3 : 2); // very fine pixels don't show the difference
+    const made = [s.x, s.y, samples, fine, mirror].join();
+    if (made === this.made) return;
+    this.made = made;
+    for (const t of [this.scene, this.wet]) if (t.samples !== samples) {
+      t.samples = samples;
+      t.dispose();
+    }
     this.scene.setSize(s.x, s.y);
     const at = (t: THREE.WebGLRenderTarget, k: number) => t.setSize(Math.max(1, Math.ceil(s.x / k)), Math.max(1, Math.ceil(s.y / k)));
-    this.ao.forEach((t) => at(t, this.renderer.getPixelRatio() > 1.4 ? 3 : 2)); // very fine pixels don't show the difference
-    this.fog.forEach((t) => at(t, 2));
+    this.ao.forEach((t) => at(t, fine));
+    this.fog.forEach((t) => at(t, LOOK.fine));
     this.wet.setSize(s.x, s.y);
-    this.water.resize(s.x, s.y);
-    this.bounce.resize(s.x, s.y);
+    this.water.resize(s.x / mirror, s.y / mirror);
+    this.bounce.resize(s.x / LOOK.fine, s.y / LOOK.fine);
     this.mixed.setSize(s.x, s.y);
     this.blur.resize(s.x, s.y);
     this.down.forEach((t, i) => at(t, 2 ** (i + 1)));

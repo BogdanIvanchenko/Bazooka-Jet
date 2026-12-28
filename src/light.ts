@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GlowPanel } from './glow';
+import { taps } from './quality';
 import { WAVES } from './shockwave';
 import type { LightingDef, SoftBoxDef } from './leveldata';
 
@@ -129,7 +130,7 @@ const STRIDE = 4;
 const box = new Float32Array((FIRST_PLAIN + MAX_PLAIN) * STRIDE * 4);
 const boxCount = new Float32Array(1);
 const sunData = new Float32Array(20);
-Object.assign(THREE.ShaderLib.lambert.uniforms, { uBox: { value: box }, uBoxCount: { value: boxCount }, uSun: { value: sunData } });
+Object.assign(THREE.ShaderLib.lambert.uniforms, { uBox: { value: box }, uBoxCount: { value: boxCount }, uTaps: { value: taps }, uSun: { value: sunData } });
 
 /** Bounced light, made by bounce.ts from the frame before. Off when uBounceK is 0. */
 export const bounced = {
@@ -152,6 +153,7 @@ ${WAVES}
 uniform vec4 uBox[${(FIRST_PLAIN + MAX_PLAIN) * STRIDE}]; // position + reach, light + size for shadows, half width + shadow strength, half length
 // a flashlight has the edge of its beam at the end, the side of a glowing wall -1 and no shadow; a lantern has instead: where its shadow map was drawn + shadow strength, radius + 0 + 0 + 1
 uniform float uBoxCount[1]; // of those without shadows
+uniform float uTaps[4]; // see quality.ts
 uniform vec4 uSun[5]; // position + half width of the map, right + softness, up + how bright the level is, direction, middle of the shadows on the map + how far they reach
 
 uniform sampler2D uBounce; uniform mat4 uBounceView; uniform vec2 uBouncePx; uniform float uBounceK;
@@ -266,19 +268,19 @@ float sunShadow(sampler2D map, vec3 P, vec3 N) {
   if (nz >= 0.0 || max(abs(q.x - uSun[4].x), abs(q.y - uSun[4].y)) >= uSun[4].z) return 1.0;
   vec2 slope = -vec2(dot(N, R), dot(N, U)) / min(nz, -0.15);
   float phi = shadowNoise(), texel = 2.0 * reach / ${SUN_MAP.toFixed(1)}, search = clamp(soft * 8.0, texel, 2.5), sum = 0.0, n = 0.0;
-  for (int i = 0; i < 6; i++) {
-    vec2 o = shadowDisk(i, 6.0, phi) * search;
+  for (int i = 0; i < int(uTaps[0]); i++) {
+    vec2 o = shadowDisk(i, uTaps[0], phi) * search;
     float s = mix(${SUN_NEAR.toFixed(1)}, ${SUN_FAR.toFixed(1)}, unpackRGBAToDepth(textureLod(map, (q + o) / reach * 0.5 + 0.5, 0.0)));
     if (s < z + dot(slope, o) - 0.04) { sum += s; n += 1.0; }
   }
   if (n < 0.5) return 1.0;
   float r = clamp(soft * (z - sum / n), 1.4 * texel, search), lit = 0.0;
-  for (int i = 0; i < 12; i++) {
-    vec2 o = shadowDisk(i, 12.0, phi) * r;
+  for (int i = 0; i < int(uTaps[1]); i++) {
+    vec2 o = shadowDisk(i, uTaps[1], phi) * r;
     float s = mix(${SUN_NEAR.toFixed(1)}, ${SUN_FAR.toFixed(1)}, unpackRGBAToDepth(textureLod(map, (q + o) / reach * 0.5 + 0.5, 0.0)));
     lit += step(z + dot(slope, o) - 0.04, s);
   }
-  return lit / 12.0;
+  return lit / uTaps[1];
 }
 
 #if NUM_SPOT_LIGHT_SHADOWS > 0
@@ -296,21 +298,21 @@ float boxShadow(int k, vec3 P, vec3 N) {
   vec3 n = vec3(dot(N, R), dot(N, U), dot(N, D));
   float plane = dot(V, N), phi = shadowNoise(), texel = 2.0 * ${T} / ${BOX_MAP}.0;
   float search = clamp(size * 1.8 / z, texel, 0.4), sum = 0.0, hits = 0.0;
-  for (int i = 0; i < 12; i++) {
-    vec2 o = q + shadowDisk(i, 12.0, phi) * search;
+  for (int i = 0; i < int(uTaps[2]); i++) {
+    vec2 o = q + shadowDisk(i, uTaps[2], phi) * search;
     float s = ${NEAR} * far / (far - (far - ${NEAR}) * boxMap(k, o));
     float c = dot(vec3(o, 1.0), n);
     if (c < -0.01 && s < plane / c - 0.04) { sum += s; hits += 1.0; }
   }
   if (hits < 0.5) return 1.0;
   float r = clamp(size * (hits / sum - 1.0 / z), 1.4 * texel, search), lit = 0.0;
-  for (int i = 0; i < 20; i++) {
-    vec2 o = q + shadowDisk(i, 20.0, phi) * r;
+  for (int i = 0; i < int(uTaps[3]); i++) {
+    vec2 o = q + shadowDisk(i, uTaps[3], phi) * r;
     float s = ${NEAR} * far / (far - (far - ${NEAR}) * boxMap(k, o));
     float c = dot(vec3(o, 1.0), n);
     lit += c < -0.01 && s < plane / c - 0.04 ? 0.0 : 1.0;
   }
-  return lit / 20.0;
+  return lit / uTaps[3];
 }
 #endif
 
@@ -322,8 +324,8 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
   vec3 D = V / z, R = normalize(cross(D, abs(D.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), U = cross(R, D);
   float plane = dot(V, N), phi = shadowNoise(), texel = 2.0 / ${LANTERN_MAP.toFixed(1)};
   float search = clamp(size * 1.8 / z, texel, 0.4), sum = 0.0, hits = 0.0;
-  for (int i = 0; i < 12; i++) {
-    vec2 o = shadowDisk(i, 12.0, phi) * search;
+  for (int i = 0; i < int(uTaps[2]); i++) {
+    vec2 o = shadowDisk(i, uTaps[2], phi) * search;
     vec3 way = normalize(D + R * o.x + U * o.y);
     float s = mix(${NEAR}, far, unpackRGBAToDepth(textureLod(map, cubeToUV(way, ${0.5 / LANTERN_MAP}), 0.0)));
     float c = dot(way, N);
@@ -331,14 +333,14 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
   }
   if (hits < 0.5) return 1.0;
   float r = clamp(size * (hits / sum - 1.0 / z), 1.4 * texel, search), lit = 0.0;
-  for (int i = 0; i < 20; i++) {
-    vec2 o = shadowDisk(i, 20.0, phi) * r;
+  for (int i = 0; i < int(uTaps[3]); i++) {
+    vec2 o = shadowDisk(i, uTaps[3], phi) * r;
     vec3 way = normalize(D + R * o.x + U * o.y);
     float s = mix(${NEAR}, far, unpackRGBAToDepth(textureLod(map, cubeToUV(way, ${0.5 / LANTERN_MAP}), 0.0)));
     float c = dot(way, N);
     lit += c < -0.01 && s < plane / c - 0.05 ? 0.0 : 1.0;
   }
-  return lit / 20.0;
+  return lit / uTaps[3];
 }
 #endif
 #endif

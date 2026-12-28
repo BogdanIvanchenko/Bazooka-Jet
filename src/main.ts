@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { bedrock, cut } from './cutaway';
 import { Felling } from './felling';
 import { treeCut } from './tree';
-import { CONFIG, MINE, ROLES, loadConfig, onConfig, useConfig } from './config';
+import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setQuality, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
 import { CraftPart, CraftPiece, VehiclePiece } from './placed';
 import { Lighting, type PlacedBox } from './light';
@@ -20,7 +20,7 @@ import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
 import { Motor, MOVE, type RamHit } from './motor';
-import { Sharpness } from './sharpness';
+import { LOOK, Quality } from './quality';
 import { Shockwaves } from './shockwave';
 import { StillShadows } from './stillshadow';
 import { Dashes } from './dashes';
@@ -29,7 +29,7 @@ import { VoxelTarget, type RemovedVoxel } from './voxel';
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-const sharpness = new Sharpness(renderer);
+const quality = new Quality(renderer);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap; // light.ts filters the shadows
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -53,7 +53,7 @@ scene.add(muzzleLight, bedrock);
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  sharpness.fit();
+  quality.fit();
 });
 
 // ---------- world ----------
@@ -114,7 +114,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -729,6 +729,13 @@ addEventListener('keydown', (e) => {
     else startOver();
   }
 });
+const qualityBtn = document.getElementById('quality') as HTMLButtonElement;
+qualityBtn.addEventListener('click', () => {
+  qualityBtn.blur();
+  const all = Object.keys(QUALITIES) as QualityKey[];
+  setQuality(all[(all.indexOf(MINE.quality) + 1) % all.length]);
+  qualityBtn.textContent = `Quality: ${QUALITIES[MINE.quality]}`; // and soon what Auto chose
+});
 // In full screen, Chrome and Edge let a page have Ctrl+W, Ctrl+1 and so on, if its address is localhost or https
 const fullBtn = document.getElementById('full-btn') as HTMLButtonElement;
 type KeyLock = { lock?(codes: string[]): Promise<void>; unlock?(): void };
@@ -1156,6 +1163,7 @@ function updateHud(dt: number) {
   fpsFrames++;
   if (fpsAcc > 0.5) {
     hud.fps.textContent = `${Math.round(fpsFrames / fpsAcc)} fps · debris ${effects.debris.active}`;
+    qualityBtn.textContent = `Quality: ${quality.text}`;
     fpsAcc = 0;
     fpsFrames = 0;
   }
@@ -1225,7 +1233,7 @@ const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
 function frame(now: number) {
   requestAnimationFrame(frame);
-  sharpness.frame(now);
+  quality.frame(now);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'edit') {
     if (editor.modeler.isOpen) { // a page of its own over all this
@@ -1405,7 +1413,7 @@ function frame(now: number) {
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...level.scenery.lamps, ...fires.lights], level.panels, camFocus, shadowReach);
-  level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass);
+  level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass * LOOK.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
   // crosshair on the aim point, joined to the gun by a faint line (the bullet range)

@@ -9,7 +9,12 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(12, 14, 18, 0.62); border: 1px solid rgba(255, 255, 255, 0.08);
 }
 #top-left { top: 14px; left: 14px; }
-#top-right { top: 14px; right: 14px; }
+#top-right { top: 14px; right: 14px; display: flex; align-items: center; gap: 12px; padding: 7px 14px 7px 8px; font-variant-numeric: tabular-nums; }
+#quality {
+  pointer-events: auto; cursor: pointer; padding: 3px 10px; font: inherit; font-size: 12px; color: #e6e9ee;
+  background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 4px;
+}
+#quality:hover { border-color: rgba(255, 255, 255, 0.4); }
 #bottom-left { bottom: 14px; left: 14px; width: 250px; }
 #bottom-right { bottom: 14px; right: 14px; color: #b8bec8; }
 .title { font-weight: 700; letter-spacing: 0.12em; font-size: 11px; color: #ff9a3c; margin-bottom: 4px; }
