@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { cutaway } from './cutaway';
-import type { Beam } from './light';
+import { bounced, type Beam } from './light';
 import type { PatchDef } from './scatter';
 
 /** One tuft: where it stands, and its number in its mesh. */
@@ -116,7 +116,7 @@ export class GrassMotion {
 
   constructor() {
     this.mat.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase });
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uBoxMaps: bounced.uBoxMaps });
       s.vertexShader = `uniform vec4 uBreeze; uniform float uGust; attribute float aSway, aThick, aBlade; attribute vec2 aPush, aWide; attribute vec4 aFoot;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
         transformed.xz += aWide * aThick;
         vec2 root = instanceMatrix[3].xz, dir = uBreeze.xy;
@@ -174,6 +174,7 @@ export class GrassMotion {
       if (near > beam.range) continue;
       m.userData.casts = Math.round(m.count * share * THREE.MathUtils.clamp((SHADE[1] - near) / (SHADE[1] - SHADE[0]), 0, 1));
       m.castShadow = m.userData.casts > 0;
+      m.userData.only = beam.camera; // for stillshadow.ts
     }
   }
 

@@ -22,6 +22,7 @@ import { FOLLOW, Follow } from './follow';
 import { Motor, MOVE, type RamHit } from './motor';
 import { Sharpness } from './sharpness';
 import { Shockwaves } from './shockwave';
+import { StillShadows } from './stillshadow';
 import { Dashes } from './dashes';
 import { Net, type ImpactMsg, type NetMsg, type Vec3 } from './net';
 import { VoxelTarget, type RemovedVoxel } from './voxel';
@@ -44,6 +45,7 @@ const camOffset = new THREE.Vector3(); // from what it follows, see setView
 let shadowReach = 22;
 
 const lighting = new Lighting(scene);
+const stillShadows = new StillShadows(renderer, scene);
 const post = new Post(renderer);
 const muzzleLight = new THREE.PointLight(0xffb050, 0, 7, 1.5);
 scene.add(muzzleLight, bedrock);
@@ -112,7 +114,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, renderer, scene, lighting, stillShadows, post, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;

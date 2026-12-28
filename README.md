@@ -367,6 +367,9 @@ exported level to change it.
 - **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
   replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
   mist and haze and grades the picture. The moods are `MOODS` in `src/leveldata.ts`.
+- **Still shadows**: `src/stillshadow.ts` keeps the shadow maps of what stands still, copies them and draws only what moves on top. It sees by itself
+  what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
+  `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.
 - **Distance blur**: `src/blur.ts` works on the picture after occlusion and mist, before glow and grading.
 - **Bounced light**: `src/bounce.ts` sends rays through the finished picture and averages them over many frames; the
   Lambert materials add the result in the next frame, more than natural on dark surfaces (`src/light.ts`).

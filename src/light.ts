@@ -25,9 +25,14 @@ const LANTERN_POOL = [0, 1, 2, SHADOW_LANTERNS];
 const LANTERN_MAP = 512; // one of the six sides, texels
 const FIRST_PLAIN = SHADOW_BOXES + SHADOW_LANTERNS; // the first one without shadows
 const LANTERN_LIGHT = 36; // of brightness 1
+const BOX_MAP = 1024; // shadow map of a soft box, texels
+/** All of these lie side by side in one texture, as a material may only use 16. */
+export const BOX_SHEET = { across: 3, down: SHADOW_BOXES / 3, size: BOX_MAP };
 const HALF_ANGLE = 65; // of the light cone, degrees
 const NEAR = 0.15;
 const SUN_NEAR = 1, SUN_FAR = 230; // the highest ground stands between
+/** The sun's map reaches further than its shadows, so that it can stay where it is while the player walks (see stillshadow.ts). */
+const SUN_MORE = 1.125, SUN_MAP = 2048 * SUN_MORE;
 const UP = new THREE.Vector3(0, 1, 0);
 /** Light from below, compared with the light from above. */
 const GROUND_SHARE = new THREE.Color(0x3a3430);
@@ -123,7 +128,7 @@ export function shapeBoxBody(g: THREE.Object3D, b: SoftBoxDef) {
 const STRIDE = 4;
 const box = new Float32Array((FIRST_PLAIN + MAX_PLAIN) * STRIDE * 4);
 const boxCount = new Float32Array(1);
-const sunData = new Float32Array(16);
+const sunData = new Float32Array(20);
 Object.assign(THREE.ShaderLib.lambert.uniforms, { uBox: { value: box }, uBoxCount: { value: boxCount }, uSun: { value: sunData } });
 
 /** Bounced light, made by bounce.ts from the frame before. Off when uBounceK is 0. */
@@ -134,8 +139,10 @@ export const bounced = {
   uSky: { value: null as THREE.Texture | null }, uSkyK: { value: new THREE.Vector2() }, uCover: { value: new THREE.Vector4() }, uWet: { value: 0 },
   // from sky.ts, for the shadows of the clouds: how far they moved + bumps per metre + when the pattern repeats; from where on it is a cloud + height + how dark + seed
   uCloudA: { value: new THREE.Vector4() }, uCloudB: { value: new THREE.Vector4() },
+  // from stillshadow.ts: the shadow maps of the soft boxes
+  uBoxMaps: { value: null as THREE.Texture | null },
 };
-// A texture isn't shared like the arrays above. Lambert materials with an onBeforeCompile of their own add it themselves.
+// A texture isn't shared like the arrays above. Lambert materials with an onBeforeCompile of their own add it themselves, at least uBoxMaps.
 THREE.MeshLambertMaterial.prototype.onBeforeCompile = (s) => void Object.assign(s.uniforms, bounced);
 
 const T = Math.tan(THREE.MathUtils.degToRad(HALF_ANGLE)).toFixed(5);
@@ -145,7 +152,7 @@ ${WAVES}
 uniform vec4 uBox[${(FIRST_PLAIN + MAX_PLAIN) * STRIDE}]; // position + reach, light + size for shadows, half width + shadow strength, half length
 // a flashlight has the edge of its beam at the end, the side of a glowing wall -1 and no shadow; a lantern has instead: where its shadow map was drawn + shadow strength, radius + 0 + 0 + 1
 uniform float uBoxCount[1]; // of those without shadows
-uniform vec4 uSun[4]; // position + half width of the map, right + softness, up + how bright the level is, direction
+uniform vec4 uSun[5]; // position + half width of the map, right + softness, up + how bright the level is, direction, middle of the shadows on the map + how far they reach
 
 uniform sampler2D uBounce; uniform mat4 uBounceView; uniform vec2 uBouncePx; uniform float uBounceK;
 float bounceExtra = 0.0; // how much of the bounced light is more than natural
@@ -256,9 +263,9 @@ float sunShadow(sampler2D map, vec3 P, vec3 N) {
   vec3 R = uSun[1].xyz, U = uSun[2].xyz, D = uSun[3].xyz, V = P + N * 0.02 - uSun[0].xyz;
   float reach = uSun[0].w, soft = uSun[1].w, z = dot(V, D), nz = dot(N, D);
   vec2 q = vec2(dot(V, R), dot(V, U));
-  if (nz >= 0.0 || max(abs(q.x), abs(q.y)) >= reach) return 1.0;
+  if (nz >= 0.0 || max(abs(q.x - uSun[4].x), abs(q.y - uSun[4].y)) >= uSun[4].z) return 1.0;
   vec2 slope = -vec2(dot(N, R), dot(N, U)) / min(nz, -0.15);
-  float phi = shadowNoise(), texel = 2.0 * reach / 2048.0, search = clamp(soft * 8.0, texel, 2.5), sum = 0.0, n = 0.0;
+  float phi = shadowNoise(), texel = 2.0 * reach / ${SUN_MAP.toFixed(1)}, search = clamp(soft * 8.0, texel, 2.5), sum = 0.0, n = 0.0;
   for (int i = 0; i < 6; i++) {
     vec2 o = shadowDisk(i, 6.0, phi) * search;
     float s = mix(${SUN_NEAR.toFixed(1)}, ${SUN_FAR.toFixed(1)}, unpackRGBAToDepth(textureLod(map, (q + o) / reach * 0.5 + 0.5, 0.0)));
@@ -274,17 +281,24 @@ float sunShadow(sampler2D map, vec3 P, vec3 N) {
   return lit / 12.0;
 }
 
-float boxShadow(sampler2D map, int k, vec3 P, vec3 N) {
+#if NUM_SPOT_LIGHT_SHADOWS > 0
+uniform sampler2D uBoxMaps;
+float boxMap(int k, vec2 q) {
+  const vec2 all = vec2(${BOX_SHEET.across}.0, ${BOX_SHEET.down}.0);
+  vec2 uv = clamp(q / ${T} * 0.5 + 0.5, ${0.5 / BOX_MAP}, ${1 - 0.5 / BOX_MAP});
+  return unpackRGBAToDepth(textureLod(uBoxMaps, (uv + vec2(k % ${BOX_SHEET.across}, k / ${BOX_SHEET.across})) / all, 0.0));
+}
+float boxShadow(int k, vec3 P, vec3 N) {
   vec3 R = normalize(uBox[k * 4 + 2].xyz), U = normalize(uBox[k * 4 + 3].xyz), D = cross(U, R), V = P + N * 0.02 - uBox[k * 4].xyz;
   float far = uBox[k * 4].w, size = uBox[k * 4 + 1].w, z = dot(V, D);
   vec2 q = vec2(dot(V, R), dot(V, U)) / z;
   if (z <= ${NEAR} || max(abs(q.x), abs(q.y)) >= ${T}) return 1.0;
   vec3 n = vec3(dot(N, R), dot(N, U), dot(N, D));
-  float plane = dot(V, N), phi = shadowNoise(), texel = 2.0 * ${T} / 1024.0;
+  float plane = dot(V, N), phi = shadowNoise(), texel = 2.0 * ${T} / ${BOX_MAP}.0;
   float search = clamp(size * 1.8 / z, texel, 0.4), sum = 0.0, hits = 0.0;
   for (int i = 0; i < 12; i++) {
     vec2 o = q + shadowDisk(i, 12.0, phi) * search;
-    float s = ${NEAR} * far / (far - (far - ${NEAR}) * unpackRGBAToDepth(textureLod(map, o / ${T} * 0.5 + 0.5, 0.0)));
+    float s = ${NEAR} * far / (far - (far - ${NEAR}) * boxMap(k, o));
     float c = dot(vec3(o, 1.0), n);
     if (c < -0.01 && s < plane / c - 0.04) { sum += s; hits += 1.0; }
   }
@@ -292,12 +306,13 @@ float boxShadow(sampler2D map, int k, vec3 P, vec3 N) {
   float r = clamp(size * (hits / sum - 1.0 / z), 1.4 * texel, search), lit = 0.0;
   for (int i = 0; i < 20; i++) {
     vec2 o = q + shadowDisk(i, 20.0, phi) * r;
-    float s = ${NEAR} * far / (far - (far - ${NEAR}) * unpackRGBAToDepth(textureLod(map, o / ${T} * 0.5 + 0.5, 0.0)));
+    float s = ${NEAR} * far / (far - (far - ${NEAR}) * boxMap(k, o));
     float c = dot(vec3(o, 1.0), n);
     lit += c < -0.01 && s < plane / c - 0.04 ? 0.0 : 1.0;
   }
   return lit / 20.0;
 }
+#endif
 
 #if NUM_POINT_LIGHT_SHADOWS > 0
 float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
@@ -346,7 +361,7 @@ float lanternShadow(sampler2D map, int k, vec3 P, vec3 N) {
     for ( int i = 0; i < NUM_SPOT_LIGHT_SHADOWS; i ++ ) {
       boxE = boxLight(UNROLLED_LOOP_INDEX, worldP, worldN);
       boxS = uBox[UNROLLED_LOOP_INDEX * 4 + 2].w;
-      if (receiveShadow && boxS > 0.0 && boxE.r + boxE.g + boxE.b > 0.001) boxE *= mix(1.0, boxShadow(spotShadowMap[ i ], UNROLLED_LOOP_INDEX, worldP, worldN), boxS);
+      if (receiveShadow && boxS > 0.0 && boxE.r + boxE.g + boxE.b > 0.001) boxE *= mix(1.0, boxShadow(UNROLLED_LOOP_INDEX, worldP, worldN), boxS);
       reflectedLight.directDiffuse += boxE * material.diffuseColor;
     }
     #pragma unroll_loop_end
@@ -446,11 +461,13 @@ export class Lighting {
   private readonly up = new THREE.Vector3();
   private readonly dir = new THREE.Vector3();
   private turn = 0;
+  /** Where the sun's map is: its middle along `right`, `up` and `dir`, the way of the sun and how far the shadows reach. */
+  private readonly held = { a: 0, b: 0, c: 0, dir: new THREE.Vector3(), reach: 0 };
 
   constructor(private readonly scene: THREE.Scene) {
     const s = this.sun.shadow;
     this.sun.castShadow = true;
-    s.mapSize.set(2048, 2048);
+    s.mapSize.setScalar(SUN_MAP);
     Object.assign(s.camera, { near: SUN_NEAR, far: SUN_FAR });
     scene.add(this.sky, this.sun, this.sun.target, this.bodies);
   }
@@ -555,18 +572,27 @@ export class Lighting {
   }
 
   private placeSun(focus: THREE.Vector3, reach: number, shadow: number, bright: number) {
-    const { sun, right: R, up: U, dir: D } = this;
+    const { sun, held, right: R, up: U, dir: D } = this;
     // moves in whole texels, so that still shadows don't crawl
-    const texel = (2 * reach) / 2048, snap = (v: THREE.Vector3) => Math.round(focus.dot(v) / texel) * texel;
-    sun.target.position.set(0, 0, 0).addScaledVector(R, snap(R)).addScaledVector(U, snap(U)).addScaledVector(D, focus.dot(D));
+    const texel = (2 * reach) / 2048, snap = (v: number) => Math.round(v / texel) * texel;
+    const a = snap(focus.dot(R)), b = snap(focus.dot(U)), d = focus.dot(D), wide = reach * SUN_MORE, room = wide - reach;
+    const turned = held.reach !== reach || !held.dir.equals(D), x = a - held.a, y = b - held.b;
+    if (turned || Math.max(Math.abs(x), Math.abs(y)) > room || Math.abs(d - held.c) > 10) {
+      // further on the way one goes, so that it lasts longer
+      const on = (v: number) => (turned || Math.max(Math.abs(x), Math.abs(y)) > 2 * room ? 0 : THREE.MathUtils.clamp(v, -room, room) * 0.8);
+      Object.assign(held, { a: snap(a + on(x)), b: snap(b + on(y)), c: d, reach });
+      held.dir.copy(D);
+    }
+    sun.target.position.set(0, 0, 0).addScaledVector(R, held.a).addScaledVector(U, held.b).addScaledVector(D, held.c);
     sun.position.copy(sun.target.position).addScaledVector(D, -110);
     const c = sun.shadow.camera;
-    if (c.right !== reach) {
-      Object.assign(c, { left: -reach, right: reach, top: reach, bottom: -reach });
+    if (c.right !== wide) {
+      Object.assign(c, { left: -wide, right: wide, top: wide, bottom: -wide });
       c.updateProjectionMatrix();
     }
     const p = sun.position;
-    sunData.set([p.x, p.y, p.z, reach, R.x, R.y, R.z, 0.4 * shadow * shadow, U.x, U.y, U.z, bright, D.x, D.y, D.z, 0]);
+    sunData.set([a - held.a, b - held.b, reach, 0], 16);
+    sunData.set([p.x, p.y, p.z, wide, R.x, R.y, R.z, 0.4 * shadow * shadow, U.x, U.y, U.z, bright, D.x, D.y, D.z, 0]);
   }
 
   /** Gives the slots, from number `base` on, to the nearest of these. Returns those left without. */
@@ -613,7 +639,8 @@ export class Lighting {
   private makeSlot(lantern: boolean): Slot {
     const light = lantern ? new THREE.PointLight(0xffffff, 0, 10) : new THREE.SpotLight(0xffffff, 1, 10, THREE.MathUtils.degToRad(HALF_ANGLE));
     light.castShadow = true;
-    light.shadow.mapSize.setScalar(lantern ? LANTERN_MAP : 1024);
+    light.shadow.mapSize.setScalar(lantern ? LANTERN_MAP : BOX_MAP);
+    light.userData.place = this.slots.length; // on the sheet
     light.shadow.camera.near = NEAR;
     light.shadow.autoUpdate = false;
     this.scene.add(light);
@@ -621,12 +648,15 @@ export class Lighting {
     return { light, box: null, fade: 0, drawn: '' };
   }
 
-  /** Fills the uniforms of one box, and aims its shadow camera. The one of a lantern moves only when `due`. */
+  /**
+   * Fills the uniforms of one box, and aims its shadow camera. The one of a lantern moves only when `due`,
+   * and when it swung so far that its soft shadows would show it: until then its map can be kept.
+   */
   private write(i: number, b: PlacedBox, fade: number, light?: Slot['light'], due = true): string {
     if (b.lantern) {
       const ball = b.w * 0.55, key = String(b.range);
       const c = new THREE.Color(b.color).multiplyScalar((LANTERN_LIGHT * b.power) / (ball * ball));
-      if (light && (due || light.distance !== b.range)) {
+      if (light && (light.distance !== b.range || (due && light.position.distanceTo(b as unknown as THREE.Vector3) > 0.05 * ball * b.soft))) {
         light.position.set(b.x, b.y, b.z);
         light.distance = b.range;
       }
