@@ -48,10 +48,11 @@ export const BARE = 1000;
 
 /**
  * Four blades of grass, 1 m high. The first `shade` indices are flat blades that only shadow maps
- * get, as there are many and nobody sees their shape; the others are what is seen. `aWide` is the way
+ * get, as there are many and nobody sees their shape; from `near` on are those that are seen, and from `far` on simpler
+ * ones for grass that is far away. `aWide` is the way
  * from the middle of a blade to a corner, for blades 1 m thick.
  */
-function tuft(): { geo: THREE.BufferGeometry; shade: number } {
+function tuft(): { geo: THREE.BufferGeometry; near: number; far: number } {
   const pos: number[] = [], nor: number[] = [], col: number[] = [], wide: number[] = [], ind: number[] = [], which: number[] = [];
   BLADES.forEach(([x, z, h], b) => {
     const v = pos.length / 3, dx = Math.cos(b * 0.8) / 2, dz = Math.sin(b * 0.8) / 2;
@@ -65,7 +66,7 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
     for (const k of [v, v + 2]) ind.push(k, k + 1, k + 3, k, k + 3, k + 2);
     while (which.length < pos.length / 3) which.push(b);
   });
-  const shade = ind.length;
+  const near = ind.length;
   BLADES.forEach(([x, z, h], b) => {
     // two boxes on top of each other, the upper one moved a little
     for (const [y0, y1, off, w] of [[0, h * 0.55, 0, 0.5], [h * 0.55, h, 0.03, 0.375]]) {
@@ -89,6 +90,30 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
     }
     while (which.length < pos.length / 3) which.push(b);
   });
+  const far = ind.length;
+  BLADES.forEach(([x, z, h], b) => {
+    // one with three sides, which looks as wide and as bright as those boxes
+    const at = [0, 1, 2].map((k) => [Math.cos(b * 2 + (k * 2 * Math.PI) / 3), Math.sin(b * 2 + (k * 2 * Math.PI) / 3)]);
+    const add = (p: number[], y: number, n: number[]) => {
+      pos.push(x + (y / h) * 0.02 * Math.cos(b * 2), y, z + (y / h) * 0.02 * Math.sin(b * 2));
+      wide.push(p[0] * 0.66, p[1] * 0.66);
+      nor.push(n[0] * 0.5, 0.86, n[1] * 0.5);
+      const k = 0.45 + 0.65 * y;
+      col.push(k, k, k);
+    };
+    for (let k = 0; k < 3; k++) {
+      const p = at[k], q = at[(k + 1) % 3], n = [p[0] + q[0], p[1] + q[1]], v = pos.length / 3;
+      add(q, 0, n);
+      add(p, 0, n);
+      add(p, h, n);
+      add(q, h, n);
+      ind.push(v, v + 1, v + 2, v, v + 2, v + 3);
+    }
+    const v = pos.length / 3;
+    for (const k of [2, 1, 0]) add(at[k], h, [0, 0]);
+    ind.push(v, v + 1, v + 2);
+    while (which.length < pos.length / 3) which.push(b);
+  });
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
@@ -96,8 +121,8 @@ function tuft(): { geo: THREE.BufferGeometry; shade: number } {
   geo.setAttribute('aWide', new THREE.Float32BufferAttribute(wide, 2));
   geo.setAttribute('aBlade', new THREE.Float32BufferAttribute(which, 1));
   geo.setIndex(ind);
-  geo.setDrawRange(shade, Infinity);
-  return { geo, shade };
+  geo.setDrawRange(near, far - near);
+  return { geo, near, far };
 }
 
 /**
@@ -144,7 +169,7 @@ export class GrassMotion {
 
   /** A mesh for `n` tufts. Its first ones should be spread over all of it: they are those that cast shadows. */
   field(n: number): THREE.InstancedMesh {
-    const { geo, shade } = this.tuft, m = new THREE.InstancedMesh(geo.clone(), this.mat, n);
+    const { geo, near } = this.tuft, m = new THREE.InstancedMesh(geo.clone(), this.mat, n);
     m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
     m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
@@ -152,13 +177,28 @@ export class GrassMotion {
     // only the flashlight gets it, not the sun and other lights
     m.onBeforeShadow = (_r, _o, _c, camera) => {
       m.count = camera === this.beam?.camera ? m.userData.casts : 0;
-      m.geometry.setDrawRange(0, shade);
+      m.geometry.setDrawRange(0, near);
     };
     m.onAfterShadow = () => {
       m.count = n;
-      m.geometry.setDrawRange(shade, Infinity);
+      this.range(m);
     };
     return m;
+  }
+  private range(m: THREE.InstancedMesh) {
+    const { near, far } = this.tuft;
+    if (m.userData.far) m.geometry.setDrawRange(far, Infinity);
+    else m.geometry.setDrawRange(near, far - near);
+  }
+
+  /** Call before drawing: grass farther away than `away` metres is drawn simpler. */
+  simplify(eye: THREE.Vector3, away: number, fields: Iterable<THREE.InstancedMesh>) {
+    for (const m of fields) {
+      const { center, radius } = m.boundingSphere!, far = eye.distanceTo(center) - radius > away * (m.userData.far ? 1 : 1.1);
+      if (far === !!m.userData.far) continue;
+      m.userData.far = far;
+      this.range(m);
+    }
   }
 
   /** Call before drawing: the grass in this beam casts shadows, `share` (0–1) of it. */

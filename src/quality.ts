@@ -10,13 +10,14 @@ export interface Look {
   fine: 2 | 3 | 4; // occlusion, mist and bounced light are drawn this many times coarser than the picture
   mirror: 2 | 3 | 4; // the same for the mirror image on water
   taps: number[]; // looks at the shadow map per pixel: sun and lamps, each first to find what blocks the light and then for the shadow
+  far: number; // trees, houses and vehicles are drawn simpler where their voxels are smaller than this, pixels; see detail.ts
   grass: number; // share of the grass that casts shadows in a flashlight, of what the settings say
 }
 export type Level = 'low' | 'medium' | 'high';
 const LOOKS: Record<Level, Look> = {
-  low: { samples: 0, fine: 4, mirror: 4, taps: [4, 6, 5, 8], grass: 0.3 },
-  medium: { samples: 2, fine: 3, mirror: 3, taps: [5, 9, 8, 12], grass: 0.6 },
-  high: { samples: 4, fine: 2, mirror: 2, taps: [6, 12, 12, 20], grass: 1 },
+  low: { samples: 0, fine: 4, mirror: 4, taps: [4, 6, 5, 8], far: 4, grass: 0.3 },
+  medium: { samples: 2, fine: 3, mirror: 3, taps: [5, 9, 8, 12], far: 3.2, grass: 0.6 },
+  high: { samples: 4, fine: 2, mirror: 2, taps: [6, 12, 12, 20], far: 2.6, grass: 1 },
 };
 export const LOOK: Look = { ...LOOKS.high };
 /** The same numbers for the shaders, which share this array. */

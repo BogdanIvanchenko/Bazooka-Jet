@@ -376,6 +376,10 @@ exported level to change it.
   ground one frame later, those of houses, trees, cars and roads within `MESH_TIME` milliseconds per frame (`src/scenery.ts`), and a tree or pole starts to fall in the
   frames after that, one per frame. `Sheet` in `src/voxel.ts` collects the faces of all voxel things in arrays that are used again. `Level.rehearse` breaks one thing of
   each kind when a level starts and puts it back, so that the browser has made that code fast before the first grenade.
+- **Simpler far away**: `src/detail.ts` draws trees, houses and vehicles with voxels twice, then four times as large once their own ones look smaller than
+  `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. They are made while one plays,
+  2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides.
+  Only the picture gets simpler: bullets and players always meet the real voxels.
 - **Still shadows**: `src/stillshadow.ts` keeps the shadow maps of what stands still, copies them and draws only what moves on top. It sees by itself
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.

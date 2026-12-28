@@ -23,7 +23,7 @@ export function hash3(x: number, y: number, z: number, seed = 0): number {
 
 // Face definitions for the culled mesher: normal, the 4 corners (CCW seen from
 // outside) and, for each corner, the two in-plane axes used for ambient occlusion.
-const FACES = [
+export const FACES = [
   { n: [1, 0, 0], c: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
   { n: [-1, 0, 0], c: [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]] },
   { n: [0, 1, 0], c: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
@@ -32,7 +32,7 @@ const FACES = [
   { n: [0, 0, -1], c: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
 ] as const;
 
-const AO_CURVE = [0.52, 0.7, 0.85, 1.0];
+export const AO_CURVE = [0.52, 0.7, 0.85, 1.0];
 
 /** sRGB byte → linear */
 export const LINEAR = Array.from({ length: 256 }, (_, v) => new THREE.Color(v).b);

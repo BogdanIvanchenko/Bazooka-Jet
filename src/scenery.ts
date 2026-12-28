@@ -4,6 +4,7 @@ import { CONFIG } from './config';
 import { CRAFT } from './craft';
 import { glassMaterial, shiningMaterial } from './craftmat';
 import { cutaway } from './cutaway';
+import { Details } from './detail';
 import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
 import type { Beam, PlacedBox } from './light';
@@ -56,7 +57,9 @@ function trunkOf(s: TreeShape): Float32Array {
 
 /** A tree. Only its trunk stops players. */
 export class TreePiece extends VoxelPiece {
+  protected airy = true;
   private hard = false; // only the trunk counts now
+  private falling = 0; // parts that wait to be `ready`
   private spare = 0; // what a hole leaves alone: 1 the trunk, 2 only its core
   private readonly blows: [y: number, damage: number][] = []; // on the trunk
   private struck = new THREE.Vector3(); // where the last blow came from
@@ -109,7 +112,7 @@ export class TreePiece extends VoxelPiece {
   /** The trunk breaks in a layer: all that hangs on it above falls. */
   private break(layer: number, seed: number, out?: RemovedVoxel[]) {
     const { cells, nx, ny, nz } = this, v = this.cell.x, area = nx * nz, half = Math.max(1, Math.round(0.1 / v)), y = Math.max(Math.ceil(this.shape.y / v) + half, layer);
-    this.wait = 0; // is drawn at once, unless something falls
+    if (!this.falling) this.wait = 0; // is drawn at once, unless something falls
     this.blows.length = 0;
     for (let i = (y - half) * area; i < Math.min(ny, y + half + 1) * area; i++) {
       if (!cells[i] || cells[i] & SOFT) continue;
@@ -162,9 +165,11 @@ export class TreePiece extends VoxelPiece {
     dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
     if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
     this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => {
+      if (--this.falling) return;
       this.wait = 0;
       this.rush = true; // the part that falls is drawn from now on
     } });
+    this.falling++;
     this.wait = Infinity;
   }
 
@@ -191,7 +196,10 @@ export class TreePiece extends VoxelPiece {
     return { look, cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, origin: this.origin };
   }
   geometry(...range: number[]): THREE.BufferGeometry {
-    return addSway(super.geometry(...range), this.shape, this.sway);
+    return this.dress(super.geometry(...range));
+  }
+  dress(g: THREE.BufferGeometry): THREE.BufferGeometry {
+    return addSway(g, this.shape, this.sway);
   }
 }
 
@@ -259,6 +267,8 @@ function wires(from: number[][], to: number[][]): THREE.BufferGeometry {
 
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 
+const BLADE = 0.08; // metres: grass gets simpler where voxels of this size do
+
 const HANG = 0.35; // metres the ground under a blade of grass may be higher or lower than under the middle of its tuft
 
 const NONE = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -289,6 +299,8 @@ export class Scenery {
   readonly count = { rocks: 0, grass: 0, wall: 0 };
   version = 0;
   private readonly group = new THREE.Group();
+  /** Simpler versions of what is far away. */
+  readonly details = new Details(this.group);
   private readonly tiles = new Map<number, VoxelPiece[]>();
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly fields: THREE.InstancedMesh[] = []; // of grass
@@ -353,17 +365,20 @@ export class Scenery {
       this.show(p, geo, treeMat);
       p.mesh!.customDepthMaterial = treeShadow;
       this.trees.push(p);
+      this.details.add(p);
       put(p);
     });
     if (d.drawTrees !== false) {
       d.houses.forEach((h, i) => {
         const { piece, geo } = placeHouse(h, i, terrain);
         this.show(piece, geo);
+        this.details.add(piece);
         put(piece);
       });
       d.vehicles.forEach((v, i) => {
         const { piece, geo } = placeVehicle(v, i, terrain);
         this.show(piece, geo);
+        this.details.add(piece);
         this.fragile.push(piece);
         put(piece);
       });
@@ -773,7 +788,14 @@ export class Scenery {
     this.group.visible = on;
   }
 
+  /** Draws what is far away in a simpler way. Call every frame before drawing; `lines` is the height of the picture in pixels. */
+  simplify(camera: THREE.PerspectiveCamera, lines: number) {
+    this.details.update(camera, lines, this.stale);
+    this.motion.simplify(camera.position, this.details.reach(BLADE), this.fields);
+  }
+
   clear() {
+    this.details.clear();
     this.stale.clear();
     for (const p of this.pieces) p.free();
     for (const m of this.group.children as THREE.Mesh[]) {

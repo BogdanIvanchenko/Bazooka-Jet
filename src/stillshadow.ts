@@ -45,7 +45,7 @@ const NONE: THREE.Object3D[] = [];
 const UP = new THREE.Vector3(0, 1, 0);
 const shapeOf = (o: Caster): number[] => {
   const g = o.geometry, p = g.getAttribute('position') as THREE.BufferAttribute;
-  return [g.id, p.version, g.index?.version ?? -1, g.drawRange.start, g.drawRange.count, o.isInstancedMesh ? o.instanceMatrix!.version : -1, o.isInstancedMesh ? o.count! : -1, (o.material as THREE.Material).id];
+  return [g.id, p.version, g.index?.version ?? -1, g.drawRange.start, g.drawRange.count, o.isInstancedMesh ? o.instanceMatrix!.version : -1, o.isInstancedMesh ? o.count! : -1, (o.material as THREE.Material).userData.as ?? (o.material as THREE.Material).id];
 };
 const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   if (a.length !== b.length) return false;

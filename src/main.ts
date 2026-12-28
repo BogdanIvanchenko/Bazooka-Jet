@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Holes, bedrock, cut, treeCut } from './cutaway';
+import { treeMat } from './tree';
 import { Felling } from './felling';
 import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setQuality, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
@@ -107,7 +108,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
 {
   const dot = new THREE.BufferGeometry();
   for (const [name, n] of [['position', 3], ['normal', 3], ['color', 3], ['uv', 2]] as const) dot.setAttribute(name, new THREE.Float32BufferAttribute(new Float32Array(3 * n), n));
-  for (const m of [...projectiles.materials(), effects.scorchMat, level.scenery.mat]) {
+  for (const m of [...projectiles.materials(), effects.scorchMat, level.scenery.mat, ...[level.scenery.mat, treeMat].map((m) => level.scenery.details.sample(m))]) {
     const one = new THREE.Mesh(dot, m);
     one.frustumCulled = false;
     one.position.y = -500;
@@ -1446,6 +1447,7 @@ function frame(now: number) {
   }
 
   updateHud(dt);
+  level.scenery.simplify(camera, renderer.domElement.height);
   post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim });
   recoil.undo();
 }

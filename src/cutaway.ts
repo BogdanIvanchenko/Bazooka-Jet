@@ -27,9 +27,9 @@ bedrock.material.onBeforeCompile = (s) => {
 };
 bedrock.visible = false;
 
-const known = new WeakMap<THREE.Material, { solid: boolean }>();
+const known = new WeakMap<THREE.Material, { solid: boolean; thin: boolean; own: THREE.Material['onBeforeCompile']; key: string; by: Hole }>();
 /** Is it the outside of something massive that hides what is behind it? */
-export const isSolid = (m: THREE.Material) => !!known.get(m)?.solid;
+export const isSolid = (m: THREE.Material) => !!known.get(m)?.solid && !known.get(m)!.thin;
 
 /** Which of its two shaders a material uses. three.js keeps both. */
 function withHoles(mat: THREE.Material, solid: boolean, open: boolean) {
@@ -43,7 +43,7 @@ function withHoles(mat: THREE.Material, solid: boolean, open: boolean) {
 export function cutaway<T extends THREE.Material>(mat: T, key: string, by: Hole = cut, solid = false): T {
   const own = mat.onBeforeCompile;
   let open = false;
-  known.set(mat, { solid });
+  known.set(mat, { solid, thin: false, own, key, by });
   if (solid) mat.shadowSide = THREE.BackSide;
   mat.onBeforeRender = () => {
     if (open !== by.open) withHoles(mat, solid, (open = by.open));
@@ -75,6 +75,25 @@ export function cutaway<T extends THREE.Material>(mat: T, key: string, by: Hole 
   };
   mat.customProgramCacheKey = () => `cutaway-${key}`;
   return mat;
+}
+
+/**
+ * The same material for something that comes or goes: `at` is the share of its pixels that are there, or below 0 that of those
+ * that aren't. With one minus the other, two versions of a thing make up a whole picture.
+ */
+export function fading<T extends THREE.Material>(mat: T, at: { value: number }): T {
+  const { own, key, by, solid } = known.get(mat)!, m = mat.clone();
+  m.onBeforeCompile = (s, r) => {
+    own.call(m, s, r);
+    s.uniforms.uThere = at;
+    s.fragmentShader = `uniform float uThere;\n${s.fragmentShader}`.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+      float grit = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+      if (uThere < 0.0 ? grit < 1.0 + uThere : grit >= uThere) discard;`);
+  };
+  cutaway(m, `${key}-fading`, by, solid);
+  known.get(m)!.thin = true;
+  m.userData.as = mat.id;
+  return m;
 }
 
 /**

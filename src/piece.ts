@@ -37,6 +37,8 @@ export function lumps(cells: Uint32Array, nx: number, ny: number, nz: number): {
   return { of, sizes };
 }
 
+const simple = new WeakMap<Uint32Array, THREE.BufferGeometry[]>();
+
 /** What a piece belongs to: its number in one of the lists of the level. */
 export type Origin = { patch?: number; line?: number; tree?: number; house?: number; vehicle?: number; road?: number; pole?: number; craft?: number };
 
@@ -180,6 +182,23 @@ export class VoxelPiece extends VoxelGrid {
     return this.surface(x0, x1, y0, y1, z0, z1, true);
   }
 
+  /** Its voxels, for detail.ts. */
+  fine() {
+    return { cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, color: (x: number, y: number, z: number) => this.colorAt(x, y, z), airy: this.airy };
+  }
+  protected airy = false;
+  /** What a mesh of it needs besides places and colours. */
+  dress(g: THREE.BufferGeometry): THREE.BufferGeometry {
+    return g;
+  }
+  /** Its simpler versions as long as it is whole. All of the same model share them. */
+  get simple(): THREE.BufferGeometry[] | null {
+    return simple.get(this.cells) ?? null;
+  }
+  set simple(g: THREE.BufferGeometry[]) {
+    simple.set(this.cells, g);
+  }
+
   /** Not all blocks that were hit are drawn as they are now. */
   get behind(): boolean {
     return this.hit.size > 0;
@@ -239,6 +258,7 @@ export class VoxelPiece extends VoxelGrid {
   /** All of its voxels may have changed. */
   protected redraw() {
     this.own = this.dirty = this.anew = true;
+    this.changes++;
   }
   /** One mesh again, whose geometry is about to be replaced. */
   private join(m: THREE.Mesh) {
