@@ -33,7 +33,7 @@ import { FOLLOW, Follow } from './follow';
 import { Harm } from './harm';
 import { Sound, type Heard, type SoundKind } from './sound';
 import type { Dip, Swim, Thrown } from './stunts';
-import { Motor, MOVE, type RamHit } from './motor';
+import { Motor, MOVE } from './motor';
 import { LOOK, Quality } from './quality';
 import { Shockwaves } from './shockwave';
 import { StillShadows } from './stillshadow';
@@ -123,7 +123,7 @@ const dropped = (size: number) => (x: number, y: number, z: number) => {
   const p = new THREE.Vector3(x, y, z);
   if (p.distanceTo(player.root.position) > 15) return;
   const on = level.footing(p, 0.03);
-  if (on !== 'water') heard(on === 'grass' || on === 'earth' ? 'tick' : 'brass', p, { size });
+  if (on !== 'water') heard(on === 'grass' || on === 'sand' ? 'tick' : 'brass', p, { size });
 };
 effects.cases.onLand = dropped(1);
 effects.mags.onLand = dropped(5);
@@ -182,14 +182,11 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
       if (hit) t.hurt(c, hit[1], m.s, fx ? removed : undefined);
     }
   });
-  // a slide only rams targets; fire and blasts also break walls and ground
   let broke = m.k === 'x' || !!m.h?.length;
-  if (m.k !== 'r') {
-    level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
-    effects.groundChanged(c, m.r * 1.2);
-  }
+  level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
+  effects.groundChanged(c, m.r * 1.2);
   if (fx) {
-    const w = m.k === 'r' ? null : level.waterAt(m.k === 'b' ? c : c.clone().setY(c.y - 0.4));
+    const w = level.waterAt(m.k === 'b' ? c : c.clone().setY(c.y - 0.4));
     if (w) {
       const top = new THREE.Vector3(c.x, w.top, c.z), big = m.k !== 'b';
       effects.splash(top, hexOf(w.color), big ? 160 : 7, big ? 9 : 3.5, big ? m.r * 0.6 : 0.06);
@@ -199,12 +196,6 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
       effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 11, 900);
     } else if (m.k === 'x') {
       effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 10, 800);
-    } else if (m.k === 'r') {
-      // slide ram: chunks are punched out the far side
-      const d = m.d ? new THREE.Vector3(...m.d) : UP;
-      effects.voxelDebris(removed, c.clone().addScaledVector(d, -0.9).setY(c.y - 0.3), 9, 500);
-      effects.dustBurst(c, d.clone().setY(0.4), 14, 4);
-      effects.trauma = Math.min(1, effects.trauma + 0.3);
     } else {
       const n = normal ?? UP;
       effects.impact(c, n);
@@ -330,7 +321,7 @@ function landing(p: THREE.Vector3, yaw: number, down: { s: number; hit: boolean 
   const w = dip && !dip.hit && dip.s > 0.4 ? level.waterAt(p.clone().setY(p.y - (dip.dive ? 0.7 : 0))) : null;
   if (!dip || !w || (dip.dive && dip.s < 0.7)) return;
   dip.hit = true;
-  heard('water', p, { loud: 3, size: 4 });
+  heard('plunge', p, { loud: 3, size: 4 });
   const by = dip.dive ? 0.7 : 0;
   effects.splash(new THREE.Vector3(p.x + Math.sin(yaw) * by, w.top, p.z + Math.cos(yaw) * by), hexOf(w.color), dip.dive ? 110 : 90, dip.dive ? 5.5 : 6.5, 0.45);
 }
@@ -376,12 +367,6 @@ function onBulletEnd(p: THREE.Vector3) {
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
   const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, nadeReach(), nadeDamage), ...doorsNear(p, GRENADE.radius), w: level.scenery.moment };
-  applyImpact(m, true);
-  net.send(m);
-}
-
-function onRam(h: RamHit) {
-  const m: ImpactMsg = { t: 'impact', p: [h.point.x, h.point.y, h.point.z], r: MOVE.ramRadius, s: seed(), k: 'r', d: [h.dir.x, h.dir.y, h.dir.z], h: level.targets.filter((t) => t.alive && t.box.distanceToPoint(h.point) < MOVE.ramRadius).map((t) => [t.id, MOVE.ramDamage]), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
 }
@@ -1325,7 +1310,7 @@ function updateHud(dt: number) {
   hud.sprint.classList.toggle('active', sprinting);
   hud.sprint.classList.toggle('cooling', !sprinting && motor.sprintCd > 0);
   hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / motor.sprint.time : 1 - motor.sprintCd / (motor.sprint.reload || 1)) * 100}%`;
-  hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : motor.run ? 'Shift again!' : 'Ready';
+  hud.sprintText.textContent = sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : motor.run ? 'Shift again!' : 'Ready';
   const alive = level.aliveCount;
   hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
   // a level that a rule finishes goes on when all targets are gone
@@ -1388,7 +1373,7 @@ const camFocus = new THREE.Vector3(0, 0, 18);
 const SWAY = { above: [0.007, 0.004, 0.007], behind: [0.06, 0.04, 0.012], low: [1, 0.5, 0.35] };
 let swaying = 0;
 function sway(moving: boolean, dt: number) {
-  const walks = moving && motor.grounded && !motor.sliding ? Math.min(1, motor.vel.length() / (motor.walk * 0.7)) : 0;
+  const walks = moving && motor.grounded ? Math.min(1, motor.vel.length() / (motor.walk * 0.7)) : 0;
   const c = CONFIG.characters[ROLES[role]], share = (motor.low ? c.sway : motor.sprinting ? c.sprintSway : motor.running ? c.runSway : c.sway) / 100;
   swaying = THREE.MathUtils.damp(swaying, share * (motor.low ? (moving ? SWAY.low[motor.low] : 0) : walks), 6, dt);
   if (swaying < 0.001) return;
@@ -1469,7 +1454,7 @@ function draw() {
   }
   const pos = player.root.position;
 
-  // movement (screen-relative: from above the camera looks towards -Z), jump, sprint, slide
+  // movement (screen-relative: from above the camera looks towards -Z), jump, sprint
   const mv = new THREE.Vector2(
     Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')),
     Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp')),
@@ -1482,12 +1467,12 @@ function draw() {
   if (crawlRequest) motor.crawl = !motor.crawl;
   if (jumpRequest) motor.jump(pos, mv.lengthSq() > 0 ? mv : facing);
   if (motor.gathering) player.gather(dt);
-  if (shiftRequest) motor.shift(mv.lengthSq() > 0 ? mv : facing, pos);
+  if (shiftRequest) motor.shift(pos);
   jumpRequest = shiftRequest = crawlRequest = false;
   level.scenery.move(net.time);
   if (!motor.climbing) level.ride(pos, motor.grounded, MOVE.tall[motor.low]);
   const falling = motor.vy;
-  motor.update(dt, pos, mv, facing, onRam);
+  motor.update(dt, pos, mv);
   const { down, dip } = motor, helpless = motor.helpless;
   landing(pos, player.yaw, down, dip);
   suffer(pos, facing, dt);
@@ -1505,7 +1490,7 @@ function draw() {
   } else player.root.visible = true;
   updateCut(dt, pos);
 
-  // aim (while sliding the body faces the slide)
+  // aim
   if (treeCut.r.value > 0.2) {
     const axis = new THREE.Line3(cut.at.value, camera.position), q = new THREE.Vector3();
     level.scenery.hidden = (p) => p.y > treeCut.y.value && axis.closestPointToPoint(p, true, q).distanceTo(p) < treeCut.r.value * 0.9;
@@ -1513,12 +1498,12 @@ function draw() {
   aim = aimPoint();
   level.scenery.hidden = null;
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
-  const up = motor.climbing, swim = motor.swimming, hands = !up && !helpless && !swim, turning = player.turnTo(down ? Math.atan2(down.away.x, down.away.y) + (down.front ? 0 : Math.PI) : dip ? Math.atan2(dip.dir.x, dip.dir.y) : up ? Math.atan2(up.climb.to.x - up.climb.from.x, up.climb.to.z - up.climb.from.z) : motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : swim && motor.vel.length() > 0.5 ? Math.atan2(motor.vel.x, motor.vel.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
+  const up = motor.climbing, swim = motor.swimming, hands = !up && !helpless && !swim, turning = player.turnTo(down ? Math.atan2(down.away.x, down.away.y) + (down.front ? 0 : Math.PI) : dip ? Math.atan2(dip.dir.x, dip.dir.y) : up ? Math.atan2(up.climb.to.x - up.climb.from.x, up.climb.to.z - up.climb.from.z) : swim && motor.vel.length() > 0.5 ? Math.atan2(motor.vel.x, motor.vel.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
   player.reload = guns[slot].reloading && hands ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.target = mark;
   player.flat = !!inside;
   aimTorch(inTunnel ? mark : aim, dt);
-  player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), slide: motor.sliding, low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   tread(player);
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
@@ -1530,11 +1515,11 @@ function draw() {
   // and below a ceiling, when the weapon is raised
   if (torch) torchRoof = pos.y + 1 + Math.max(0.1, level.raycastStatic(chest.setY(pos.y + 1).addScaledVector(flat, 0.2), UP, 2) - 0.12);
 
-  // current gun (no shooting mid-slide or while drawing)
+  // current gun (no shooting while drawing)
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
   // a reload goes on after climbing
-  const shots = gun.update(hands ? dt : 0, firing && hands && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
+  const shots = gun.update(hands ? dt : 0, firing && hands && drawDelay <= 0 && turning < 0.7 && player.ready);
   const extra = inside ? gun.spec.range : rangeExtra();
   for (let i = 0; i < shots; i++) {
     projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
@@ -1627,7 +1612,7 @@ function draw() {
     for (const q of [r.down, r.dip]) if (q) q.s = Math.max(q.s, Math.min(q.got + 0.1, q.s + dt * 1.2)); // about as fast as it is, until the next message
     landing(p, r.ch.yaw, r.down, r.dip);
     if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
-    r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
+    r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
     tread(r.ch);
   }
 
@@ -1679,7 +1664,7 @@ function draw() {
   netTimer += dt;
   if (netTimer > 0.05) {
     netTimer = 0;
-    const a = motor.climbing ? 4 : down ? 5 : dip ? 6 : swim ? 7 : motor.sliding ? 2 : air ? 3 : motor.sprinting ? 1 : 0;
+    const a = motor.climbing ? 4 : down ? 5 : dip ? 6 : swim ? 7 : air ? 3 : motor.sprinting ? 1 : 0;
     net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 

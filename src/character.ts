@@ -11,7 +11,6 @@ export interface Pose {
   moving: boolean;
   air: boolean;
   sprint: boolean;
-  slide: boolean;
   low: number; // 1 crouches, 2 crawls
   slope: number; // of the ground it lies on, radians
   fire?: boolean; // wants to shoot
@@ -74,7 +73,6 @@ function blend(a: Posture, b: Posture, t: number): Posture {
 const STAND: Posture = { hips: 0.938, back: 0, lean: 0.03, wide: 0.02, feet: [[0.07, ANKLE, 0], [-0.08, ANKLE, 0]] };
 const KNEEL: Posture = { hips: 0.48, back: -0.06, lean: 0.2, wide: 0.02, feet: [[0.2, ANKLE, 0], [-0.3, ANKLE + 0.09, 0.85]] };
 const JUMP: Posture = { hips: 0.94, back: 0, lean: 0.2, wide: 0.01, feet: [[0.24, 0.5, 0.25], [-0.3, 0.38, 0.95]] };
-const SLIDE: Posture = { hips: 0.2, back: -0.12, lean: -0.6, wide: 0.02, feet: [[0.7, 0.13, -1.05], [0.2, ANKLE, -0.05]] };
 
 /** Lying on the ground: the legs are drawn up one after the other, and the hips turn with them. */
 function crawl(u: number, m: number): Posture {
@@ -157,7 +155,6 @@ export class Character {
   private hipTurn = 0;
   private moveK = 0;
   private crouchK = 0;
-  private slideK = 0;
   private crawlK = 0;
   private tilt = 0; // of a lying body
   private airK = 0;
@@ -414,7 +411,7 @@ export class Character {
     this.stuntK = ease(this.stuntK, stunt ? 1 : 0, kind === 3 ? 8 : stunt ? 26 : 12);
     if (!stunt && this.stuntK < 0.05) this.stuntKind = 0;
     if (!stunt && this.stuntK < 0.01) this.stuntK = 0;
-    const ground = !p.air && !p.slide;
+    const ground = !p.air;
     if (dt > 0 && far < 25 * dt) { // else it was put somewhere else
       const s = Math.sin(this.yaw), c = Math.cos(this.yaw), on = p.moving ? 1 / dt : 0;
       this.speed.x = ease(this.speed.x, (dx * c - dz * s) * on, 16);
@@ -428,11 +425,10 @@ export class Character {
     const v = this.speed.length(), g = gaitAt(v);
     this.footfall = 0;
     this.moveK = ease(this.moveK, p.moving && v > 0.3 ? 1 : 0, 12);
-    this.crouchK = ease(this.crouchK, p.low === 1 && !p.slide ? 1 : 0, 8);
+    this.crouchK = ease(this.crouchK, p.low === 1 ? 1 : 0, 8);
     const flat = !!p.down?.front && p.down.s > 0.6 && p.down.s < 2; // it falls as someone lies who crawls
-    this.crawlK = ease(this.crawlK, flat || (p.low === 2 && !p.slide) ? 1 : 0, flat ? 12 : 5);
+    this.crawlK = ease(this.crawlK, flat || p.low === 2 ? 1 : 0, flat ? 12 : 5);
     this.tilt = ease(this.tilt, p.slope, 8);
-    this.slideK = ease(this.slideK, p.slide ? 1 : 0, 16);
     if (p.air) this.flying += dt;
     else {
       if (this.flying > 0.2) {
@@ -441,7 +437,7 @@ export class Character {
       }
       this.flying = 0;
     }
-    this.airK = ease(this.airK, p.air && !p.slide && this.flying > 0.04 ? 1 : 0, p.air ? 11 : 22);
+    this.airK = ease(this.airK, p.air && this.flying > 0.04 ? 1 : 0, p.air ? 11 : 22);
     this.landed = ease(this.landed, 0, 8);
     this.climbK = ease(this.climbK, c ? 1 : 0, c ? 20 : 14);
     if (!c && this.climbK < 0.01) this.climbK = 0;
@@ -456,7 +452,7 @@ export class Character {
     // the hips turn the way it goes, or away from it to walk backwards
     let turn = Math.atan2(this.way.x, this.way.y);
     if (Math.abs(turn) > 1.75) turn -= Math.sign(turn) * Math.PI;
-    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (c || p.swim ? 0 : 1) * (1 - this.slideK) * (1 - this.crawlK), 10);
+    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (c || p.swim ? 0 : 1) * (1 - this.crawlK), 10);
     if (ground) {
       const before = this.phase;
       this.phase = (this.phase + dt / g.time) % 1;
@@ -471,20 +467,19 @@ export class Character {
     };
     // to shoot or reload, the weapon comes down at once
     this.shot = this.kick >= 1 ? 0 : this.shot + dt;
-    const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.slide && !p.fire && this.reload === null && this.shot > 0.35);
+    const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35);
     this.carryK = ease(this.carryK, carry ? 1 : 0, c ? 16 : carry ? 9 : p.fire || this.shot < 0.35 ? 30 : 11);
     const breath = Math.sin(this.time * 1.8);
     this.idle(dt, p);
     let q = blend(blend(STAND, KNEEL, k), steps, this.moveK);
     q = blend(q, JUMP, this.airK * (1 - 0.35 * smooth((this.flying - 0.45) / 0.3)));
-    q = blend(q, SLIDE, this.slideK);
     q = blend(q, crawl(u, this.moveK), this.crawlK);
     if (this.climb) q = blend(q, { ...this.climb.at, back: 0, wide: 0.03 }, this.climbK);
     if (this.stunt) q = blend(q, this.stunt, this.stuntK);
     this.stepOffset *= Math.exp(-14 * dt);
     this.kick = Math.max(0, this.kick - dt * 12);
     this.draw = Math.max(0, this.draw - dt / 0.3);
-    const dip = this.landed * (1 - this.slideK) * (1 - k) * (1 - this.crawlK) * (1 - this.stuntK);
+    const dip = this.landed * (1 - k) * (1 - this.crawlK) * (1 - this.stuntK);
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
     this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
@@ -496,7 +491,7 @@ export class Character {
 
   /** Counts how long nothing happens (looking around with the mouse doesn't matter), and then plays the idle animations in turn. */
   private idle(dt: number, p: Pose) {
-    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || !!p.climbing || !!p.down || !!p.dip || !!p.swim || p.moving || p.air || p.slide || p.low > 0 || this.draw > 0;
+    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || !!p.climbing || !!p.down || !!p.dip || !!p.swim || p.moving || p.air || p.low > 0 || this.draw > 0;
     this.still = busy ? 0 : this.still + dt;
     const on = this.still > CONFIG.characters[ROLES[this.role]].idle;
     if (on && this.idleK < 0.01) this.act = this.actTime = 0; // from the first one
@@ -541,11 +536,11 @@ export class Character {
 
   /** Puts all bones and the weapon where this posture has them. */
   private pose(q: Posture, u = 0, breath = 0, dt = 0) {
-    const b = this.bones, lie = this.crawlK, carry = this.carryK, m = this.moveK * (1 - this.airK) * (1 - this.slideK) * (1 - lie) * (1 - this.climbK) * (1 - this.stuntK), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
+    const b = this.bones, lie = this.crawlK, carry = this.carryK, m = this.moveK * (1 - this.airK) * (1 - lie) * (1 - this.climbK) * (1 - this.stuntK), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
     const { x: wx, y: wz } = this.way, side = wx * this.moveK, ahead = mix(1, wz, this.moveK);
     const swing = m * mix(0.08, 0.17, run) * Math.cos(TURN * (u - 0.02)); // hips and shoulders turn against each other
     // standing still, the weight goes slowly from one leg to the other
-    const calm = (1 - this.moveK) * (1 - this.airK) * (1 - this.slideK) * (1 - lie), rock = calm * Math.sin(this.time * 0.75);
+    const calm = (1 - this.moveK) * (1 - this.airK) * (1 - lie), rock = calm * Math.sin(this.time * 0.75);
     const w = this.idleK, off = this.idleAway, t = this.actTime, act = (n: number, ...keys: [number, number][]) => (w > 0.001 && this.act === n ? w * track(t, ...keys) : 0);
     // looking around: head, weapon lowered; aiming: weapon at the eye, and slowly to both sides; the magazine
     const see = act(0, [0, 0], [1.1, 0.95], [2.5, 1.05], [3.7, -0.85], [5.6, -1], [7, 0]), nod = act(0, [0, 0], [1.6, -0.12], [3, 0.06], [4.8, -0.12], [7, 0]), rest = act(0, [0, 0], [1, 1], [5.9, 1], [7, 0]);

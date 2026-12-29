@@ -693,7 +693,7 @@ export class Level {
   /** What a boot steps on at `p`: whatever carries it, or else is closest to it. `r` is how far around that looks, metres. */
   footing(p: THREE.Vector3, r = PLAYER_RADIUS * 0.6): Footing {
     const { x, y, z } = p, w = this.waterAt(p), up = y + 0.12, off = (h: number) => Math.abs(h - y);
-    if (w && w.top - y > 0.05) return 'water';
+    if (w && w.top - y > 0.005) return 'water';
     // the ground is uneven, and a body rests on the highest voxel below it, not on the one in its middle
     const soil = this.terrain.highest(x, z, r, up);
     let thing = -Infinity, on: Footing = 'hard';

@@ -455,7 +455,7 @@ export class Modeler {
     s.add(new THREE.HemisphereLight(0xc8d8f0, 0x4a4640, 2.6), this.sun, this.sun.target, ground, this.grid, this.body, this.live, this.lines, this.arrows.group, this.rings.group, this.pulls.group, this.dots.group, this.draftLine, this.cursor);
     const f = (this.figure = new Character(0x8f98a3));
     f.yaw = Math.PI;
-    for (let i = 0; i < 40; i++) f.animate(0.05, { moving: false, air: false, sprint: false, slide: false, low: 0, slope: 0 });
+    for (let i = 0; i < 40; i++) f.animate(0.05, { moving: false, air: false, sprint: false, low: 0, slope: 0 });
     s.add(f.root);
     this.bindMouse(r.domElement);
     new ResizeObserver(() => (this.dirty = true)).observe(this.root);

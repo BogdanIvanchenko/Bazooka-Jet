@@ -39,7 +39,7 @@ export interface PlayerState {
   yaw: number;
   moving: boolean;
   w: number; // weapon slot
-  /** pose: 0 normal, 1 sprint, 2 slide, 3 airborne, 4 climbs, 5 thrown down by an explosion, 6 jumps into water, 7 swims */
+  /** pose: 0 normal, 1 sprint, 3 airborne, 4 climbs, 5 thrown down by an explosion, 6 jumps into water, 7 swims */
   a: number;
   v?: number[]; // what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
   k?: 1 | 2; // crouching, crawling
@@ -51,10 +51,10 @@ export interface PlayerState {
 }
 
 /**
- * k: 'b' bullet, 'g' grenade, 'r' slide ram, 'x' target blast (local only).
+ * k: 'b' bullet, 'g' grenade, 'x' target blast (local only).
  * m tells where the doors around it were for the one who shot.
  * w is when that was, on the clock of all players, for models with moving parts.
- * gid links a grenade impact to its flight; d is the ram direction (effects only).
+ * gid links a grenade impact to its flight.
  */
 export interface ImpactMsg {
   t: 'impact';
@@ -62,11 +62,10 @@ export interface ImpactMsg {
   p: Vec3;
   r: number;
   s: number;
-  k: 'b' | 'g' | 'r' | 'x';
+  k: 'b' | 'g' | 'x';
   gid?: string;
   m?: DoorSpot[];
   w?: number;
-  d?: Vec3;
   h?: [target: number, damage: number][]; // what it hurts
 }
 

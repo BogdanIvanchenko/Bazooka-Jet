@@ -24,27 +24,15 @@ export const MOVE = {
   crouchMul: 0.3, // of the running speed
   crawlMul: 0.18,
   tall: [BODY, 1.05, 0.55], // m of room a standing, crouching and crawling body needs
-  landWindow: 0.35, // s after landing in which Shift slides instead of sprinting
-  slideTime: 0.6,
-  slideSpeed: 15, // m/s at the start of a slide …
-  slideEndSpeed: 5, // … easing down to this
-  ramRadius: 0.65, // m of voxels a slide punches out of a target per hit
-  maxRams: 3, // hits per slide
-  ramDamage: 45, // each
   climbReach: 0.6, // m at most to what one climbs
   knock: { air: 0.56, drop: 0.3, slide: 0.34, rise: 1 }, // s: thrown by an explosion through the air, or only falling over; then until it lies still, and to get up
   swim: { slow: 0.3, fast: 0.5, down: 1.7, up: 2.2, least: 0.5 }, // of the running speed, without and with Shift; m/s when diving and coming up; s that a dive lasts at least
   plunge: { up: 6.8, deep: 1, low: 0.5 }, // into water: m/s up, s in it after a dive, and after a jump
 };
 
-export interface RamHit {
-  point: THREE.Vector3;
-  dir: THREE.Vector3;
-}
-
 /**
- * Local player movement: walking, running, a short sprint, all with inertia, jumping (with landing on cover
- * and targets) and the jump → land → Shift slide that rams targets.
+ * Local player movement: walking, running, a short sprint, all with inertia, and jumping (with landing on
+ * cover and targets).
  */
 export class Motor {
   /** Metres per second. */
@@ -63,8 +51,6 @@ export class Motor {
   grounded = true;
   sprintLeft = 0;
   sprintCd = 0;
-  slideLeft = 0;
-  readonly slideDir = new THREE.Vector2();
   /** Own movement over the ground, metres per second: it takes time to change. */
   readonly vel = new THREE.Vector2();
   private readonly want = new THREE.Vector2();
@@ -87,12 +73,6 @@ export class Motor {
   private climbs = { start: 'key' as ClimbKey, over: 1, up: 1 };
   private water = 0; // metres to water that Space jumps into
   private gather = 0; // s until the jump
-  private slideFrom = 0; // speed at the start of a slide
-  private slideMul = 1;
-  private rams = 0;
-  private ramCd = 0;
-  private landWindow = 0;
-  private slideBuffer = 0;
   /** Metres the last update moved the player straight up or down by walking over steps. */
   stepped = 0;
   /** 1 crouches, 2 crawls, or has to because there is no room to get up. */
@@ -128,7 +108,7 @@ export class Motor {
     return this.low && fits > 0 ? Math.min(fits, this.low) : 0;
   }
 
-  /** Stands up to jump or slide. False if there is no room. */
+  /** Stands up to jump or sprint. False if there is no room. */
   private standUp(pos: THREE.Vector3): boolean {
     if (this.lowest(pos)) return false;
     this.low = 0;
@@ -138,8 +118,7 @@ export class Motor {
 
   /** Forgets all motion and cooldowns (new level, respawn). */
   reset() {
-    this.vy = this.sprintLeft = this.sprintCd = this.slideLeft = 0;
-    this.rams = this.ramCd = this.landWindow = this.slideBuffer = 0;
+    this.vy = this.sprintLeft = this.sprintCd = 0;
     this.gather = this.tapped = this.fell = 0;
     this.peak = -Infinity;
     this.climbing = this.down = this.dip = this.next = this.swimming = null;
@@ -152,14 +131,11 @@ export class Motor {
     this.low = 0;
   }
 
-  get sliding() {
-    return this.slideLeft > 0;
-  }
   get sprinting() {
-    return this.sprintLeft > 0 && !this.sliding;
+    return this.sprintLeft > 0;
   }
   get running() {
-    return !this.sprinting && !this.swimming && !this.low && !this.sliding && (this.run || this.tapped > MOVE.again - MOVE.runsOn);
+    return !this.sprinting && !this.swimming && !this.low && (this.run || this.tapped > MOVE.again - MOVE.runsOn);
   }
   /** As fast as it wants to go, metres per second. */
   private get pace() {
@@ -196,7 +172,7 @@ export class Motor {
   knock(away: THREE.Vector2, facing: THREE.Vector2, far: number, lie: number, air = MOVE.knock.air): boolean {
     if (this.climbing || this.down) return false;
     if (this.sprintLeft > 0) this.sprintCd = this.sprint.reload;
-    this.sprintLeft = this.slideLeft = this.gather = this.landWindow = this.slideBuffer = 0;
+    this.sprintLeft = this.gather = 0;
     this.dip = this.next = null;
     this.crawl = false;
     this.shoved.set(0, 0);
@@ -228,7 +204,6 @@ export class Motor {
     const still = Math.max(f.land + 0.12, time), { t } = f;
     if (d.s < 1 && !d.front) d.sit = Number(this.level.blocked(pos.x + d.away.x * 0.75, pos.z + d.away.y * 0.75, 0.2, pos.y, 0.9, CLIMB));
     d.s = f.land < 0 ? 0.95 * Math.min(1, t / air) : t < still ? Math.min(1, 0.95 + (t - f.land) / 2.4) : t < still + f.lie ? 1 + (t - still) / f.lie : 2 + (t - still - f.lie) / rise;
-    this.landWindow = 0;
     if (d.s < 3) return;
     this.down = null;
     this.vel.set(0, 0);
@@ -241,7 +216,7 @@ export class Motor {
     if (bottom > high - (was ? 0.02 : 0.08)) return !!(this.swimming = null);
     const s = (this.swimming = was ?? { under: 0, rise: this.vy });
     if (!was) {
-      this.sprintLeft = this.slideLeft = this.gather = 0;
+      this.sprintLeft = this.gather = 0;
       this.rising = true; // who falls in comes up again
     }
     this.crawl = false;
@@ -261,7 +236,7 @@ export class Motor {
     pos.y = Math.max(bottom, y);
     s.under = Math.min(1, (high - pos.y) / 0.5);
     this.grounded = true;
-    this.vy = this.stepped = this.landWindow = 0;
+    this.vy = this.stepped = 0;
     this.peak = -Infinity;
     return true;
   }
@@ -271,7 +246,6 @@ export class Motor {
     f.t += dt;
     if (f.land < 0 && this.grounded) f.land = f.t;
     d.s = f.land < 0 ? Math.min(0.99, f.t / f.long) : 1 + (f.t - f.land) / (d.dive ? deep : low);
-    this.landWindow = 0;
     const swims = d.s > 1.4 && this.level.afloat(pos) - DEEP - 0.1 > this.level.groundAt(pos.x, pos.z, PLAYER_RADIUS * 0.6, pos.y, STEP, true); // he swims on
     if (swims) this.swimming = { under: 0, rise: 0 };
     if (d.s >= 2 || swims || (this.grounded && !this.level.waterAt(pos))) this.dip = null; // or something was in the way
@@ -289,7 +263,7 @@ export class Motor {
 
   /** Space: climbs what is right there in direction `dir`, or jumps into water that is close, else jumps. Under water it comes up. */
   jump(pos: THREE.Vector3, dir: THREE.Vector2) {
-    if (!this.grounded || this.sliding || this.gathering || this.climbing || this.helpless) return;
+    if (!this.grounded || this.gathering || this.climbing || this.helpless) return;
     if (this.swimming && this.swimming.under > 0.1) {
       this.rising = true;
       this.sinking = 0;
@@ -330,7 +304,7 @@ export class Motor {
   private leap(pos: THREE.Vector3) {
     const to = this.next;
     this.next = null;
-    if (!this.grounded || this.sliding) return;
+    if (!this.grounded) return;
     if (to) {
       const vy = MOVE.plunge.up, long = (vy + Math.sqrt(vy * vy + 2 * MOVE.gravity * Math.max(0, pos.y - to.to.y))) / MOVE.gravity, way = new THREE.Vector2(to.to.x - pos.x, to.to.z - pos.z), far = way.length();
       if (this.sprintLeft > 0) this.sprintCd = this.sprint.reload;
@@ -347,12 +321,10 @@ export class Motor {
     this.grounded = false;
   }
 
-  /** Shift was pressed: slide if we just landed, sprint if it was let go only a moment ago, else it only runs. `dir` is the move (or facing) direction. */
-  shift(dir: THREE.Vector2, pos: THREE.Vector3) {
-    if (this.sliding || this.climbing || this.helpless || this.swimming || !this.standUp(pos)) return;
-    if (this.grounded && this.landWindow > 0) this.startSlide(dir);
-    else if (!this.grounded) this.slideBuffer = 0.2; // pressed a moment before touching down
-    else if (this.tapped > 0 && !this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
+  /** Shift was pressed: sprint if it was let go only a moment ago, else it only runs. */
+  shift(pos: THREE.Vector3) {
+    if (!this.grounded || this.climbing || this.helpless || this.swimming || !this.standUp(pos)) return;
+    if (this.tapped > 0 && !this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
   }
 
   /** Brings the speed closer to what is wanted, as fast as legs can. */
@@ -370,36 +342,13 @@ export class Motor {
     vel.y += dz * k;
   }
 
-  private startSlide(dir: THREE.Vector2) {
-    this.slideFrom = this.vel.length();
-    this.gather = 0;
-    this.low = 0;
-    this.crawl = false;
-    this.slideDir.copy(dir).normalize();
-    this.slideLeft = MOVE.slideTime;
-    this.slideMul = 1;
-    this.rams = 0;
-    this.ramCd = 0;
-    this.landWindow = 0;
-    this.slideBuffer = 0;
-    this.sprintLeft = 0;
-  }
-
-  /**
-   * Moves `pos`. `move` is the normalised input direction (or zero), `facing`
-   * the direction to slide in when there is no input. Ram hits are reported
-   * through `onRam`, which must carve the target before returning so the
-   * slide can plough on through the hole.
-   */
-  update(dt: number, pos: THREE.Vector3, move: THREE.Vector2, facing: THREE.Vector2, onRam: (h: RamHit) => void) {
+  /** Moves `pos`. `move` is the normalised input direction (or zero). */
+  update(dt: number, pos: THREE.Vector3, move: THREE.Vector2) {
     const r = PLAYER_RADIUS;
     if (this.down) this.low = this.down.s < 2 ? 2 : this.lowest(pos);
     else if (this.dip || this.swimming) this.low = 0;
-    else if (!this.climbing) this.low = Math.max(this.grounded && !this.sliding ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
+    else if (!this.climbing) this.low = Math.max(this.grounded ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
     if (this.low === 2) this.sprintLeft = 0;
-    this.landWindow = Math.max(0, this.landWindow - dt);
-    this.slideBuffer = Math.max(0, this.slideBuffer - dt);
-    this.ramCd = Math.max(0, this.ramCd - dt);
     this.tapped = this.run ? MOVE.again : Math.max(0, this.tapped - dt);
     this.fell = 0;
     if (this.sprintLeft > 0) {
@@ -418,28 +367,8 @@ export class Motor {
     else if (this.dip) {
       const { speed } = this.dipping, { s, dive } = this.dip;
       this.vel.copy(this.dip.dir).multiplyScalar(s < 1 ? speed : (dive ? Math.max(speed, 2.5) : speed * 0.5) * (2 - s) ** 2);
-    } else if (this.sliding) {
-      this.slideLeft = Math.max(0, this.slideLeft - dt);
-      const k = 1 - this.slideLeft / MOVE.slideTime;
-      const full = THREE.MathUtils.lerp(MOVE.slideSpeed, MOVE.slideEndSpeed, Math.pow(k, 0.7)) * this.slideMul;
-      this.vel.copy(this.slideDir).multiplyScalar(THREE.MathUtils.lerp(Math.min(this.slideFrom, full), full, Math.min(1, k * 5)));
-    } else {
-      this.push(this.want.copy(move).multiplyScalar(this.pace), dt);
-    }
+    } else this.push(this.want.copy(move).multiplyScalar(this.pace), dt);
     const { x: vx, y: vz } = this.vel;
-
-    // ram: the slide hits a target in front of us
-    if (this.sliding && this.ramCd <= 0 && this.rams < MOVE.maxRams) {
-      const ahead = r + 0.15;
-      const nx = pos.x + this.slideDir.x * ahead, nz = pos.z + this.slideDir.y * ahead;
-      if (this.level.targets.some((t) => t.blocksCircle(nx, nz, r, pos.y + 0.05, pos.y + 1.2))) {
-        const dir = new THREE.Vector3(this.slideDir.x, 0, this.slideDir.y);
-        onRam({ point: pos.clone().addScaledVector(dir, r + 0.3).setY(pos.y + 0.5), dir });
-        this.rams++;
-        this.ramCd = 0.09;
-        this.slideMul *= 0.6;
-      }
-    }
 
     // water slows down, the deeper the more
     const wade = this.swimming ? 1 : 1 - 0.55 * THREE.MathUtils.clamp(((this.level.waterAt(pos)?.top ?? pos.y) - pos.y - 0.1) / (DEEP - 0.1), 0, 1);
@@ -449,7 +378,6 @@ export class Motor {
     const hit = (1 - Math.exp(-MOVE.shoveEnd * dt)) / MOVE.shoveEnd;
     const dx = (vx * wade + (f ? f.dx * push : 0)) * dt + this.shoved.x * hit, dz = (vz * wade + (f ? f.dz * push : 0)) * dt + this.shoved.y * hit;
     this.shoved.multiplyScalar(Math.exp(-MOVE.shoveEnd * dt));
-    let stopped = false;
     // in short pieces, so that nobody is fast enough to skip a thin wall
     const parts = Math.max(1, Math.ceil(Math.hypot(dx, dz) / MOVE.stride));
     let goX = dx !== 0, goZ = dz !== 0;
@@ -458,7 +386,6 @@ export class Motor {
         if (this.free(pos.x + dx / parts, pos.z, pos)) pos.x += dx / parts;
         else {
           goX = false;
-          stopped = true;
           this.shoved.x = 0;
           this.vel.x = THREE.MathUtils.clamp(vx, -MOVE.lean, MOVE.lean);
         }
@@ -467,14 +394,11 @@ export class Motor {
         if (this.free(pos.x, pos.z + dz / parts, pos)) pos.z += dz / parts;
         else {
           goZ = false;
-          stopped = true;
           this.shoved.y = 0;
           this.vel.y = THREE.MathUtils.clamp(vz, -MOVE.lean, MOVE.lean);
         }
       }
     }
-    // a wall (or a target we can't ram any more) ends the slide
-    if (stopped && this.sliding && (this.rams >= MOVE.maxRams || this.ramCd <= 0)) this.slideLeft = 0;
     const lim = this.level.arena - 0.5;
     pos.x = THREE.MathUtils.clamp(pos.x, -lim, lim);
     pos.z = THREE.MathUtils.clamp(pos.z, -lim, lim);
@@ -516,8 +440,6 @@ export class Motor {
         if (!this.float(0, pos)) this.rising = false;
         this.vy = 0;
         this.grounded = true;
-        this.landWindow = MOVE.landWindow;
-        if (this.slideBuffer > 0) this.startSlide(move.lengthSq() > 0 ? move : facing);
       }
     }
     if (this.down) this.tumble(dt, pos);

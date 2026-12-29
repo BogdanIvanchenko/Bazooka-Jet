@@ -38,7 +38,6 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 | Space right in front of an obstacle | Climb it. Up to about 1.3 m (half as high as the character) he climbs over it with one hand, or onto it if it is wider than 1.3 m. Up to about 2 m (as high as he is) he slings the weapon and pulls himself up. Higher ones can't be climbed. |
 | Space within 3 m of water, moving or looking towards it | Jump into it: head first if it is at least 1 m deep, else feet first |
 | In water too deep to stand in | He swims, with the weapon on his back: WASD to swim, Shift for faster, Left Ctrl to dive (a tap for a short dive, hold it to go deeper), Space to come up. Space at the bank climbs out; there is no jumping in deep water |
-| Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
 | Left mouse (hold) | Fire the current gun |
@@ -68,7 +67,6 @@ These are the defaults; the configurator changes them.
 | Assault rifle | 10 | 1000 rpm | 60 m | 78% (2.2° spread) | 30 | 1 s |
 | Pistol | 20 | 200 rpm | 40 m | 100% | 8 | 1 s |
 | Grenade | 400 up to 1 m from the middle, 200 up to 2 m, 100 up to 3 m | every 40 s | thrown 18 m, crater 2.6 m | – | – | – |
-| Slide ram | 45, up to 3 hits per slide | – | – | – | – | – |
 
 ## Configurator
 
@@ -457,7 +455,7 @@ exported level to change it.
   drawn in fixed real-world units, so the voxel size can change without resizing them.
   `src/voxel.ts`, `src/shapes.ts`
 - **Damage**: bullets and grenades carve a jagged sphere where they hit, out of everything
-  in reach. Slide rams only damage targets. A target has health: each hit takes some, and as large a part of its voxels. Who
+  in reach. A target has health: each hit takes some, and as large a part of its voxels. Who
   shoots tells the others what was hurt (`h` in `ImpactMsg`). Without health it explodes: the remaining voxels become debris
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
@@ -477,7 +475,7 @@ exported level to change it.
   stand on are shot away.
 - **Swimming**: in `src/motor.ts` (`float`), with its postures in `src/stunts.ts`: front crawl at the surface, breaststroke below it, treading water in one place.
 - **Health**: `src/harm.ts`. Everyone's own computer works out what falls and fire do to its player.
-- **Sound**: no recordings. `src/synth.ts` works out every sound once at the start, on another processor core: shots, explosions, steps on grass, earth, rock, solid ground and in water, cartridge cases and magazines that land on hard or soft ground, twigs, trunks and falling trees. There are 3 to 5 of each, so that they don't repeat exactly.
+- **Sound**: no recordings. `src/synth.ts` works out every sound once at the start, on another processor core: shots, explosions, steps on grass and soil, sand and snow, rock, solid ground and in water, cartridge cases and magazines that land on hard or soft ground, twigs, trunks and falling trees. There are 3 to 8 of each, so that they don't repeat exactly.
   `src/sound.ts` plays them: from further away they come later, softer and duller. `src/acoustics.ts` looks for a roof and walls around the place where something sounds (13 rays), and for walls in between. Outdoors the echo comes back from afar, in a house at once, and in a tunnel it lasts long. A step sounds like what is under the boot (`Level.footing`); for painted ground its colour decides.
 - **Climbing**: `src/climb.ts` finds out if there is something to climb (its height, and room above and behind it), and has the way of the body and its poses.
   `src/motor.ts` starts it and moves the player along; `src/character.ts` puts hands and feet there. The others get start, end and progress (`v` in `PlayerState`). What is moving isn't climbed.
@@ -489,7 +487,7 @@ exported level to change it.
   order. The lead also sends where the rules are; when it leaves or stands still (a hidden tab), the server picks another player, who goes on from there.
   Shots tell where the doors near them were, so moving doors break alike for all.
 - **Co-op**: `server/server.mjs` relays player state, shots and grenades, and keeps
-  a log of impacts (bullets, grenades, slide rams) so late joiners see the same
+  a log of impacts (bullets, grenades) so late joiners see the same
   damaged level. A crater depends only on (position, radius, seed), so every client
   ends up with identical targets, walls and ground whatever order messages arrive in. Target explosions
   are derived locally and never sent.

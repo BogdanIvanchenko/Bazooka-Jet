@@ -298,7 +298,7 @@ export class Effects {
     this.flashes = [new FlashLight(scene, 0xffa040), new FlashLight(scene, 0xffa040)];
   }
 
-  /** Voxels knocked out by a bullet, slide or blast fly away from `from`. */
+  /** Voxels knocked out by a bullet or blast fly away from `from`. */
   voxelDebris(removed: RemovedVoxel[], from: THREE.Vector3, force: number, maxCount = 400) {
     const step = Math.max(1, removed.length / maxCount);
     for (let f = 0; f < removed.length; f += step) {

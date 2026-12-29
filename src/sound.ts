@@ -4,7 +4,7 @@ import { KINDS, RATE, ROOMS, type Room, type SoundKind, type Wave } from './synt
 
 export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
-const STEPS = new Set<SoundKind>(['grass', 'earth', 'rock', 'hard', 'water']);
+const STEPS = new Set<SoundKind>(['grass', 'sand', 'rock', 'hard', 'water']);
 const STORE = 'voxel-shooter.mute';
 const SMALL = 0.12, MOST = [24, 44]; // sounds at the same time: of quiet ones, and of all
 
@@ -47,7 +47,7 @@ export class Sound {
 
   /** Another processor core makes them one at a time, first one of each. */
   private async make() {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0, most = Math.max(...Object.values(KINDS).map((k) => k.n)); i < most; i++) {
       for (const k of Object.keys(KINDS) as SoundKind[]) if (i < KINDS[k].n) this.waves[k].push(await crew.run({ do: 'sound', what: k }));
       if (!i) for (const r of Object.keys(ROOMS) as Room[]) this.echoes.set(r, await crew.run({ do: 'sound', what: r }));
     }
