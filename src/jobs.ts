@@ -4,6 +4,7 @@ import { houseModel, type HouseDef } from './houses';
 import type { Model } from './model';
 import { meshOf } from './piece';
 import { poleModel, type PoleDef } from './poles';
+import { make, type Room, type SoundKind, type Wave } from './synth';
 import { Maker, type Fine } from './simpler';
 import type { TreeLook } from './tree';
 import { vehicleModel, type VehicleDef } from './vehicles';
@@ -21,7 +22,9 @@ export type ModelJob =
   | { do: 'pole'; def: PoleDef; turn: number };
 /** Makes the simpler versions of something, for far away. */
 export interface SimplerJob { do: 'simpler'; fine: Fine }
-export type Job = ModelJob | SimplerJob;
+/** Makes a sound. */
+export interface SoundJob { do: 'sound'; what: SoundKind | Room }
+export type Job = ModelJob | SimplerJob | SoundJob;
 
 export interface MadeModel {
   shape: Model;
@@ -29,7 +32,8 @@ export interface MadeModel {
   simple: Packed[]; // empty for what is always drawn in full
   trunk: Float32Array | null; // of trees, see trunkOf
 }
-export type Result<J extends Job> = J extends SimplerJob ? Packed[] : MadeModel;
+export type Result<J extends Job> = J extends SoundJob ? Wave[] : J extends SimplerJob ? Packed[] : MadeModel;
+type Made = MadeModel | Packed[] | Wave[];
 
 /** A mesh on its way between two cores. */
 export interface Packed {
@@ -58,7 +62,7 @@ function simpler(f: Fine): THREE.BufferGeometry[] {
 const fineOf = (s: Model, airy: boolean): Fine => ({ cells: s.cells, nx: s.nx, ny: s.ny, nz: s.nz, voxel: s.voxel, burnt: null, airy });
 const plain = (shape: Model, far: boolean): MadeModel => ({ shape, mesh: pack(meshOf(shape)), simple: far ? simpler(fineOf(shape, false)).map(pack) : [], trunk: null });
 
-export function work(j: Job): MadeModel | Packed[] {
+export function work(j: Job): Made {
   switch (j.do) {
     case 'tree': {
       const shape = treeShape(j.look), dress = (g: THREE.BufferGeometry) => pack(addSway(g, shape, j.look.sway));
@@ -67,13 +71,15 @@ export function work(j: Job): MadeModel | Packed[] {
     case 'house': return plain(houseModel(j.def, j.deep), true);
     case 'vehicle': return plain(vehicleModel(j.def), true);
     case 'pole': return plain(poleModel(j.def, j.turn), false);
+    case 'sound': return make(j.what);
     case 'simpler': return simpler(j.fine).map(pack);
   }
 }
 
 /** The memory of a result, which is handed over instead of copied. */
-export function memoryOf(r: MadeModel | Packed[]): ArrayBuffer[] {
-  const meshes = Array.isArray(r) ? r : [r.mesh, ...r.simple], all = meshes.flatMap((m) => [m.index, ...m.parts.map((p) => p.array)]);
+export function memoryOf(r: Made): ArrayBuffer[] {
+  if (Array.isArray(r) && r[0] instanceof Float32Array) return (r as Wave[]).map((w) => w.buffer);
+  const meshes = Array.isArray(r) ? (r as Packed[]) : [r.mesh, ...r.simple], all = meshes.flatMap((m) => [m.index, ...m.parts.map((p) => p.array)]);
   if (!Array.isArray(r)) all.push(r.shape.cells, ...(r.trunk ? [r.trunk] : []));
   return [...new Set(all.map((a) => a.buffer as ArrayBuffer))];
 }

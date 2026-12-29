@@ -33,7 +33,7 @@ export const MOVE = {
   ramDamage: 45, // each
   climbReach: 0.6, // m at most to what one climbs
   knock: { air: 0.56, drop: 0.3, slide: 0.34, rise: 1 }, // s: thrown by an explosion through the air, or only falling over; then until it lies still, and to get up
-  swim: { slow: 0.3, fast: 0.5, down: 1.7, up: 2.2 }, // of the running speed, without and with Shift; m/s when diving and coming up
+  swim: { slow: 0.3, fast: 0.5, down: 1.7, up: 2.2, least: 0.5 }, // of the running speed, without and with Shift; m/s when diving and coming up; s that a dive lasts at least
   plunge: { up: 6.8, deep: 1, low: 0.5 }, // into water: m/s up, s in it after a dive, and after a jump
 };
 
@@ -80,6 +80,8 @@ export class Motor {
   /** Its feet don't reach the bottom. */
   swimming: Swim | null = null;
   private rising = false; // on its way to the surface
+  private dived = false; // Ctrl was held just before
+  private sinking = 0; // s it still goes down, so that a short press of Ctrl does something too
   private dipping = { t: 0, long: 1, land: -1, speed: 0 };
   private next: Plunge | null = null; // the knees bend for it
   private climbs = { start: 'key' as ClimbKey, over: 1, up: 1 };
@@ -141,7 +143,8 @@ export class Motor {
     this.gather = this.tapped = this.fell = 0;
     this.peak = -Infinity;
     this.climbing = this.down = this.dip = this.next = this.swimming = null;
-    this.rising = false;
+    this.rising = this.dived = false;
+    this.sinking = 0;
     this.vel.set(0, 0);
     this.shoved.set(0, 0);
     this.grounded = true;
@@ -237,13 +240,20 @@ export class Motor {
     const bottom = this.level.groundAt(pos.x, pos.z, r, pos.y, this.step, true);
     if (bottom > high - (was ? 0.02 : 0.08)) return !!(this.swimming = null);
     const s = (this.swimming = was ?? { under: 0, rise: this.vy });
-    if (!was) this.sprintLeft = this.slideLeft = this.gather = 0;
+    if (!was) {
+      this.sprintLeft = this.slideLeft = this.gather = 0;
+      this.rising = true; // who falls in comes up again
+    }
     this.crawl = false;
-    if (this.crouch) this.rising = false;
-    s.rise = THREE.MathUtils.damp(s.rise, this.crouch ? -MOVE.swim.down : this.rising ? MOVE.swim.up : 0, 5, dt);
+    this.sinking = this.crouch ? Math.max(this.sinking - dt, this.dived ? 0 : MOVE.swim.least) : this.sinking - dt;
+    this.dived = this.crouch;
+    const sinks = this.crouch || this.sinking > 0;
+    if (sinks) this.rising = false;
+    s.rise = THREE.MathUtils.damp(s.rise, sinks ? -MOVE.swim.down : this.rising ? MOVE.swim.up : 0, 5, dt);
     let y = pos.y + s.rise * dt;
     if (s.rise > 0) y = Math.min(y, Math.max(pos.y, this.level.terrain.ceiling(pos.x, pos.z, r, pos.y + 1) - BODY));
-    if (y >= high - 0.005) {
+    // (not on the way down: with many pictures a second, the first steps are tiny)
+    if (y >= high - (s.rise < 0 ? 0 : 0.005)) {
       y = high;
       this.rising = false;
     }
@@ -282,6 +292,7 @@ export class Motor {
     if (!this.grounded || this.sliding || this.gathering || this.climbing || this.helpless) return;
     if (this.swimming && this.swimming.under > 0.1) {
       this.rising = true;
+      this.sinking = 0;
       return;
     }
     const lay = this.low === 2; // then this only gets it up

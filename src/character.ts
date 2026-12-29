@@ -147,6 +147,8 @@ export class Character {
   private readonly gear: THREE.Mesh[][]; // of the roles
   private readonly lens = new THREE.MeshBasicMaterial({ color: 0x30333a });
   private phase = 0; // of the steps, 0–1
+  /** A foot came down in this frame: how hard, 1 is a run. 0 if none did. */
+  footfall = 0;
   private time = Math.random() * 10;
   private readonly last = new THREE.Vector3(NaN, 0, 0);
   private readonly speed = new THREE.Vector2(); // over the ground, seen from the character: to its left, ahead
@@ -424,6 +426,7 @@ export class Character {
       this.haul.set(ease(this.haul.x, clamp((ax * c - az * s) * 0.016, -0.2, 0.2) * k, 9), ease(this.haul.y, clamp((ax * s + az * c) * 0.02, -0.26, 0.26) * k, 9));
     }
     const v = this.speed.length(), g = gaitAt(v);
+    this.footfall = 0;
     this.moveK = ease(this.moveK, p.moving && v > 0.3 ? 1 : 0, 12);
     this.crouchK = ease(this.crouchK, p.low === 1 && !p.slide ? 1 : 0, 8);
     const flat = !!p.down?.front && p.down.s > 0.6 && p.down.s < 2; // it falls as someone lies who crawls
@@ -432,7 +435,10 @@ export class Character {
     this.slideK = ease(this.slideK, p.slide ? 1 : 0, 16);
     if (p.air) this.flying += dt;
     else {
-      if (this.flying > 0.2) this.landed = Math.min(1, this.flying * 1.6);
+      if (this.flying > 0.2) {
+        this.landed = Math.min(1, this.flying * 1.6);
+        this.footfall = 1 + this.landed;
+      }
       this.flying = 0;
     }
     this.airK = ease(this.airK, p.air && !p.slide && this.flying > 0.04 ? 1 : 0, p.air ? 11 : 22);
@@ -451,7 +457,11 @@ export class Character {
     let turn = Math.atan2(this.way.x, this.way.y);
     if (Math.abs(turn) > 1.75) turn -= Math.sign(turn) * Math.PI;
     this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (c || p.swim ? 0 : 1) * (1 - this.slideK) * (1 - this.crawlK), 10);
-    if (ground) this.phase = (this.phase + dt / g.time) % 1;
+    if (ground) {
+      const before = this.phase;
+      this.phase = (this.phase + dt / g.time) % 1;
+      if (before < 0.5 !== this.phase < 0.5 && this.moveK > 0.4 && !c && !p.down && !p.dip && !p.swim) this.footfall = Math.max(this.footfall, p.low ? 0.25 : clamp(0.3 + 0.12 * v, 0.4, 1.5));
+    }
 
     const k = this.crouchK, u = this.phase;
     const reach = Math.min(0.42, (v * g.stand * g.time) / 2);

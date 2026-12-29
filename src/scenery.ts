@@ -67,8 +67,8 @@ export class TreePiece extends VoxelPiece {
     return Math.abs(x - m[y * 2]) < 1.6 && Math.abs(z - m[y * 2 + 1]) < 1.6;
   }
 
-  /** A hit of a size that says how strong it is, which makes holes of radius `hole`. Leaves and branches go at once, the trunk only gives way after enough of them. */
-  strike(c: THREE.Vector3, r: number, hole: number, seed: number, out?: RemovedVoxel[]) {
+  /** A hit of a size that says how strong it is, which makes holes of radius `hole`. Leaves and branches go at once, the trunk only gives way after enough of them. True if it hit wood. */
+  strike(c: THREE.Vector3, r: number, hole: number, seed: number, out?: RemovedVoxel[]): boolean {
     const { origin: o, nx, ny, nz } = this, v = this.cell.x, blast = hole > 1, full = Math.max(1.6 * v, 0.35 * hole), reach = blast ? hole : full;
     let near = Infinity, high = 0;
     // the wood that is closest. A grenade reaches a hundred thousand voxels, so this has to be quick
@@ -93,7 +93,7 @@ export class TreePiece extends VoxelPiece {
     this.spare = 1;
     this.carve(c, hole, seed, out);
     this.spare = 0;
-    if (near > reach) return;
+    if (near > reach) return false;
     this.spare = 2;
     this.carve(c, blast ? hole : hole / 2, seed, out);
     this.spare = 0;
@@ -102,6 +102,7 @@ export class TreePiece extends VoxelPiece {
     this.struck.copy(c);
     const sum = this.blows.reduce((n, [y, d]) => n + (Math.abs(y - high * v) < BLOW ? d : 0), 0), thick = THREE.MathUtils.clamp((this.look?.trunk ?? 0.4) / 0.4, 0.4, 3);
     if (sum >= CONFIG.objects.tree.trunk * thick) this.break(high, seed, out);
+    return true;
   }
 
   /** The trunk breaks in a layer: all that hangs on it above falls. */
@@ -246,6 +247,8 @@ export class Scenery {
   wanted = { rocks: 0, grass: 0, wall: 0 };
   /** Parts of trees that start to fall, for felling.ts. */
   readonly felled: Felled[] = [];
+  /** Where wood was hit, until felling.ts makes it heard. */
+  readonly snaps: THREE.Vector3[] = [];
   /** The trees among the pieces. */
   readonly trees: TreePiece[] = [];
   /** Everything with health of its own: vehicles, poles, models and parts of them. Parts come before the whole. */
@@ -598,7 +601,7 @@ export class Scenery {
       const h = p instanceof TreePiece ? inTree : p instanceof HousePiece || p instanceof CraftBlock || p instanceof MoverPiece ? r * p.soft : p instanceof RoadPiece ? inRoad : hole;
       if (!p.alive || !h || p.box.distanceToPoint(c) > Math.max(r, h) * 1.25) continue;
       if (p instanceof TreePiece) {
-        p.strike(c, r, h, seed, out);
+        if (p.strike(c, r, h, seed, out) && this.snaps.length < 8) this.snaps.push(c.clone());
         this.felled.push(...p.felled.splice(0));
       }
       else p.carve(c, h, seed, out);
@@ -696,9 +699,10 @@ export class Scenery {
     p.mesh!.visible = p.alive;
   }
 
-  raycast(o: THREE.Vector3, d: THREE.Vector3, max: number): { t: number; piece: VoxelPiece } | null {
+  raycast(o: THREE.Vector3, d: THREE.Vector3, max: number, trees = true): { t: number; piece: VoxelPiece } | null {
     let t = max, piece: VoxelPiece | null = null;
     for (const p of this.pieces) {
+      if (!trees && p instanceof TreePiece) continue;
       let hit = p.raycast(o, d, t);
       if (this.hidden && p instanceof TreePiece) for (let k = 0; hit && this.hidden(hit.point) && k < 200; k++) {
         const from: number = hit.t + p.cell.x / 2;

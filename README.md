@@ -37,7 +37,7 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Space right in front of an obstacle | Climb it. Up to about 1.3 m (half as high as the character) he climbs over it with one hand, or onto it if it is wider than 1.3 m. Up to about 2 m (as high as he is) he slings the weapon and pulls himself up. Higher ones can't be climbed. |
 | Space within 3 m of water, moving or looking towards it | Jump into it: head first if it is at least 1 m deep, else feet first |
-| In water too deep to stand in | He swims, with the weapon on his back: WASD to swim, Shift for faster, Left Ctrl (hold) to dive, Space to come up. Space at the bank climbs out; there is no jumping in deep water |
+| In water too deep to stand in | He swims, with the weapon on his back: WASD to swim, Shift for faster, Left Ctrl to dive (a tap for a short dive, hold it to go deeper), Space to come up. Space at the bank climbs out; there is no jumping in deep water |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
@@ -82,7 +82,7 @@ These are the defaults; the configurator changes them.
   checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Jump into water from*: how close water has to be, 3 m; 0 turns it off. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%), running (55%) and sprinting (65%). Armor is only shown for now.
 - **Damage to players**: *Falling*: from which height it hurts (3 m), how much there (15 HP) and for each further metre (12 HP); water at least 1 m deep softens it completely. *Fire*: damage in the fires of a level (20 HP a second), how long he burns on after
   leaving one (3 s) and how much that hurts (8 HP a second); water puts him out. Without health he falls down, and is back at the spawn after 3 s.
-- **Effects**: the volume of shots and explosions (the button at the top right of the game turns the sound off). The wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
+- **Effects**: the volume of all sounds, and how loud footsteps are compared with the others (the button at the top right of the game turns the sound off). The wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
   *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
   reaction can be set. Closer than 3 m an explosion knocks characters down: they are thrown 5 m, lie there for 0.7 s and get up. All three can be set; at a distance of 0 nobody is knocked down. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
   how many leaves fall. *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
@@ -114,6 +114,7 @@ level, and once more returns to the editor with the level undamaged.
 | Drag | Move (hold Alt to ignore the grid) |
 | Handles on a selected wall | Resize; the blue one changes the height |
 | R / Ctrl+D / Del | Rotate 90° / duplicate / delete |
+| Ctrl+Alt+C / Ctrl+Alt+V | Copy the properties of the selected object / apply them to all that are selected |
 | Arrows | Move the selection one grid step |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Right-drag, middle-drag or WASD, wheel | Orbit, pan, zoom |
@@ -124,6 +125,11 @@ level, and once more returns to the editor with the level undamaged.
 | U | Place a water block |
 | X | Open tunnels: look into them and put objects inside |
 | P | Play from the mouse position |
+
+**Copying settings.** *Copy properties* remembers the settings of the selected object. Select one or more others and press
+*Apply properties*. It works between things of the same kind: walls, trees, houses, vehicles, lights, fires, water blocks,
+zones, ground areas, bridges, and drawn paths, roads, walls, poles, grass and rocks. Each keeps its place, direction and outline; walls and water
+blocks also keep their width and depth. Between walls, targets and ground areas the texture alone can be copied.
 
 **Ground.** Each raised or dug area stays editable: click it to select it again. Overlapping
 areas add up. A lasso area is soft: it rises or falls gradually from its edge to its
@@ -471,7 +477,8 @@ exported level to change it.
   stand on are shot away.
 - **Swimming**: in `src/motor.ts` (`float`), with its postures in `src/stunts.ts`: front crawl at the surface, breaststroke below it, treading water in one place.
 - **Health**: `src/harm.ts`. Everyone's own computer works out what falls and fire do to its player.
-- **Sound**: `src/sound.ts`. No recordings: shots and explosions are worked out once at the start, from a pressure wave, noise that gets duller, a deep thump and echoes. Some of each, so that they never repeat exactly. Those from further away come later, softer and duller.
+- **Sound**: no recordings. `src/synth.ts` works out every sound once at the start, on another processor core: shots, explosions, steps on grass, earth, rock, solid ground and in water, cartridge cases and magazines that land on hard or soft ground, twigs, trunks and falling trees. There are 3 to 5 of each, so that they don't repeat exactly.
+  `src/sound.ts` plays them: from further away they come later, softer and duller. `src/acoustics.ts` looks for a roof and walls around the place where something sounds (13 rays), and for walls in between. Outdoors the echo comes back from afar, in a house at once, and in a tunnel it lasts long. A step sounds like what is under the boot (`Level.footing`); for painted ground its colour decides.
 - **Climbing**: `src/climb.ts` finds out if there is something to climb (its height, and room above and behind it), and has the way of the body and its poses.
   `src/motor.ts` starts it and moves the player along; `src/character.ts` puts hands and feet there. The others get start, end and progress (`v` in `PlayerState`). What is moving isn't climbed.
 - **Knocked down, and into water**: `src/stunts.ts` has the poses, `src/plunge.ts` finds water to jump into, `src/motor.ts` moves the player. Each player's computer

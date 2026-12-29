@@ -14,6 +14,7 @@ import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
 import { Sculpt } from './sculpt';
+import type { Footing } from './synth';
 import { Coat, noCoat } from './coat';
 import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
@@ -665,7 +666,7 @@ export class Level {
   }
 
   /** Ray vs all walls; returns hit distance or Infinity. */
-  raycastSolids(o: THREE.Vector3, d: THREE.Vector3, maxDist: number): number {
+  raycastSolids(o: THREE.Vector3, d: THREE.Vector3, maxDist: number, trees = true): number {
     let best = Infinity;
     for (const s of this.solids) {
       let t0 = 0, t1 = maxDist;
@@ -686,6 +687,32 @@ export class Level {
       if (ok && t0 < best) best = t0;
     }
     for (const w of this.walls) best = Math.min(best, w.raycast(o, d, Math.min(best, maxDist))?.t ?? Infinity);
-    return Math.min(best, this.scenery.raycast(o, d, Math.min(best, maxDist))?.t ?? Infinity);
+    return Math.min(best, this.scenery.raycast(o, d, Math.min(best, maxDist), trees)?.t ?? Infinity);
+  }
+
+  /** What a boot steps on at `p`: whatever carries it, or else is closest to it. `r` is how far around that looks, metres. */
+  footing(p: THREE.Vector3, r = PLAYER_RADIUS * 0.6): Footing {
+    const { x, y, z } = p, w = this.waterAt(p), up = y + 0.12, off = (h: number) => Math.abs(h - y);
+    if (w && w.top - y > 0.05) return 'water';
+    // the ground is uneven, and a body rests on the highest voxel below it, not on the one in its middle
+    const soil = this.terrain.highest(x, z, r, up);
+    let thing = -Infinity, on: Footing = 'hard';
+    const look = (h: number, what: Footing) => {
+      if (off(h) >= off(thing)) return;
+      thing = h;
+      on = what;
+    };
+    for (const q of this.scenery.near(x, z, r)) look(q.supportUnder(x, z, r, up), q.from.patch === undefined ? 'hard' : 'rock');
+    for (const s of this.solids) if (s.height <= up && overlaps(s, x, z, r)) look(s.height, 'hard');
+    for (const q of [...this.walls, ...this.targets]) look(q.supportUnder(x, z, r, up), 'hard');
+    if (off(thing) < off(soil) - 0.02) return on;
+    if (this.scenery.grassAt(p) >= 0) return 'grass';
+    // of the ground around the boot, what there is most of: single voxels may differ
+    const n = new Map<Footing, number>();
+    for (const [a, b] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+      const what = this.terrain.feel(x + a, z + b, this.terrain.under(x + a, z + b, up));
+      n.set(what, (n.get(what) ?? 0) + (a || b ? 1 : 1.5));
+    }
+    return [...n].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
   }
 }

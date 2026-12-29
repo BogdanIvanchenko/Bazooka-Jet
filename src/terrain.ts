@@ -698,6 +698,22 @@ export class Terrain {
     }
   }
 
+  /** What the ground is like to walk on, at height y of its surface. */
+  feel(x: number, z: number, y: number): 'grass' | 'earth' | 'rock' | 'hard' {
+    const i = this.cellAt(x, z);
+    if (i < 0) return 'hard';
+    y -= this.cell / 2;
+    const skin = this.skin && y > this.skin[4 * i + 2] ? this.skin[4 * i + 1] : -1, coated = this.coat?.colorAt(x, y, z) ?? -1, p = this.paint;
+    let c = coated >= 0 ? coated : skin;
+    if (c < 0 && y < -ROCK_DEPTH - 0.001 && !(this.own && this.own[i] > 127)) return 'rock';
+    if (c < 0) c = this.turfAt(i, y);
+    if (c < 0 && p && p[4 * i + 3] > 127) c = (p[4 * i] << 16) | (p[4 * i + 1] << 8) | p[4 * i + 2];
+    if (c < 0) return 'hard'; // the metal floor
+    // by its colour, as that is all there is: green is grass, grey is rock, and snow is as soft as earth
+    const [R, G, B] = [c >> 16, (c >> 8) & 255, c & 255], most = Math.max(R, G, B);
+    return G > R * 1.04 && G > B * 1.15 ? 'grass' : most - Math.min(R, G, B) < 0.17 * most && most < 175 ? 'rock' : 'earth';
+  }
+
   /** Loose voxels for the parts of a column that `gone` picks. */
   private crumbs(i: number, out: RemovedVoxel[], gone: (y: number) => boolean, top = this.h[i], low = -Infinity) {
     const c = this.cell, x = ((i % this.n) + 0.5) * c - this.half, z = (Math.floor(i / this.n) + 0.5) * c - this.half;

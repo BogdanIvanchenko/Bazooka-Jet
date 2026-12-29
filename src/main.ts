@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Holes, bedrock, cut, treeCut } from './cutaway';
 import { treeMat } from './tree';
+import { Acoustics } from './acoustics';
 import { Felling } from './felling';
 import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setPicture, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
@@ -30,7 +31,7 @@ import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
 import { Harm } from './harm';
-import { Sound, type SoundKind } from './sound';
+import { Sound, type Heard, type SoundKind } from './sound';
 import type { Dip, Swim, Thrown } from './stunts';
 import { Motor, MOVE, type RamHit } from './motor';
 import { LOOK, Quality } from './quality';
@@ -74,7 +75,7 @@ addEventListener('resize', () => {
 loadConfig();
 const level = new Level(scene, DEFAULT_LEVEL);
 const effects = new Effects(scene);
-const felling = new Felling(scene, level, effects);
+const felling = new Felling(scene, level, effects, (kind, at, size) => heard(kind, at, { size }));
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 const sky = new Sky(scene);
@@ -106,11 +107,26 @@ let slot = 0;
 let drawDelay = 0; // s until a freshly drawn gun can fire
 const motor = new Motor(level);
 const sound = new Sound();
+const acoustics = new Acoustics(level);
 /** A sound from a place in the level, as this player hears it. */
-function heard(kind: SoundKind, at: THREE.Vector3, more: { size?: number; who?: string } = {}) {
-  const way = at.clone().sub(player.root.position), far = way.length();
-  sound.play(kind, { far, side: far > 0.1 ? way.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)) / far : 0, ...more });
+function heard(kind: SoundKind, at: THREE.Vector3, more: Pick<Heard, 'size' | 'loud' | 'who' | 'wait'> = {}) {
+  const me = player.root.position, way = at.clone().sub(me), far = way.length();
+  if (!sound.audible(kind, far, more.loud)) return;
+  sound.play(kind, { far, side: far > 0.1 ? way.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)) / far : 0, place: acoustics.at(far > 3 ? at : me), behind: far > 3 && acoustics.behind(at, me), ...more });
 }
+/** The steps of a character, and when it lands. */
+function tread(ch: Character) {
+  if (ch.footfall) heard(level.footing(ch.root.position), ch.root.position, { loud: ch.footfall, size: ch.footfall > 1.5 ? 1.5 : 1 });
+}
+/** Empty cases and magazines touch the ground. In water nothing is heard of it. */
+const dropped = (size: number) => (x: number, y: number, z: number) => {
+  const p = new THREE.Vector3(x, y, z);
+  if (p.distanceTo(player.root.position) > 15) return;
+  const on = level.footing(p, 0.03);
+  if (on !== 'water') heard(on === 'grass' || on === 'earth' ? 'tick' : 'brass', p, { size });
+};
+effects.cases.onLand = dropped(1);
+effects.mags.onLand = dropped(5);
 const harm: Harm = new Harm(() => CONFIG.characters[ROLES[role]].hp);
 const net = new Net(DEMO);
 const follow = new Follow(level);
@@ -307,12 +323,14 @@ function landing(p: THREE.Vector3, yaw: number, down: { s: number; hit: boolean 
   if (down && !down.hit && down.s >= 0.95 && down.s < 2) {
     down.hit = true;
     const w = level.waterAt(p);
+    heard(level.footing(p), p, { loud: 2, size: 3 });
     if (w) effects.splash(new THREE.Vector3(p.x, w.top, p.z), hexOf(w.color), 60, 5, 0.5);
     else effects.dustBurst(p.clone().setY(p.y + 0.1), new THREE.Vector3(0, 0.5, 0), 26, 2.6);
   }
   const w = dip && !dip.hit && dip.s > 0.4 ? level.waterAt(p.clone().setY(p.y - (dip.dive ? 0.7 : 0))) : null;
   if (!dip || !w || (dip.dive && dip.s < 0.7)) return;
   dip.hit = true;
+  heard('water', p, { loud: 3, size: 4 });
   const by = dip.dive ? 0.7 : 0;
   effects.splash(new THREE.Vector3(p.x + Math.sin(yaw) * by, w.top, p.z + Math.cos(yaw) * by), hexOf(w.color), dip.dive ? 110 : 90, dip.dive ? 5.5 : 6.5, 0.45);
 }
@@ -1501,6 +1519,7 @@ function draw() {
   player.flat = !!inside;
   aimTorch(inTunnel ? mark : aim, dt);
   player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), slide: motor.sliding, low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  tread(player);
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
@@ -1521,7 +1540,7 @@ function draw() {
     projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
     effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, slot === 1);
-    sound.play(slot === 1 ? 'pistol' : 'rifle', { wait: (i * 60) / gun.spec.rpm, who: 'me' });
+    sound.play(slot === 1 ? 'pistol' : 'rifle', { wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
   }
   if (shots) {
     effects.muzzle(muzzle, mark.clone().sub(muzzle).normalize());
@@ -1609,6 +1628,7 @@ function draw() {
     landing(p, r.ch.yaw, r.down, r.dip);
     if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
     r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
+    tread(r.ch);
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake

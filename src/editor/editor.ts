@@ -49,6 +49,7 @@ import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
 import { newId as newLevelId, shelf } from '../shelf';
 import type { Chosen } from '../gallery';
 import { DEMO } from '../demo';
+import { canCopy, canPaste, copied, copyProps, pasteProps, type Copyable } from './copyprops';
 import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, pieceOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
@@ -1785,6 +1786,45 @@ export class Editor {
   }
 
   /** Gives what was painted and erased its new edges. Patches that were erased completely are gone. */
+  /** What is selected, for copying its settings: objects, drawn things, or bridges. */
+  private copyables(): Copyable[] {
+    if (this.drawn.length) return this.drawn.map((d) => d.kind === 'patch' ? { kind: `patch ${d.def.kind}`, name: d.def.kind === 'rock' ? 'Rocks' : 'Grass', def: d.def }
+      : { kind: d.kind, name: { path: 'Path', line: 'Drawn wall', road: 'Road', pole: 'Row of poles' }[d.kind], def: d.def });
+    if (this.selectedBridges.size) return [...this.selectedBridges].map((b) => ({ kind: b.rock ? 'rock' : 'bridge', name: b.rock ? 'Rock' : 'Bridge', def: b }));
+    return this.selection.map((i) => ({ kind: i.kind, name: i.kind === 'area' ? itemName(i) : this.nameOf(i.id), def: i }));
+  }
+
+  /** Remembers the settings of the first selected thing. */
+  private copySettings() {
+    const c = this.copyables()[0];
+    if (!c) return this.toast('Select the object to copy from first', true);
+    if (!canCopy(c)) return this.toast(`${c.name} has no settings that others could take`, true);
+    copyProps(c);
+    this.buildProps();
+    this.toast(`Copied from ${c.name}. Now select others and press “Apply properties”`);
+  }
+
+  private pasteSettings() {
+    const all = this.copyables(), from = copied();
+    if (!from) return this.toast('Copy the properties of an object first', true);
+    if (!all.length) return this.toast(`Select what gets the properties of ${from}`, true);
+    if (!canPaste(all)) return this.toast(`The properties of ${from} only fit things of the same kind`, true);
+    const { full, texture } = pasteProps(all), rest = all.length - full - texture, n = (k: number) => `${k} object${k === 1 ? '' : 's'}`;
+    if (this.selectedBridges.size) this.holesVersion++;
+    this.commit();
+    this.toast([full && `Applied to ${n(full)}`, texture && `${full ? 'only the' : 'Applied the'} texture to ${n(texture)}`, rest && `${n(rest)} of another kind left as ${rest === 1 ? 'it was' : 'they were'}`].filter(Boolean).join(', '));
+  }
+
+  /** The buttons for that, below the settings of what is selected. */
+  private copyRow(): HTMLElement | null {
+    const all = this.copyables();
+    if (this.editDesign !== null || (this.groundTool && !this.drawn.length && !this.selectedBridges.size) || !all.some((c) => canCopy(c) || canPaste([c]))) return null;
+    const from = copied(), copy = this.button('Copy properties', () => this.copySettings(), 'Ctrl+Alt+C. Remembers all settings of this object except its place, direction and outline'), put = this.button('Apply properties', () => this.pasteSettings(), from ? `Ctrl+Alt+V. Gives all selected objects the properties of ${from}` : 'Ctrl+Alt+V. Copy the properties of an object first');
+    copy.disabled = !canCopy(all[0]);
+    put.disabled = !canPaste(all);
+    return el('div', { className: 'ed-row ed-loose' }, copy, put);
+  }
+
   private settlePatches() {
     for (const p of this.patches) if (p.loops || p.cuts.length || this.drawn.some((q) => q.def === p)) settlePatch(p);
     this.patches = this.patches.filter((p) => p.loops?.length || p.strokes.length);
@@ -2808,6 +2848,11 @@ export class Editor {
     }
     if (e.ctrlKey || e.metaKey) {
       const k = e.key.toLowerCase();
+      if (e.altKey && (e.code === 'KeyC' || e.code === 'KeyV')) {
+        e.preventDefault();
+        if (!this.drag && !e.repeat) e.code === 'KeyC' ? this.copySettings() : this.pasteSettings();
+        return;
+      }
       if (k === 'z') e.shiftKey ? this.redo() : this.undo();
       else if (k === 'y') this.redo();
       else if (k === 'd') this.drag || this.duplicate();
@@ -3157,6 +3202,8 @@ export class Editor {
     this.fields = [];
     const p = el('div');
     this.fillProps(p);
+    const copy = this.copyRow();
+    if (copy) p.append(copy);
     // every heading and what follows it becomes a group that folds
     const parts: HTMLElement[] = [];
     let body: HTMLElement | null = null;

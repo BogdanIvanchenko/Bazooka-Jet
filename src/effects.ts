@@ -92,6 +92,9 @@ class CubeParticles {
     this.col.copyWithin(i * 3, last * 3, last * 3 + 3);
   }
 
+  /** Called when one touches down for the first time. */
+  onLand: ((x: number, y: number, z: number) => void) | null = null;
+
   update(dt: number, ground: Ground) {
     if (!this.n && !this.mesh.count) return;
     const { p, v, r, life, o } = this;
@@ -132,6 +135,7 @@ class CubeParticles {
         if (o.rest && life[i * 3 + 1] > 0) {
           life[i * 3] = o.rest;
           life[i * 3 + 1] = -o.rest;
+          this.onLand?.(p[i * 3], floor - size * 0.5, p[i * 3 + 2]);
         }
         if (o.shape && v[i * 3 + 1] > -1) { // lies down
           r[i * 4] += (Math.round(r[i * 4] / Math.PI) * Math.PI - r[i * 4]) * Math.min(1, dt * 25);

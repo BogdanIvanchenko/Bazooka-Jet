@@ -3,6 +3,7 @@ import type { Effects } from './effects';
 import type { Level } from './level';
 import { PolePiece } from './placed';
 import { TreePiece } from './scenery';
+import type { SoundKind } from './synth';
 import { SOFT, treeMat, treeShadow, type TreeShape } from './tree';
 import type { VoxelGrid } from './voxel';
 import { FallingWires } from './wires';
@@ -51,6 +52,15 @@ interface Chunk {
   wood: boolean;
 }
 
+/** Makes a sound at a place; bigger ones are deeper. */
+type Heard = (kind: SoundKind, at: THREE.Vector3, size: number) => void;
+/** How big a part of a tree sounds: 1 is about 0.3 m³ of wood. */
+function sizeOf({ shape: { cells, voxel } }: Felled): number {
+  let n = 0;
+  for (const c of cells) if (c && !(c & SOFT)) n++;
+  return Math.min(1.7, Math.cbrt((n * voxel ** 3) / 0.3));
+}
+
 /** One falling tree. It tips over the edge of its stump and breaks block by block where it touches something. */
 class Fall {
   private readonly group = new THREE.Group();
@@ -63,12 +73,14 @@ class Fall {
   private off = false;
   private time = 0;
   private readonly step: number;
-  private readonly size: number;
+  private readonly cube: number; // of the voxels that fly around
   private readonly near: VoxelGrid[];
   private readonly todo: (() => void)[] = []; // blocks to make, before it falls
   private waits = true;
+  private landed = false;
+  private quiet = 0; // s until the next piece is heard
 
-  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, private readonly f: Felled) {
+  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, private readonly f: Felled, private readonly heard: Heard, private readonly size: number) {
     const { shape: s, origin, at, dir } = f, v = s.voxel, piece = new TreePiece(s, f.sway, origin, -1), blocks = new Map<number, number[]>(), n = FALL.chunk;
     this.axis = new THREE.Vector3().crossVectors(UP, dir).normalize();
     const reach = Math.hypot(s.nx, s.ny, s.nz) * v;
@@ -100,7 +112,7 @@ class Fall {
       this.chunks.push(c);
     });
     this.step = Math.max(1, count / FALL.most);
-    this.size = v * Math.min(1.8, Math.cbrt(this.step)) * 0.95;
+    this.cube = v * Math.min(1.8, Math.cbrt(this.step)) * 0.95;
     // what it could hit
     this.near = closeTo(level, at, reach);
     this.group.position.copy(at);
@@ -119,12 +131,20 @@ class Fall {
       p.set(c.at[i], c.at[i + 1], c.at[i + 2]).applyQuaternion(group.quaternion);
       v.crossVectors(axis, p).multiplyScalar(spin * 0.4);
       p.add(group.position);
-      effects.chip(p, v.x + rnd(1.3), Math.abs(v.y) * 0.25 - this.drop * 0.3 + Math.random() * 1.6, v.z + rnd(1.3), c.color[i / 3], this.size);
+      effects.chip(p, v.x + rnd(1.3), Math.abs(v.y) * 0.25 - this.drop * 0.3 + Math.random() * 1.6, v.z + rnd(1.3), c.color[i / 3], this.cube);
     }
     for (let i = 0; i < c.at.length; i += 3) mid.add(p.set(c.at[i], c.at[i + 1], c.at[i + 2]));
     mid.divideScalar(n).applyQuaternion(group.quaternion).add(group.position);
     effects.dustBurst(mid, UP.clone().multiplyScalar(0.25), c.wood ? 8 : 3, 2.2, 0x8a7f6a, 0.09);
-    if (c.wood) effects.thud(mid, 0.12);
+    if (c.wood) {
+      effects.thud(mid, 0.12);
+      if (this.quiet <= 0) {
+        // the first piece is the trunk or a large branch that hits the ground, then the others follow
+        this.heard(this.landed || this.size < 0.45 ? 'log' : 'crash', mid, this.landed ? 0.8 + 0.6 * Math.random() : this.size);
+        this.quiet = this.landed ? 0.09 + 0.12 * Math.random() : 0.18;
+        this.landed = true;
+      }
+    }
     group.remove(c.mesh);
     c.mesh.geometry.dispose();
   }
@@ -142,6 +162,7 @@ class Fall {
       this.scene.add(this.group);
     }
     this.time += dt;
+    this.quiet -= dt;
     const { group, axis, centre, chunks } = this, c = centre.clone().applyQuaternion(group.quaternion), far = Math.max(0.4, centre.length());
     if (this.off) {
       this.drop += FALL.gravity * dt;
@@ -184,7 +205,7 @@ export class Felling {
 
   private readonly wires: FallingWires;
 
-  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects) {
+  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, private readonly heard: Heard) {
     // not on poles: they hang right at them
     this.wires = new FallingWires(scene, (at, reach) => closeTo(level, at, reach).filter((g) => !(g instanceof PolePiece)), (p, near) => isIn(level, near, p));
   }
@@ -193,8 +214,10 @@ export class Felling {
     for (const w of this.level.scenery.loose.splice(0)) this.wires.add(w);
     this.wires.update(dt);
     // one per frame, and not in the one in which it broke: there is enough to do then
-    const f = this.next.shift();
-    if (f) this.falls.push(new Fall(this.scene, this.level, this.effects, f));
+    const f = this.next.shift(), size = f ? sizeOf(f) : 0;
+    if (f) this.falls.push(new Fall(this.scene, this.level, this.effects, f, this.heard, size));
+    if (f && size > 0.05) this.heard(size < 0.45 ? 'twig' : 'crack', f.at, size < 0.45 ? 1.4 : size);
+    for (const at of this.level.scenery.snaps.splice(0)) this.heard('twig', at, 0.6 + 0.6 * Math.random());
     this.next.push(...this.level.scenery.felled.splice(0));
     for (let i = this.falls.length - 1; i >= 0; i--) if (!this.falls[i].update(dt)) this.falls.splice(i, 1);
   }
@@ -202,7 +225,7 @@ export class Felling {
   clear() {
     for (const f of [...this.next.splice(0), ...this.level.scenery.felled.splice(0)]) f.ready();
     for (const f of this.falls.splice(0)) f.free();
-    this.level.scenery.loose.length = 0;
+    this.level.scenery.loose.length = this.level.scenery.snaps.length = 0;
     this.wires.clear();
   }
 }

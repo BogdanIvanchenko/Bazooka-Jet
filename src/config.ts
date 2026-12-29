@@ -22,7 +22,7 @@ export interface Config {
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { sound: { volume: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
+  effects: { sound: { volume: number; steps: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
 }
 /** What makes characters climb. */
 export const CLIMBS = { key: 'With Space', off: 'Never' };
@@ -120,8 +120,9 @@ export const SECTIONS: SectionDef[] = [
     ] },
   ] },
   { key: 'effects', label: 'Effects', note: 'How things look and feel. Nothing here changes damage.', items: [
-    { key: 'sound', label: 'Sound', note: 'Shots and explosions. In co-op this setting stays your own.', fields: [
+    { key: 'sound', label: 'Sound', note: 'Shots, explosions, footsteps, cartridge cases and breaking wood. In co-op this setting stays your own.', fields: [
       num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
+      num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else'),
     ] },
     { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
       num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
@@ -187,12 +188,12 @@ export function useConfig(raw: unknown) {
 }
 
 /** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at and how sharp it stays at least (0–1). */
-export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
+export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Loudness of footsteps. */ steps: 1, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
 let own = CONFIG; // this player's settings, also while others are in use
 function keepMine() {
   own = structuredClone(CONFIG);
   const { picture } = own.effects;
-  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100 });
+  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100, steps: own.effects.sound.steps / 100 });
 }
 const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 
