@@ -71,15 +71,25 @@ export class TreePiece extends VoxelPiece {
   strike(c: THREE.Vector3, r: number, hole: number, seed: number, out?: RemovedVoxel[]) {
     const { origin: o, nx, ny, nz } = this, v = this.cell.x, blast = hole > 1, full = Math.max(1.6 * v, 0.35 * hole), reach = blast ? hole : full;
     let near = Infinity, high = 0;
-    const lo = (p: number, q: number) => Math.max(0, Math.floor((p - reach - q) / v)), hi = (p: number, q: number, n: number) => Math.min(n - 1, Math.floor((p + reach - q) / v));
-    for (let y = lo(c.y, o.y); y <= hi(c.y, o.y, ny); y++) for (let z = lo(c.z, o.z); z <= hi(c.z, o.z, nz); z++) for (let x = lo(c.x, o.x); x <= hi(c.x, o.x, nx); x++) {
-      const k = this.cells[x + nx * (z + nz * y)];
-      if (!k || k & SOFT) continue;
-      const d = Math.hypot(o.x + (x + 0.5) * v - c.x, o.y + (y + 0.5) * v - c.y, o.z + (z + 0.5) * v - c.z);
-      if (d >= near) continue;
-      near = d;
-      high = y;
+    // the wood that is closest. A grenade reaches a hundred thousand voxels, so this has to be quick
+    const { cells } = this, lo = (p: number, q: number) => Math.max(0, Math.floor((p - reach - q) / v)), hi = (p: number, q: number, n: number) => Math.min(n - 1, Math.floor((p + reach - q) / v));
+    const x0 = lo(c.x, o.x), x1 = hi(c.x, o.x, nx), z0 = lo(c.z, o.z), z1 = hi(c.z, o.z, nz), y1 = hi(c.y, o.y, ny);
+    for (let y = lo(c.y, o.y); y <= y1; y++) {
+      const dy = o.y + (y + 0.5) * v - c.y;
+      for (let z = z0; z <= z1; z++) {
+        const dz = o.z + (z + 0.5) * v - c.z, side = dy * dy + dz * dz, row = nx * (z + nz * y);
+        if (side >= near) continue;
+        for (let x = x0; x <= x1; x++) {
+          const k = cells[row + x];
+          if (!k || k & SOFT) continue;
+          const dx = o.x + (x + 0.5) * v - c.x, d = side + dx * dx;
+          if (d >= near) continue;
+          near = d;
+          high = y;
+        }
+      }
     }
+    near = Math.sqrt(near);
     this.spare = 1;
     this.carve(c, hole, seed, out);
     this.spare = 0;

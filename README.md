@@ -365,7 +365,7 @@ exported level to change it.
   bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
 - **Scattered things**: a level stores the edges of patches (`src/outline.ts` makes them from brush strokes), curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
-- **Trees**: `src/tree.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
+- **Trees**: `src/growth.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
   `strike` of `TreePiece` in `src/scenery.ts` adds up the hits on a trunk and takes out the part that falls; `src/felling.ts` tips it over, only for the eye, in blocks that shatter one by one (`FALL`).
 - **Houses, vehicles, roads and poles**: `src/houses.ts`, `src/vehicles.ts`, `src/roads.ts` and `src/poles.ts` build the same voxels from the same settings for every player (`src/model.ts` holds the shared
   tools); equal ones share a mesh until they are hit. `src/placed.ts` puts them on the ground and says how they break. `floorAt` in `src/level.ts` is the height to stand on: ground, road or floor.
@@ -398,9 +398,12 @@ exported level to change it.
   ground one frame later, those of houses, trees, cars and roads within `MESH_TIME` milliseconds per frame (`src/scenery.ts`), and a tree or pole starts to fall in the
   frames after that, one per frame. `Sheet` in `src/voxel.ts` collects the faces of all voxel things in arrays that are used again. `Level.rehearse` breaks one thing of
   each kind when a level starts and puts it back, so that the browser has made that code fast before the first grenade.
+- **All processor cores**: the game itself and all drawing run on one core, as browsers want it. `src/pool.ts` starts helpers on the others, one for each thread of the processor but one
+  (`src/worker.ts`). They build trees, houses, vehicles and poles before a level starts (`src/ahead.ts`: the demo, and *Play* in the level gallery), and simpler versions of them at any time. `src/jobs.ts` lists what
+  they can do; nothing there may need the page. If a browser doesn't allow helpers, the same work is done on the first core. Levels that open in the editor or come from another player are built on the first core too.
 - **Simpler far away**: `src/detail.ts` draws trees, houses and vehicles with voxels twice, then four times as large once their own ones look smaller than
-  `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. They are made while one plays,
-  2 ms per frame; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides, and
+  `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. `src/simpler.ts` makes them on
+  other processor cores, before a level starts or while one plays; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides, and
   where blades get too narrow to be told apart, more and more of them sink into the ground while the others get wider (`THIN` in `src/grass.ts`). The shader decides that for each blade
   by its distance, so nothing pops; the tufts of a mesh are mixed up, so what isn't needed is left out by drawing only the first ones.
   Jointed blades get 5, then 3, then 2 pieces. Cubes get twice, then four times as large, in fewer stacks; of each cube only the top and the two sides towards the eye are drawn.

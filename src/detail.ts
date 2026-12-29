@@ -8,7 +8,8 @@ import { Maker } from './simpler';
 
 /**
  * Simpler versions of trees, houses and vehicles that are far away: made of voxels that are two and four
- * times as large. Other processor cores make them, see simpler.ts. Only what is drawn changes. Bullets, players and everything else always meet the real voxels.
+ * times as large. Other processor cores make them, see simpler.ts. Only what is drawn
+ * changes. Bullets, players and everything else always meet the real voxels.
  */
 
 const CALM = 700; // ms after the last hit until they are made again. It is drawn in full until then
@@ -140,11 +141,12 @@ export class Details {
     return px < two ? 2 : px < (level ? far * BACK : far) ? 1 : 0;
   }
 
-  /** Has the simpler versions of one made. It takes a few frames. */
+  /** Has the simpler versions of one made. It takes a few frames. If that fails it stays as it is, and isn't tried again. */
   private async ask(i: Item) {
     const { p } = i, { changes } = p, fine = p.fine();
     this.asked.add(fine.cells);
-    const made = (await crew.run({ do: 'simpler', fine }).finally(() => this.asked.delete(fine.cells))).map((m) => p.dress(unpack(m)));
+    const made = (await crew.run({ do: 'simpler', fine })).map((m) => p.dress(unpack(m)));
+    this.asked.delete(fine.cells);
     if (!changes) knowSimple(fine.cells, made); // for all of the same model
     else if (p.changes === changes && p.alive && this.items.includes(i)) this.give(i, made, true, changes);
   }

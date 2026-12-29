@@ -5,3 +5,4 @@ onmessage = ({ data }: MessageEvent<Job>) => {
   const made = work(data);
   postMessage(made, { transfer: memoryOf(made) });
 };
+postMessage(null); // it is there

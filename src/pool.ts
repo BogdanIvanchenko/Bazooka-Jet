@@ -16,12 +16,18 @@ interface Task {
  * at once, not one after the other, so that all of them stay busy while the game itself has no time to hand out more.
  */
 class Crew {
-  private readonly hands: { worker: Worker; tasks: Task[] }[] = [];
+  private readonly hands: { worker: Worker; tasks: Task[]; up: Promise<void> }[] = [];
   private alone = false; // the browser doesn't let us have any: then the jobs are done here, between two frames
 
   /** Would a job begin at once? */
   get free(): boolean {
     return this.alone || this.hands.length < MOST || this.hands.some((h) => !h.tasks.length);
+  }
+
+  /** Gets all of them there, which takes a moment: the browser can't start them while the game itself is busy. */
+  async wake() {
+    while (!this.alone && this.hands.length < MOST) this.start();
+    await Promise.all(this.hands.map((h) => h.up));
   }
 
   run<J extends Job>(job: J): Promise<Result<J>> {
@@ -39,14 +45,17 @@ class Crew {
 
   private start() {
     try {
-      const worker = new Hand(), hand = { worker, tasks: [] as Task[] };
-      worker.onmessage = ({ data }) => hand.tasks.shift()!.done(data as never); // they come back in the same order
+      const worker = new Hand(), tasks: Task[] = [];
+      let up = () => {};
+      const hand = { worker, tasks, up: new Promise<void>((r) => (up = r)) };
+      worker.onmessage = ({ data }) => (data ? tasks.shift()!.done(data as never) : up()); // its first word is that it is there; then the jobs come back in the same order
       worker.onerror = (e) => {
         console.warn('Another processor core can’t help:', e.message);
         this.alone = true;
         // what it didn't finish is done here, and the others finish theirs
         worker.terminate();
-        for (const t of hand.tasks.splice(0)) this.give(t);
+        for (const t of tasks.splice(0)) this.give(t);
+        up();
       };
       this.hands.push(hand);
       return hand;

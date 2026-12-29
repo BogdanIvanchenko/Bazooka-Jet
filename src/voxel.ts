@@ -320,18 +320,26 @@ export abstract class VoxelGrid {
     const y0 = Math.max(0, Math.floor((cy - rr) / s.y)), y1 = Math.min(this.ny - 1, Math.ceil((cy + rr) / s.y));
     const z0 = Math.max(0, Math.floor((cz - rr) / s.z)), z1 = Math.min(this.nz - 1, Math.ceil((cz + rr) / s.z));
     if (x0 > x1 || y0 > y1 || z0 > z1) return 0;
+    const most = rr * rr, sure = (radius * 0.8) ** 2; // closer than that all go
     let removed = 0;
-    for (let y = y0; y <= y1; y++)
-      for (let z = z0; z <= z1; z++)
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y + 0.5) * s.y - cy;
+      for (let z = z0; z <= z1; z++) {
+        const dz = (z + 0.5) * s.z - cz;
+        if (dy * dy + dz * dz > most * 1.001) continue; // the whole row is too far away
         for (let x = x0; x <= x1; x++) {
-          const dx = (x + 0.5) * s.x - cx, dy = (y + 0.5) * s.y - cy, dz = (z + 0.5) * s.z - cz, off = dx * dx + dy * dy + dz * dz;
-          if (off > rr * rr || !this.filled(x, y, z) || !this.yields(x, y, z)) continue;
-          const lim = radius * (0.8 + 0.4 * hash3(x, y, z, seed));
-          if (off > lim * lim) continue;
+          const dx = (x + 0.5) * s.x - cx, off = dx * dx + dy * dy + dz * dz;
+          if (off > most || !this.filled(x, y, z) || !this.yields(x, y, z)) continue;
+          if (off > sure) {
+            const lim = radius * (0.8 + 0.4 * hash3(x, y, z, seed));
+            if (off > lim * lim) continue;
+          }
           out?.push(this.removedAt(x, y, z));
           this.empty(x, y, z);
           removed++;
         }
+      }
+    }
     return removed;
   }
 

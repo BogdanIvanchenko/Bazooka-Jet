@@ -630,8 +630,10 @@ function setView() {
   shadowReach = THREE.MathUtils.clamp(22 * wide, 22, 45);
 }
 
+let picked: LevelData | null = null; // in the gallery, while it is being made
 /** `ground`: from ahead(). */
 function startLevel(data: LevelData, ground?: Terrain) {
+  picked = null; // this one came first
   level.load(data, ground);
   follow.on = level.data.camera.behind;
   showLook();
@@ -695,7 +697,6 @@ const editor = new Editor({
   },
 });
 
-let picked: LevelData | null = null; // in the gallery, last
 const gallery = new Gallery({
   editing: () => mode !== 'game',
   draft: () => editor.draft,
@@ -708,7 +709,7 @@ const gallery = new Gallery({
   play(l) {
     if (mode === 'game') {
       const mine = (picked = l.data);
-      // unless another one was picked meanwhile, or the editor was opened
+      // unless another one was opened meanwhile
       return void ahead(mine).then((ground) => picked === mine && mode === 'game' && share(mine, ground));
     }
     if (mode === 'test') openEditor(); // from there one comes back to this level
