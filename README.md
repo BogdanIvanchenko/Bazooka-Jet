@@ -21,6 +21,7 @@ npm run demo
 
 makes `demo/Voxel Suburb.html`: the whole demo in one file of 1.6 MB, which needs no internet and no installation. Testers save it and open it with a double-click in Chrome or Edge.
 It holds one level of 150 × 150 m, a quarter of an American town, with a sunny day, a sandstorm and a dark night (buttons at the top left, or M) and its own graphics settings (O).
+The demo tells which graphics card it runs on. Browsers on Windows laptops often take the weak chip in the processor: then it says how to switch to the real card (`src/card.ts`).
 There is no co-op and no editor in it. The first start takes 10 seconds or more, as the graphics card has to translate the shaders; later ones are quicker.
 In the normal game the level is called "Suburb" and is in the level gallery (L). To see the demo while working on it, open `http://localhost:5173/?demo`.
 

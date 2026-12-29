@@ -2,20 +2,28 @@ import * as THREE from 'three';
 import { CRAFT, copies, craftKey, craftModel, groupsOf, roots, shareTouch, unitsOf, type CraftDef, type CraftSpot, type CraftUnit, type Crafted } from './craft';
 import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
 import type { Felled } from './felling';
-import { GLASS, Shelf, blend, glowOf, tone, type Model } from './model';
+import { unpack, type ModelJob } from './jobs';
+import { GLASS, Shelf, glowOf, type Model } from './model';
 import { Drive, poseOf, sweptBox } from './moves';
-import { VoxelPiece, lumps, type Origin } from './piece';
+import { VoxelPiece, knowSimple, lumps, meshOf, type Origin } from './piece';
 import { poleKey, poleModel, type PoleDef } from './poles';
 import type { Terrain } from './terrain';
-import { vehicleModel, vehicleReach, type VehicleDef } from './vehicles';
+import { crew } from './pool';
+import { charred, vehicleModel, vehicleReach, type VehicleDef } from './vehicles';
 import { hash3, type GridHit, type RemovedVoxel } from './voxel';
 
 /** Things that are hurt as a whole, and what weapons call them: numbers above those of the targets. */
 const VEHICLE_ID = 10000, POLE_ID = 20000, CRAFT_ID = 30000, PART_ID = 100000;
 
 interface Made { shape: Model; geo: THREE.BufferGeometry }
-const make = (shape: Model): Made => ({ shape, geo: new VoxelPiece(shape.cells, shape, new THREE.Vector3(), shape.voxel, {}, null).geometry() });
-const houses = new Shelf<Made>(40), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120), crafts = new Shelf<MadeCraft>(150);
+const make = (shape: Model): Made => ({ shape, geo: meshOf(shape) });
+/** The same by another processor core, with the simpler versions. */
+async function makeElsewhere(job: ModelJob): Promise<Made> {
+  const { shape, mesh, simple } = await crew.run(job);
+  if (simple.length) knowSimple(shape.cells, simple.map(unpack));
+  return { shape, geo: unpack(mesh) };
+}
+const houses = new Shelf<Made>(HOUSE.most + 10), vehicles = new Shelf<Made>(90), poles = new Shelf<Made>(120), crafts = new Shelf<MadeCraft>(150);
 
 /** Its floor is above the highest ground below it, and its foundation goes down to the lowest. */
 export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number; rough: number } {
@@ -23,11 +31,18 @@ export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number
   if (h.y !== undefined && floor < t.at(h.x, h.z)) return { base: floor, deep: 0, rough: 0 };
   return { base: high, deep: Math.min(HOUSE.deep, Math.ceil((high - low) / 0.25 - 0.01) * 0.25), rough: high - low };
 }
-export function madeHouse(h: HouseDef, deep: number): Made {
-  return houses.get([h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, deep].join('/'), () => make(houseModel(h, deep)));
-}
-export const madeVehicle = (l: VehicleDef): Made => vehicles.get([l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/'), () => make(vehicleModel(l)));
+const houseKey = (h: HouseDef, deep: number) => [h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, deep].join('/');
+const vehicleKey = (l: VehicleDef) => [l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/');
+export const madeHouse = (h: HouseDef, deep: number): Made => houses.get(houseKey(h, deep), () => make(houseModel(h, deep)));
+export const madeVehicle = (l: VehicleDef): Made => vehicles.get(vehicleKey(l), () => make(vehicleModel(l)));
 export const madePole = (p: PoleDef, turn: number): Made => poles.get(poleKey(p, turn), () => make(poleModel(p, turn)));
+/** The same ahead of time, see ahead.ts. */
+export const houseSoon = (h: HouseDef, t: Terrain) => {
+  const { deep } = houseSpot(h, t);
+  return houses.soon(houseKey(h, deep), () => makeElsewhere({ do: 'house', def: h, deep }));
+};
+export const vehicleSoon = (l: VehicleDef) => vehicles.soon(vehicleKey(l), () => makeElsewhere({ do: 'vehicle', def: l }));
+export const poleSoon = (p: PoleDef, turn: number) => poles.soon(poleKey(p, turn), () => makeElsewhere({ do: 'pole', def: p, turn }));
 
 const NOTHING: Model = { cells: new Uint32Array(1), nx: 1, ny: 1, nz: 1, voxel: 0.05, x: 0.025, y: 0, z: 0.025 };
 /** Light that a glowing part of a model gives: where it is from the corner of the model, and some of the voxels it comes from. */
@@ -252,13 +267,11 @@ export class VehiclePiece extends Fragile {
   }
   /** What burnt is only worked out where one sees it. */
   colorAt(x: number, y: number, z: number): number {
-    const c = super.colorAt(x, y, z), seed = this.id;
-    if (!this.burnt) return c;
-    // patches of rust, with frayed edges
-    const X = hash3(y >> 1, z >> 1, 7, seed), Y = hash3(x >> 1, z >> 1, 8, seed), Z = hash3(x >> 1, y >> 1, 9, seed);
-    const large = hash3((x + X * 3) >> 3, (y + Y * 3) >> 3, (z + Z * 3) >> 3, seed + 3), small = hash3((x + X) >> 1, (y + Y) >> 1, (z + Z) >> 1, seed + 1);
-    const rust = Math.min(1, Math.max(0, (0.45 * large + 0.3 * small + 0.25 * hash3(x, y, z, seed + 9) - 0.42) * 3.2));
-    return tone(blend(c, blend(0x1b1a1d, 0x40302a, rust), 0.94), 0.75 + 0.4 * hash3(x, y, z, 3)) & 0xffffff;
+    const c = super.colorAt(x, y, z);
+    return this.burnt ? charred(c, x, y, z, this.id) : c;
+  }
+  fine() {
+    return { ...super.fine(), burnt: this.burnt ? this.id : null };
   }
 
   /** The largest part of it stays, as long as there is ground below its wheels. */

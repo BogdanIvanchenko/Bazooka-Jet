@@ -138,7 +138,8 @@ export class Level {
   }
 
   /** Replaces everything with another level, undamaged. */
-  load(data: LevelData) {
+  /** `ground`: made ahead of time for this level, see ahead.ts. */
+  load(data: LevelData, ground?: Terrain) {
     this.data = data;
     this.weather = data.weather;
     this.lighting = data.lighting;
@@ -149,7 +150,8 @@ export class Level {
     for (const m of this.glowMats) m.dispose();
     this.glowMats.length = 0;
     this.arena = data.arena / 2;
-    this.setTerrain(data.terrain);
+    if (ground) this.setTerrain(data.terrain, null, false, undefined, ground);
+    else this.setTerrain(data.terrain);
     this.setCoat(data.terrain.coat ? Coat.decode(data.terrain.coat) : null);
     this.scenery.build(data, this.terrain);
     this.buildWalls();
@@ -255,11 +257,11 @@ export class Level {
   }
 
   /** Rebuilds the ground and outer walls. The editor uses this alone, on a level without objects. With `touched` only the sculpting in this rectangle changed. */
-  setTerrain(def: TerrainDef, sculpt = Sculpt.decode(def.sculpt), openTunnels = false, touched?: number[]) {
+  setTerrain(def: TerrainDef, sculpt: Sculpt | null = Sculpt.decode(def.sculpt), openTunnels = false, touched?: number[], ready?: Terrain) {
     for (const o of this.outer.children) (o as THREE.Mesh).geometry.dispose();
     this.outer.clear();
     const A = this.arena;
-    const t = (this.terrain = new Terrain(A * 2, def, sculpt, false, touched && { from: this.terrain, rect: touched }));
+    const t = (this.terrain = ready ?? new Terrain(A * 2, def, sculpt, false, touched && { from: this.terrain, rect: touched }));
     t.coat = this.coat;
     this.floor.uniforms.uHalf.value = A;
     this.floor.uniforms.uCell.value = t.cell;

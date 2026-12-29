@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Shape } from './scatter';
 import { CLEAR, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
+import type { Fine } from './simpler';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
 
 let spare = new Uint32Array(0);
@@ -38,6 +39,8 @@ export function lumps(cells: Uint32Array, nx: number, ny: number, nz: number): {
 }
 
 const simple = new WeakMap<Uint32Array, THREE.BufferGeometry[]>();
+/** The simpler versions of a model were made elsewhere. */
+export const knowSimple = (cells: Uint32Array, made: THREE.BufferGeometry[]) => void simple.set(cells, made);
 
 /** What a piece belongs to: its number in one of the lists of the level. */
 export type Origin = { patch?: number; line?: number; tree?: number; house?: number; vehicle?: number; road?: number; pole?: number; craft?: number };
@@ -182,9 +185,9 @@ export class VoxelPiece extends VoxelGrid {
     return this.surface(x0, x1, y0, y1, z0, z1, true);
   }
 
-  /** Its voxels, for detail.ts. */
-  fine() {
-    return { cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, color: (x: number, y: number, z: number) => this.colorAt(x, y, z), airy: this.airy };
+  /** Its voxels, for simpler.ts. */
+  fine(): Fine {
+    return { cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, burnt: null, airy: this.airy };
   }
   protected airy = false;
   /** What a mesh of it needs besides places and colours. */
@@ -323,3 +326,6 @@ export class VoxelPiece extends VoxelGrid {
     }
   }
 }
+
+/** Mesh of a whole model. */
+export const meshOf = (s: Shape & { voxel: number }) => new VoxelPiece(s.cells, s, new THREE.Vector3(), s.voxel, {}, null).geometry();

@@ -12,8 +12,11 @@ import type { Beam, PlacedBox } from './light';
 import { GRASS_LOOKS, SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
-import { SOFT, addSway, treeMat, treeShadow, treeShape, type TreeDef, type TreeLook, type TreeShape } from './tree';
-import { VoxelPiece } from './piece';
+import { SOFT, addSway, knowTrunk, treeMat, treeShadow, treeShape, trunkOf, type TreeDef, type TreeLook, type TreeShape } from './tree';
+import { Shelf } from './model';
+import { VoxelPiece, knowSimple } from './piece';
+import { unpack } from './jobs';
+import { crew } from './pool';
 import { CraftBlock, CraftPart, CraftPiece, Fragile, HousePiece, MoverPiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
@@ -37,26 +40,6 @@ const MESH_TIME = 3.5; // milliseconds per frame for meshes of what broke
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
 const BLOW = 0.6; // metres: hits on a trunk this close to each other add up
-const middles = new WeakMap<Uint32Array, Float32Array>();
-/** Where the middle of the trunk is in each layer of voxels: x, z. */
-function trunkOf(s: TreeShape): Float32Array {
-  let m = middles.get(s.cells);
-  if (m) return m;
-  middles.set(s.cells, (m = new Float32Array(s.ny * 2).fill(NaN)));
-  for (let y = 0; y < s.ny; y++) {
-    let sx = 0, sz = 0, n = 0;
-    for (let z = 0; z < s.nz; z++) for (let x = 0; x < s.nx; x++) {
-      const c = s.cells[x + s.nx * (z + s.nz * y)];
-      if (!c || c & SOFT) continue;
-      sx += x;
-      sz += z;
-      n++;
-    }
-    if (n) m.set([sx / n, sz / n], y * 2);
-  }
-  return m;
-}
-
 /** A tree. Only its trunk stops players. */
 export class TreePiece extends VoxelPiece {
   protected airy = true;
@@ -205,25 +188,24 @@ export class TreePiece extends VoxelPiece {
   }
 }
 
-const trees = new Map<string, { shape: TreeShape; geo: THREE.BufferGeometry }>();
+const trees = new Shelf<{ shape: TreeShape; geo: THREE.BufferGeometry }>(170);
+const treeKey = ({ type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn }: TreeLook) =>
+  [type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
 /** The model of a tree, made once. */
 export function treeModel(t: TreeLook) {
-  const { type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn } = t, key = [type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
-  let m = trees.get(key);
-  if (m) trees.delete(key); // to the end: it was used last
-  else {
+  const key = treeKey(t);
+  return { key, ...trees.get(key, () => {
     const shape = treeShape(t);
-    m = { shape, geo: new TreePiece(shape, sway, new THREE.Vector3(), 0).geometry() };
-    // what is still drawn comes back by itself
-    if (trees.size > 170) for (const [k, old] of trees) {
-      old.geo.dispose();
-      trees.delete(k);
-      break;
-    }
-  }
-  trees.set(key, m);
-  return { key, ...m };
+    return { shape, geo: new TreePiece(shape, t.sway, new THREE.Vector3(), 0).geometry() };
+  }) };
 }
+/** The same ahead of time by another processor core, see ahead.ts. */
+export const treeSoon = (t: TreeLook) => trees.soon(treeKey(t), async () => {
+  const { shape, mesh, simple, trunk } = await crew.run({ do: 'tree', look: t });
+  knowSimple(shape.cells, simple.map(unpack));
+  knowTrunk(shape, trunk!);
+  return { shape, geo: unpack(mesh) };
+});
 /** Height the foot of a tree is at: on the ground, but not in the air next to a cliff. */
 export const treeFoot = (floor: number, low: number) => Math.min(floor, low + 0.3);
 
@@ -337,6 +319,7 @@ export class Scenery {
       const y = floor < terrain.at(t.x, t.z) ? floor : treeFoot(floor, terrain.range(t.x - r, t.x + r, t.z - r, t.z + r)[0]);
       const p = new TreePiece(shape, t.sway, new THREE.Vector3(t.x - shape.x, y - shape.y, t.z - shape.z), i);
       p.look = t;
+      trunkOf(shape); // else the first hit would have to wait for it
       this.show(p, geo, treeMat);
       p.mesh!.customDepthMaterial = treeShadow;
       this.trees.push(p);

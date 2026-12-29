@@ -5,6 +5,15 @@ export const VEHICLE_TYPES = ['sedan', 'limousine', 'coupe', 'pickup', 'suv', 'm
 export type VehicleType = (typeof VEHICLE_TYPES)[number];
 export const VEHICLE_NAMES: Record<VehicleType, string> = { sedan: 'Executive sedan', limousine: 'Classic limousine', coupe: 'Pony coupe', pickup: 'Pickup truck', suv: 'Family SUV', motorcycle: 'Motorcycle', tractor: 'Tractor' };
 
+/** Colour of a voxel of a vehicle that burnt out, by its number. */
+export function charred(c: number, x: number, y: number, z: number, seed: number): number {
+  // patches of rust, with frayed edges
+  const X = hash3(y >> 1, z >> 1, 7, seed), Y = hash3(x >> 1, z >> 1, 8, seed), Z = hash3(x >> 1, y >> 1, 9, seed);
+  const large = hash3((x + X * 3) >> 3, (y + Y * 3) >> 3, (z + Z * 3) >> 3, seed + 3), small = hash3((x + X) >> 1, (y + Y) >> 1, (z + Z) >> 1, seed + 1);
+  const rust = Math.min(1, Math.max(0, (0.45 * large + 0.3 * small + 0.25 * hash3(x, y, z, seed + 9) - 0.42) * 3.2));
+  return tone(blend(c, blend(0x1b1a1d, 0x40302a, rust), 0.94), 0.75 + 0.4 * hash3(x, y, z, 3)) & 0xffffff;
+}
+
 /** How a vehicle looks. */
 export interface VehicleLook {
   type: VehicleType;

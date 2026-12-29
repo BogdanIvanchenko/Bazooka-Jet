@@ -1,7 +1,7 @@
 .demo #edit-btn, .demo #levels-btn, .demo #net { display: none; }
 #demo-moods { display: flex; gap: 6px; margin-top: 6px; }
 #demo-moods button.active { border-color: #ff9a3c; background: rgba(255, 154, 60, 0.18); }
-#demo-settings { top: 62px; right: 14px; width: 320px; pointer-events: auto; background: rgba(12, 14, 18, 0.88); }
+#demo-settings { top: 62px; right: 14px; width: 320px; max-height: calc(100vh - 76px); overflow-y: auto; pointer-events: auto; background: rgba(12, 14, 18, 0.88); }
 #demo-settings[hidden] { display: none; }
 #demo-settings label { display: grid; grid-template-columns: 1fr 150px; align-items: center; gap: 10px; min-height: 30px; }
 #demo-settings label > div { display: flex; align-items: center; gap: 8px; }
@@ -22,3 +22,8 @@
 #demo-cover p { max-width: 520px; font-size: 16px; color: #b8bec8; }
 #demo-cover button.primary { margin: 8px 0; padding: 10px 44px; font-size: 18px; }
 #demo-cover small { color: #8f97a3; }
+.demo-card { max-width: 520px; padding: 12px 16px; text-align: left; font-size: 15px; line-height: 1.45; color: #ffe3c4; background: rgba(255, 154, 60, 0.1); border: 1px solid rgba(255, 154, 60, 0.55); border-radius: 6px; }
+#demo-cover .demo-card p, .demo-card p { margin: 0; font-size: inherit; color: inherit; }
+.demo-card ol { margin: 8px 0; padding-left: 22px; }
+#demo-settings .demo-card { margin: 6px 0; padding: 8px 10px; font-size: 12px; }
+.demo-chip { margin: 4px 0 6px; color: #b8bec8; user-select: text; }

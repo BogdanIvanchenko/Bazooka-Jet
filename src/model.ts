@@ -91,14 +91,35 @@ export class Shelf<T extends { geo: THREE.BufferGeometry; glass?: THREE.BufferGe
     if (m) this.all.delete(key); // to the end: it was used last
     else {
       m = make();
-      if (this.all.size >= this.most) for (const [k, old] of this.all) {
-        old.glass?.dispose();
-        old.geo.dispose(); // what is still drawn comes back by itself
-        this.all.delete(k);
-        break;
-      }
+      this.room();
     }
     this.all.set(key, m);
     return m;
+  }
+
+  private readonly coming = new Map<string, Promise<void>>();
+  /** Has it made ahead of time, unless it is there. Until then `get` still makes it at once. */
+  soon(key: string, make: () => Promise<T>): Promise<void> | undefined {
+    const had = this.all.get(key);
+    if (had) { // it stays longer
+      this.all.delete(key);
+      this.all.set(key, had);
+      return;
+    }
+    let p = this.coming.get(key);
+    if (!p && this.coming.size < this.most) this.coming.set(key, (p = make().then((m) => {
+      if (this.all.has(key)) return;
+      this.room();
+      this.all.set(key, m);
+    }).finally(() => this.coming.delete(key))));
+    return p;
+  }
+  /** Lets go of the one that wasn't used for the longest time, if there are too many. */
+  private room() {
+    if (this.all.size < this.most) return;
+    const [k, old] = this.all.entries().next().value!;
+    old.glass?.dispose();
+    old.geo.dispose(); // what is still drawn comes back by itself
+    this.all.delete(k);
   }
 }

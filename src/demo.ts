@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import './demo.css';
+import type { Card } from './card';
 import { MINE, QUALITIES, setPicture, type QualityKey } from './config';
 import { FOLLOW } from './follow';
 import { WEATHERS, type LightingDef, type WeatherDef } from './leveldata';
@@ -23,6 +24,7 @@ const START = { view: 'normal', fov: FOLLOW.fov, shade: true, glow: true, blur: 
 const PICTURE = { quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, res: 1 };
 
 export interface DemoHost {
+  readonly card: Card;
   /** Lets the level do what a rule can do. */
   act(p: ActMsg['p']): void;
   weather(w: WeatherDef | null): void;
@@ -87,9 +89,25 @@ export class Demo {
       this.cover.remove();
       this.host.play();
     } }, 'Play');
-    const slow = (window as { slowDemo?: string }).slowDemo; // see vite.demo.mjs
-    this.cover.replaceChildren(el('h1', {}, 'Voxel Suburb'), el('p', {}, slow ?? 'Walk, shoot and blow things up: nearly everything breaks.'), go, el('small', {}, 'Needs a mouse and a keyboard. All keys are shown at the bottom right.'));
+    const { name } = this.host.card, help = this.help();
+    this.cover.replaceChildren(el('h1', {}, 'Voxel Suburb'), el('p', {}, 'Walk, shoot and blow things up: nearly everything breaks.'), ...help, go, el('small', {}, 'Needs a mouse and a keyboard. All keys are shown at the bottom right.'), ...(name && !help.length ? [el('small', {}, `Graphics card: ${name}`)] : []));
     go.focus();
+  }
+
+  /** What to do if the picture isn't drawn by a graphics card. Nothing if it is. */
+  private help(): HTMLElement[] {
+    const { name, kind } = this.host.card, agent = navigator.userAgent, browser = agent.includes('Edg/') ? 'Microsoft Edge' : agent.includes('Chrome/') ? 'Google Chrome' : 'this browser';
+    if (kind === 'card') return [];
+    const box = (...kids: (Node | string)[]) => [el('div', { className: 'demo-card' }, ...kids)];
+    if (kind === 'none') return box(el('p', {}, 'This browser draws without the graphics card, so the game will be very slow. Turn on “Use graphics acceleration” in its settings under System.'));
+    if (!agent.includes('Windows')) return box(el('p', {}, `The game runs on the built-in graphics chip (${name}), so it may be slow.`));
+    return box(
+      el('p', {}, `The game runs on the built-in graphics chip (${name}), so it may be slow. Does this computer also have a stronger graphics card? Then switch to it:`),
+      el('ol', {},
+        el('li', {}, 'Open Windows Settings → System → Display → Graphics.'),
+        el('li', {}, `Find ${browser} in the list or add it, and choose “High performance” in its options.`),
+        el('li', {}, `Close all windows of ${browser}, then open the game again.`)),
+      el('p', {}, 'On a laptop, plug in the charger too.'));
   }
 
   /** Plays through all there is to see, see warm.ts. */
@@ -172,7 +190,7 @@ export class Demo {
   }
 
   private draw() {
-    const { set } = this, auto = MINE.quality === 'auto', p = this.panel;
+    const { set, host } = this, auto = MINE.quality === 'auto', p = this.panel;
     const row = (label: string, input: HTMLElement, hint = '') => el('label', { title: hint }, el('span', {}, label), input);
     const choice = (label: string, now: string, all: Record<string, string>, use: (v: string) => void, hint = '') => {
       const s = el('select', {}, ...Object.entries(all).map(([value, text]) => el('option', { value, selected: value === now }, text)));
@@ -195,6 +213,8 @@ export class Demo {
     const focus = [...p.querySelectorAll('select, input, button')].indexOf(document.activeElement!);
     p.replaceChildren(
       el('div', { className: 'title' }, 'GRAPHICS'),
+      el('div', { className: 'demo-chip' }, host.card.name || 'Unknown graphics card'),
+      ...this.help(),
       choice('Quality', MINE.quality, QUALITIES, (v) => {
         setPicture({ quality: v as QualityKey });
         this.draw();

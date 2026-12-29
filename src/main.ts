@@ -13,9 +13,12 @@ import { BREEZE, Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
 import { RulePlay } from './ruleplay';
 import { Gallery } from './gallery';
+import { cardOf } from './card';
 import { DEMO, Demo } from './demo';
 import { SUBURB_LEVEL, sampleOf } from './suburb';
 import { warmUp } from './warm';
+import { ahead } from './ahead';
+import type { Terrain } from './terrain';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
@@ -627,8 +630,9 @@ function setView() {
   shadowReach = THREE.MathUtils.clamp(22 * wide, 22, 45);
 }
 
-function startLevel(data: LevelData) {
-  level.load(data);
+/** `ground`: from ahead(). */
+function startLevel(data: LevelData, ground?: Terrain) {
+  level.load(data, ground);
   follow.on = level.data.camera.behind;
   showLook();
   setView();
@@ -637,9 +641,9 @@ function startLevel(data: LevelData) {
 }
 
 /** Plays a level online: everyone in co-op gets it instead of what they play now. */
-function share(data: LevelData) {
+function share(data: LevelData, ground?: Terrain) {
   levelNow = JSON.stringify(data);
-  startLevel(data);
+  startLevel(data, ground);
   respawn(level.spawnPoint(net.online ? net.id : 0));
   brought = true;
   bringing = !net.online; // else as soon as the server answers
@@ -691,6 +695,7 @@ const editor = new Editor({
   },
 });
 
+let picked: LevelData | null = null; // in the gallery, last
 const gallery = new Gallery({
   editing: () => mode !== 'game',
   draft: () => editor.draft,
@@ -701,7 +706,11 @@ const gallery = new Gallery({
     editor.openLevel(l);
   },
   play(l) {
-    if (mode === 'game') return share(l.data);
+    if (mode === 'game') {
+      const mine = (picked = l.data);
+      // unless another one was picked meanwhile, or the editor was opened
+      return void ahead(mine).then((ground) => picked === mine && mode === 'game' && share(mine, ground));
+    }
     if (mode === 'test') openEditor(); // from there one comes back to this level
     editor.openLevel(l);
     editor.play();
@@ -1174,16 +1183,18 @@ onConfig(() => {
   for (const g of guns) g.refill();
 });
 
-let bars: { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget }[] = [];
+const LOOK_EVERY = 6; // frames
+interface Bar { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget; look: number; seen: boolean }
+let bars: Bar[] = [];
 function buildBars() {
   hud.bars.innerHTML = '';
-  bars = level.targets.map((t) => {
+  bars = level.targets.map((t, i) => {
     const el = document.createElement('div');
     el.className = 'hp';
     el.innerHTML = '<i></i>';
     el.title = t.name;
     hud.bars.appendChild(el);
-    return { el, fill: el.querySelector('i')!, t };
+    return { el, fill: el.querySelector('i')!, t, look: i % LOOK_EVERY, seen: false };
   });
 }
 buildBars();
@@ -1193,6 +1204,14 @@ const proj = new THREE.Vector3();
 function inSight(t: VoxelTarget): boolean {
   const way = t.center.clone().setY(t.box.max.y).sub(camera.position), far = way.length();
   return far < fog.far && level.raycastStatic(camera.position, way.divideScalar(far), far) > far - 1;
+}
+/** It takes a while to find out, so each one is only looked at again after a few frames. */
+function seen(b: Bar): boolean {
+  if (--b.look < 0) {
+    b.look = LOOK_EVERY - 1;
+    b.seen = inSight(b.t);
+  }
+  return b.seen;
 }
 function updateHud(dt: number) {
   const g = guns[slot];
@@ -1221,7 +1240,7 @@ function updateHud(dt: number) {
   if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game${levelNow ? ` · ${level.data.name}` : ''}`;
   for (const b of bars) {
     const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
-    if (!b.t.alive || hidden || (follow.on && !inSight(b.t))) {
+    if (!b.t.alive || hidden || (follow.on && !seen(b))) {
       b.el.style.display = 'none';
       continue;
     }
@@ -1249,6 +1268,7 @@ let fpsAcc = 0, fpsFrames = 0;
 
 // ---------- the demo ----------
 const demo = DEMO ? new Demo({
+  card: cardOf(renderer.getContext()),
   act: (p) => rules.run({ t: 'act', p }, true),
   weather: (w) => (level.weather = w),
   softBoxes: () => softBoxes.length,
@@ -1559,6 +1579,7 @@ function draw() {
   if (!DEMO && q.has('config')) editor.configurator.open();
 }
 if (demo) setTimeout(async () => { // what it says is on the screen by then
+  const coming = ahead(SUBURB_LEVEL); // meanwhile the graphics card gets ready
   const shaders = warmUp(renderer, () => {
     startLevel(sampleOf(SUBURB_LEVEL));
     respawn(level.spawnPoint(0));
@@ -1566,7 +1587,7 @@ if (demo) setTimeout(async () => { // what it says is on the screen by then
     holes.hurry = true;
     draw();
   });
-  startLevel(SUBURB_LEVEL);
+  startLevel(SUBURB_LEVEL, await coming);
   await shaders.ready();
   stillShadows.forget();
   respawn(level.spawnPoint(0));
