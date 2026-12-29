@@ -2925,7 +2925,7 @@ export class Editor {
       this.host.camera.updateProjectionMatrix();
     }
     const cam = this.host.camera, as = performance.now() < this.viewUntil ? this.set.camera : null; // as players see it
-    const p = THREE.MathUtils.degToRad(as?.angle ?? this.pitch), yaw = as ? 0 : this.yaw, fov = as?.fov ?? CAMERA.fov[0];
+    const p = THREE.MathUtils.degToRad(as?.angle ?? this.pitch), yaw = as ? THREE.MathUtils.degToRad(as.turn) : this.yaw, fov = as?.fov ?? CAMERA.fov[0];
     cam.position.set(Math.sin(yaw) * Math.cos(p), Math.sin(p), Math.cos(yaw) * Math.cos(p)).multiplyScalar(as?.dist ?? this.dist).add(this.focus);
     if (cam.fov !== fov) {
       cam.fov = fov;
@@ -4036,7 +4036,8 @@ export class Editor {
         this.set.camera[key] = v;
         this.viewUntil = performance.now() + 2500;
       }, true, CAMERA[key][1]);
-    field('Angle', 'How steeply it looks down; high is from above, low towards the horizon', 'angle', 1, '°');
+    field('Horizontal angle', 'Turns it around the player: 0 looks straight at the walls, 45 at their corners', 'turn', 5, '°');
+    field('Vertical angle', 'How steeply it looks down; high is from above, low towards the horizon', 'angle', 1, '°');
     field('Field of view', 'FOV: how wide it sees. Wide also makes things look smaller', 'fov', 1, '°');
     field('Distance', 'From the camera to the player', 'dist', 0.5, 'm');
   }

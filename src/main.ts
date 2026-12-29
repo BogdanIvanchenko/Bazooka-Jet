@@ -56,6 +56,7 @@ scene.fog = fog;
 
 const camera = new THREE.PerspectiveCamera(CAMERA.fov[0], innerWidth / innerHeight, 0.1, 200);
 const camOffset = new THREE.Vector3(); // from what it follows, see setView
+let camTurn = 0; // around it, radians
 let shadowReach = 22;
 
 const lighting = new Lighting(scene);
@@ -691,8 +692,9 @@ function switchView() {
 
 /** Camera and distance fog of the level, or of the editor, whose camera sits far outside that fog. */
 function setView() {
-  const edit = mode === 'edit', { angle, fov, dist } = level.data.camera, a = THREE.MathUtils.degToRad(angle);
-  camOffset.set(0, Math.sin(a), Math.cos(a)).multiplyScalar(dist);
+  const edit = mode === 'edit', { angle, turn, fov, dist } = level.data.camera, a = THREE.MathUtils.degToRad(angle);
+  camTurn = THREE.MathUtils.degToRad(turn);
+  camOffset.set(Math.sin(camTurn) * Math.cos(a), Math.sin(a), Math.cos(camTurn) * Math.cos(a)).multiplyScalar(dist);
   const behind = follow.on && !edit;
   camera.fov = behind ? FOLLOW.fov : edit ? CAMERA.fov[0] : fov;
   camera.far = behind ? FOLLOW.fog[1] + 2 : 200; // the editor sets its own
@@ -1432,6 +1434,7 @@ const recoil = {
   },
 };
 const muzzle = new THREE.Vector3();
+const ORIGIN = new THREE.Vector2();
 let netTimer = 0;
 let aim = new THREE.Vector3(0, 0, -10);
 const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
@@ -1465,13 +1468,14 @@ function draw() {
   }
   const pos = player.root.position;
 
-  // movement (screen-relative: from above the camera looks towards -Z), jump, sprint
+  // movement (relative to the picture), jump, sprint
   const mv = new THREE.Vector2(
     Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')),
     Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp')),
   );
   if (mv.lengthSq() > 0) mv.normalize();
   if (follow.on) follow.steer(mv);
+  else mv.rotateAround(ORIGIN, -camTurn);
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
   motor.run = keys.has('ShiftLeft') || keys.has('ShiftRight');

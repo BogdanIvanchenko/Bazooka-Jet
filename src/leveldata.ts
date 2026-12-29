@@ -193,14 +193,15 @@ export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f
 /** How the player sees the level. */
 export interface CameraDef {
   angle: number; // down from the horizon, degrees; 90 would be straight from above
+  turn: number; // around the player, degrees: at 0 it looks towards -Z, at 45 across the corners of what stands along the grid
   fov: number; // from the top to the bottom of the picture, degrees
   dist: number; // to the player, metres
   behind: boolean; // instead over the character's shoulder, see follow.ts; the others are for the view from above
 }
 export type CameraNumber = Exclude<keyof CameraDef, 'behind'>;
-// at the lowest angle and the widest view, the top of the picture just reaches the horizon
-export const CAMERA: Record<CameraNumber, [fallback: number, min: number, max: number]> = { angle: [60, 35, 85], fov: [42, 20, 70], dist: [17, 8, 40] };
-export const defaultCamera = (): CameraDef => ({ angle: CAMERA.angle[0], fov: CAMERA.fov[0], dist: CAMERA.dist[0], behind: false });
+// below 35° a wide view reaches over the horizon
+export const CAMERA: Record<CameraNumber, [fallback: number, min: number, max: number]> = { angle: [60, 20, 85], turn: [0, -180, 180], fov: [42, 20, 70], dist: [17, 8, 40] };
+export const defaultCamera = (): CameraDef => ({ angle: CAMERA.angle[0], turn: CAMERA.turn[0], fov: CAMERA.fov[0], dist: CAMERA.dist[0], behind: false });
 
 /** Light of the whole level. */
 export interface LightingDef {

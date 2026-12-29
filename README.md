@@ -225,8 +225,8 @@ without them the floor goes on, but players still stay inside the orange line. *
 with walls (`src/levels/demo.json`).
 
 **Player camera.** *View* in the Player camera panel sets whether play starts with the camera *Above* or *Behind* the character; V switches in play. From behind (`src/follow.ts`, sizes in `FOLLOW`) it is the same in all levels: 4 m back over the right shoulder, closer where
-walls or ground are in the way. For the view from above the panel also sets the *Angle* (35–85°), *Field of view* (20–70°) and *Distance* (8–40 m) of the camera in
-play. The editor shows its view for a moment while they are being set. They are saved with the level.
+walls or ground are in the way. For the view from above the panel also sets the *Horizontal angle* (−180 to 180°: at 0 one looks straight at the walls, at 45 at their corners), *Vertical angle* (20–85°: low is towards the horizon, high from above),
+*Field of view* (20–70°) and *Distance* (8–40 m) of the camera in play. WASD goes with the picture. The editor shows its view for a moment while they are being set. They are saved with the level.
 
 **Glowing walls.** The panel of a wall can hide its *Orange strip*. It also has *Glow*: lit windows, or the whole wall, with a colour, a
 brightness and a window size. They light what is in front of them, less as the glowing parts are shot
