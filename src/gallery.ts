@@ -1,6 +1,7 @@
 import './gallery.css';
 import { DEFAULT_LEVEL, DEMO_LEVEL, emptyLevel, parseLevel, type LevelData } from './leveldata';
 import { newId, shelf, type Card } from './shelf';
+import { SUBURB_LEVEL } from './suburb';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] {
   const e = Object.assign(document.createElement(tag), props);
@@ -27,7 +28,7 @@ export interface GalleryHost {
   changed(id: string, level: string | null, name?: string): void;
 }
 
-const BUILT_IN = [[DEFAULT_LEVEL, new URL('./levels/default.jpg', import.meta.url).href], [DEMO_LEVEL, new URL('./levels/demo.jpg', import.meta.url).href]] as const;
+const BUILT_IN = [[DEFAULT_LEVEL, new URL('./levels/default.jpg', import.meta.url).href], [DEMO_LEVEL, new URL('./levels/demo.jpg', import.meta.url).href], [SUBURB_LEVEL, new URL('./levels/suburb.jpg', import.meta.url).href]] as const;
 const NAME = 60; // letters at most
 
 /** Page with all levels, to switch between them. */

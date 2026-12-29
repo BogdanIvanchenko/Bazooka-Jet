@@ -16,7 +16,7 @@ export interface PoleDef {
   color: string;
   hp: number; // of each pole
 }
-export const POLE = { gap: [3, 40], h: [3, 14], thick: [0.08, 0.5], wires: [0, 4], power: [0.1, 4], range: [3, 30], hp: [5, 5000], points: 80, most: 40, all: 120 } as const;
+export const POLE = { gap: [3, 40], h: [3, 14], thick: [0.08, 0.5], wires: [0, 4], power: [0.1, 4], range: [3, 30], hp: [5, 5000], points: 80, most: 40, all: 240 } as const;
 export const defaultPole = (): Omit<PoleDef, 'points'> => ({ gap: 12, h: 7, thick: 0.2, wires: 2, lamp: true, left: false, light: '#ffd9a0', power: 1.4, range: 13, color: '#2b2e33', hp: 150 });
 
 /** Metres: shorter rows have only one pole. */

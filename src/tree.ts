@@ -41,7 +41,7 @@ export interface TreeDef extends TreeLook {
   y?: number;
 }
 
-export const TREE = { h: [1, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], forks: [1, 4], rise: [-40, 75], fallRate: [0.5, 20], fallSize: [0.03, 0.4], most: 150, seeds: 999, voxels: [0.0625, 0.08, 0.1, 0.125, 0.167, 0.25] } as const;
+export const TREE = { h: [1, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], forks: [1, 4], rise: [-40, 75], fallRate: [0.5, 20], fallSize: [0.03, 0.4], most: 300, seeds: 999, voxels: [0.0625, 0.08, 0.1, 0.125, 0.167, 0.25] } as const;
 export const TREE_NAMES: Record<TreeType, string> = { oak: 'Oak', pine: 'Pine', birch: 'Birch', sakura: 'Sakura', palm: 'Palm' };
 const START: Record<TreeType, Omit<TreeLook, 'type' | 'seed' | 'turn'>> = {
   oak: { h: 6, w: 5.6, trunk: 0.5, bare: 0.28, leaves: 0.6, branches: 0.5, forks: 3, rise: 25, bend: 0.4, sway: 0.5, voxel: 0.1, leaf: '#2b3b1a', leaf2: '#66743a', bark: '#3b3027', bark2: '#6a5a49', falls: false, fallRate: 3, fallSize: 0.16 },

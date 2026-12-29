@@ -492,9 +492,9 @@ export class Level {
 
   /**
    * Breaks one thing of each kind a few times. The browser makes code fast only once it ran for a while, and
-   * that would be in the middle of the first explosion. Call `reset` afterwards.
+   * that would be in the middle of the first explosion. Call `reset` afterwards, unless there was nothing left to try.
    */
-  rehearse() {
+  rehearse(): boolean {
     const kinds = new Map(this.scenery.pieces.map((p): [unknown, VoxelPiece] => [p.constructor, p])), out: RemovedVoxel[] = [];
     for (const k of rehearsed) kinds.delete(k);
     for (let seed = 1; seed <= 4; seed++) for (const [kind, p] of kinds) {
@@ -508,6 +508,7 @@ export class Level {
       this.settle();
       this.settle(); // the meshes follow one frame later
     }
+    return kinds.size > 0;
   }
 
   // ---------- damage to walls and ground ----------

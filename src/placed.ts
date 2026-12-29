@@ -136,14 +136,18 @@ export function clearOfHouse(h: HouseDef, x: number, z: number, r: number): bool
   const [w, d] = h.rot % 2 ? [h.d, h.w] : [h.w, h.d];
   return Math.abs(x - h.x) > w / 2 + r + 0.1 || Math.abs(z - h.z) > d / 2 + r + 0.1;
 }
-export function clearOfVehicle(v: VehicleDef, x: number, z: number, r: number): boolean {
-  const [rx, , rz] = vehicleReach(v.type), a = (v.turn * Math.PI) / 180, dx = x - v.x, dz = z - v.z;
-  return Math.abs(dx * Math.cos(a) - dz * Math.sin(a)) > rx + r || Math.abs(dx * Math.sin(a) + dz * Math.cos(a)) > rz + r;
+/** The same for vehicles and models, asked thousands of times: what doesn't change is worked out first. */
+export function clearOfVehicle(v: VehicleDef): (x: number, z: number, r: number) => boolean {
+  const [rx, , rz] = vehicleReach(v.type), a = (v.turn * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return (x, z, r) => {
+    const dx = x - v.x, dz = z - v.z;
+    return Math.abs(dx * c - dz * s) > rx + r || Math.abs(dx * s + dz * c) > rz + r;
+  };
 }
 
-export function clearOfCraft(d: CraftDef, s: CraftSpot, x: number, z: number, r: number): boolean {
-  const { whole: m } = madeCraft(d, s.turn), v = m.voxel, dx = x - s.x + m.x, dz = z - s.z + m.z;
-  return dx < -r || dz < -r || dx > m.nx * v + r || dz > m.nz * v + r;
+export function clearOfCraft(d: CraftDef, s: CraftSpot): (x: number, z: number, r: number) => boolean {
+  const { whole: m } = madeCraft(d, s.turn), v = m.voxel, x0 = s.x - m.x, z0 = s.z - m.z, x1 = x0 + m.nx * v, z1 = z0 + m.nz * v;
+  return (x, z, r) => x < x0 - r || z < z0 - r || x > x1 + r || z > z1 + r;
 }
 
 /** What a model stands on: the ground, or the floor of the house around it. */

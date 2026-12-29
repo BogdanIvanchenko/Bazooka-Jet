@@ -13,6 +13,17 @@ npm run dev
 Open http://localhost:5173. For co-op, open a second tab or have a friend on your
 network open `http://<your-LAN-IP>:5173`. The game also works solo if the server is down.
 
+### Demo for testers
+
+```
+npm run demo
+```
+
+makes `demo/Voxel Suburb.html`: the whole demo in one file of 1.6 MB, which needs no internet and no installation. Testers save it and open it with a double-click in Chrome or Edge.
+It holds one level of 150 × 150 m, a quarter of an American town, with a sunny day, a sandstorm and a dark night (buttons at the top left, or M) and its own graphics settings (O).
+There is no co-op and no editor in it. The first start takes 10 seconds or more, as the graphics card has to translate the shaders; later ones are quicker.
+In the normal game the level is called "Suburb" and is in the level gallery (L). To see the demo while working on it, open `http://localhost:5173/?demo`.
+
 ## Controls
 
 | Input | Action |
@@ -189,7 +200,7 @@ Painting on adds to the selected patch, *New patch* starts one with settings of 
 grass is only for the eye. It bends and sways in the wind of the weather (without weather, in a light breeze), and characters push it aside; it swings back
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
 *Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
-pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 400 rocks, 40,000 tufts, 600 m of wall.
+pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 800 rocks, 80,000 tufts, 1500 m of wall.
 *Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted. It evens the ground out, and roads that cross each other join.
 Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it. If only its top is shot away, what hung there comes off too: a wire swings down from the other pole and falls (`src/wires.ts`), and a lamp goes out.
 
@@ -362,6 +373,8 @@ exported level to change it.
   `src/editor/modeler.ts` is the model editor, `src/editor/library.ts` keeps the models in the browser; one in a level that differs from the one kept gets a name with “(2)”.
 - **Level gallery**: `src/gallery.ts` is the page, `src/shelf.ts` keeps the levels in the browser's database (IndexedDB). A draft knows from its start which level of the gallery it is
   (`id` in `src/editor/editor.ts`), also through undo. The pictures are taken when one saves.
+- **Demo**: `src/demo.ts` (moods, settings, loading page), `src/suburb.ts` (its level) and `vite.demo.mjs` (puts everything into one file). `src/warm.ts` plays through a small sample of the level first, so that
+  the shaders are translated all at once in the background. Play begins only once frames come evenly.
 - **Moving grass**: `src/grass.ts`. The shader bends all of it in the wind; tufts that characters push are springs, worked out only while they move.
   Every blade stands on the ground right below it; those over an edge or a hole that was shot are left out (`root` and `uproot` in `src/scenery.ts`).
   Grass casts shadows only in the beam of the flashlight nearest to the middle of the view, up to 13 m away, with flat blades instead of the real ones.

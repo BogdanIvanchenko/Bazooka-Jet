@@ -75,11 +75,11 @@ export class Quality {
 
   /** The steps for these settings, the best first. */
   private plan() {
-    const { full } = this, { quality, sharp } = MINE;
+    const { full } = this, { quality, sharp, res } = MINE;
     this.made = this.wanted;
-    if (quality === 'low') this.steps = [{ level: 'low', ratio: Math.max(0.75 * Math.min(1, full), full / 2) }];
-    else if (quality === 'medium') this.steps = [{ level: 'medium', ratio: Math.max(Math.min(1, full), 0.75 * full) }];
-    else if (quality === 'high') this.steps = [{ level: 'high', ratio: full }];
+    if (quality === 'low') this.steps = [{ level: 'low', ratio: res * Math.max(0.75 * Math.min(1, full), full / 2) }];
+    else if (quality === 'medium') this.steps = [{ level: 'medium', ratio: res * Math.max(Math.min(1, full), 0.75 * full) }];
+    else if (quality === 'high') this.steps = [{ level: 'high', ratio: res * full }];
     else {
       const least = full * sharp, s: Step[] = [];
       let ratio = full;
@@ -98,7 +98,7 @@ export class Quality {
     this.go(0);
   }
   private get wanted() {
-    return [MINE.quality, MINE.sharp, MINE.fps, this.full].join();
+    return [MINE.quality, MINE.sharp, MINE.fps, MINE.res, this.full].join();
   }
 
   private go(i: number) {
@@ -110,12 +110,12 @@ export class Quality {
     this.slow = this.calm = 0;
   }
 
-  /** Call for every frame with its time, milliseconds. */
-  frame(now: number) {
+  /** Call for every frame with its time, milliseconds. Without `judge` it only follows the settings: while something loads, the time tells nothing. */
+  frame(now: number, judge = true) {
     const dt = now - this.last;
     this.last = now;
     if (this.made !== this.wanted) return this.plan();
-    if (this.steps.length < 2) return;
+    if (this.steps.length < 2 || !judge) return;
     if (dt <= 0 || dt > 400) { // it was hidden, or something was loaded
       this.times = [];
       return;

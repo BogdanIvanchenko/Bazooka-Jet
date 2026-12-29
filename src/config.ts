@@ -157,7 +157,7 @@ export function useConfig(raw: unknown) {
 }
 
 /** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at and how sharp it stays at least (0–1). */
-export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6 };
+export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
 let own = CONFIG; // this player's settings, also while others are in use
 function keepMine() {
   own = structuredClone(CONFIG);
@@ -166,9 +166,10 @@ function keepMine() {
 }
 const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 
-/** The button in the game. */
-export function setQuality(q: QualityKey) {
-  MINE.quality = own.effects.picture.quality = CONFIG.effects.picture.quality = q;
+/** The button in the game, and the settings of the demo. */
+export function setPicture(p: Partial<Pick<typeof MINE, 'quality' | 'fps' | 'sharp' | 'res'>>) {
+  Object.assign(MINE, p);
+  for (const c of [own, CONFIG]) Object.assign(c.effects.picture, { quality: MINE.quality, fps: MINE.fps, sharp: Math.round(MINE.sharp * 100) });
   try {
     store();
   } catch { /* blocked: until the page is closed */ }

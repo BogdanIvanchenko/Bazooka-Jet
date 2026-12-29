@@ -55,7 +55,7 @@ export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 
 /** How grass reacts to characters, unless it is set otherwise. */
 export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
-export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, loops: 300, loopPoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 400, grass: 40000, wall: 600 } as const;
+export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, loops: 300, loopPoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 800, grass: 80000, wall: 1500 } as const;
 
 export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'rock'
   ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }

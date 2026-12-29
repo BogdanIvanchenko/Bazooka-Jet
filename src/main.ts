@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Holes, bedrock, cut, treeCut } from './cutaway';
 import { treeMat } from './tree';
 import { Felling } from './felling';
-import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setQuality, useConfig, type QualityKey } from './config';
+import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setPicture, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
 import { CraftPart, CraftPiece, VehiclePiece } from './placed';
 import { sunOnGrass } from './grass';
@@ -13,6 +13,9 @@ import { BREEZE, Weather, airLight, windOf } from './weather';
 import { Fires, fireAir } from './fire';
 import { RulePlay } from './ruleplay';
 import { Gallery } from './gallery';
+import { DEMO, Demo } from './demo';
+import { SUBURB_LEVEL, sampleOf } from './suburb';
+import { warmUp } from './warm';
 import { CAMERA, DEFAULT_LEVEL, parseLevel, type LevelData, type LightingDef, type WeatherDef } from './leveldata';
 import { Editor } from './editor/editor';
 import { Effects } from './effects';
@@ -96,7 +99,7 @@ const guns = GUNS.map((spec) => new Gun(spec));
 let slot = 0;
 let drawDelay = 0; // s until a freshly drawn gun can fire
 const motor = new Motor(level);
-const net = new Net();
+const net = new Net(DEMO);
 const follow = new Follow(level);
 
 let player = new Character(net.color);
@@ -332,10 +335,10 @@ function* shedding(all = false): Generator<Shedding> {
   for (const t of level.scenery.trees) if (t.look && (all || t.look.falls) && t.alive) yield t.sheds(t.look);
 }
 
-function resetLevel() {
+function resetLevel(whole = false) { // whole: nothing broke since it was made
   leaves.clear();
   clearJolts();
-  level.reset();
+  if (!whole) level.reset();
   projectiles.clear();
   effects.clear();
   felling.clear();
@@ -346,6 +349,7 @@ function resetLevel() {
   buildBars();
   hangSoftBoxes(); // relights the fires
   rules.start(mode === 'test');
+  demo?.again();
 }
 
 /** Enter: with rules, players go back to their spawns, or they would start the last ones again. */
@@ -610,7 +614,7 @@ function setView() {
   camOffset.set(0, Math.sin(a), Math.cos(a)).multiplyScalar(dist);
   const behind = follow.on && !edit;
   camera.fov = behind ? FOLLOW.fov : edit ? CAMERA.fov[0] : fov;
-  camera.far = behind ? FOLLOW.fog[1] + 2 : 200;
+  camera.far = behind ? FOLLOW.fog[1] + 2 : 200; // the editor sets its own
   camera.updateProjectionMatrix();
   if (behind) {
     [fog.near, fog.far] = FOLLOW.fog;
@@ -628,8 +632,8 @@ function startLevel(data: LevelData) {
   follow.on = level.data.camera.behind;
   showLook();
   setView();
-  if (mode !== 'edit') level.rehearse();
-  resetLevel();
+  const tried = mode !== 'edit' && level.rehearse();
+  resetLevel(!tried);
 }
 
 /** Plays a level online: everyone in co-op gets it instead of what they play now. */
@@ -720,6 +724,7 @@ editBtn.addEventListener('click', () => {
 addEventListener('keydown', (e) => {
   if (e.code !== 'F2' || e.repeat) return;
   e.preventDefault();
+  if (DEMO) return;
   if (mode === 'edit') editor.play();
   else openEditor();
 });
@@ -786,7 +791,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyF') toggleTorch();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyV') switchView();
-  if (e.code === 'KeyL' && !e.ctrlKey) return openLevels();
+  if (e.code === 'KeyL' && !e.ctrlKey && !DEMO) return openLevels();
   if (e.code === 'KeyZ') rules.live = !rules.live;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit) selectWeapon(Number(digit[1]) - 1);
@@ -799,7 +804,7 @@ const qualityBtn = document.getElementById('quality') as HTMLButtonElement;
 qualityBtn.addEventListener('click', () => {
   qualityBtn.blur();
   const all = Object.keys(QUALITIES) as QualityKey[];
-  setQuality(all[(all.indexOf(MINE.quality) + 1) % all.length]);
+  setPicture({ quality: all[(all.indexOf(MINE.quality) + 1) % all.length] });
   qualityBtn.textContent = `Quality: ${QUALITIES[MINE.quality]}`; // and soon what Auto chose
 });
 // In full screen, Chrome and Edge let a page have Ctrl+W, Ctrl+1 and so on, if its address is localhost or https
@@ -1242,6 +1247,16 @@ function updateHud(dt: number) {
 }
 let fpsAcc = 0, fpsFrames = 0;
 
+// ---------- the demo ----------
+const demo = DEMO ? new Demo({
+  act: (p) => rules.run({ t: 'act', p }, true),
+  weather: (w) => (level.weather = w),
+  softBoxes: () => softBoxes.length,
+  view: setView,
+  play: () => follow.on && grabMouse(),
+  free: () => document.pointerLockElement && document.exitPointerLock(),
+}) : null;
+
 // ---------- main loop ----------
 setView();
 showLook();
@@ -1319,7 +1334,10 @@ function drawEditor(dt: number) {
 
 function frame(now: number) {
   requestAnimationFrame(frame);
-  quality.frame(now);
+  quality.frame(now, !demo?.waiting);
+  draw();
+}
+function draw() {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (mode === 'edit') {
     if (editor.modeler.isOpen) { // a page of its own over all this
@@ -1499,11 +1517,11 @@ function frame(now: number) {
   camera.updateMatrixWorld();
   recoil.apply(dt, flat);
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
-  const light = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6);
+  const lit = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6), light = demo?.tune(lit) ?? lit, lamps = demo?.street(level.scenery.lamps, dt) ?? level.scenery.lamps;
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   sunOnGrass(light);
-  lighting.update(dt, light, [...torches, ...softBoxes.filter((b) => b.power > 0), ...level.scenery.lamps, ...fires.lights], level.panels, camFocus, shadowReach);
+  lighting.update(dt, light, [...torches, ...(demo ? softBoxes : softBoxes.filter((b) => b.power > 0)), ...lamps, ...fires.lights], level.panels, camFocus, shadowReach);
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass * LOOK.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
@@ -1537,7 +1555,31 @@ function frame(now: number) {
 }
 {
   const q = new URLSearchParams(location.search);
-  if (q.has('edit') || q.has('config')) openEditor();
-  if (q.has('config')) editor.configurator.open();
+  if (!DEMO && (q.has('edit') || q.has('config'))) openEditor();
+  if (!DEMO && q.has('config')) editor.configurator.open();
 }
-requestAnimationFrame(frame);
+if (demo) setTimeout(async () => { // what it says is on the screen by then
+  const shaders = warmUp(renderer, () => {
+    startLevel(sampleOf(SUBURB_LEVEL));
+    respawn(level.spawnPoint(0));
+    demo.rehearse(draw);
+    holes.hurry = true;
+    draw();
+  });
+  startLevel(SUBURB_LEVEL);
+  await shaders.ready();
+  stillShadows.forget();
+  respawn(level.spawnPoint(0));
+  requestAnimationFrame(frame);
+  // the first pictures are slow, as the graphics card gets ready: play begins once they come evenly, or after a while
+  const { details } = level.scenery, from = performance.now();
+  let last = from, even = 0;
+  const wait = (now: number) => {
+    even = details.prepare(performance.now() + 30) && holes.done && now - last < 40 ? even + 1 : 0;
+    last = now;
+    if (even < 30 && now - from < 6000) requestAnimationFrame(wait);
+    else demo.ready();
+  };
+  requestAnimationFrame(wait);
+}, 60);
+else requestAnimationFrame(frame);

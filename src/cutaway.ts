@@ -106,6 +106,10 @@ export class Holes {
   private twins: THREE.Material[] = []; // materials that keep these shaders
   private calm = 0;
   private waits = 0;
+  /** Make the shaders at once. */
+  hurry = false;
+  /** They are there. */
+  done = false;
 
   constructor(private readonly renderer: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private readonly camera: THREE.Camera) {}
 
@@ -114,9 +118,9 @@ export class Holes {
     const wanted = cut.r.value > 0 || treeCut.r.value > 0;
     this.waits = this.ready !== lights && wanted ? this.waits + dt : 0;
     if (this.waits > 2) this.ready = lights;
-    const done = this.ready === lights;
+    const done = (this.done = this.ready === lights);
     this.calm = done || this.busy ? 0 : this.calm + dt;
-    if (!done && !this.busy && (wanted || this.calm > 1.5)) this.prepare(lights, target);
+    if (!done && !this.busy && (wanted || this.hurry || this.calm > 1.5)) this.prepare(lights, target);
     // once open they stay open: other lights stop the game for all shaders anyway
     if (!done && !cut.open) cut.r.value = cut.cap.value = 0;
     if (!done && !treeCut.open) treeCut.r.value = 0;

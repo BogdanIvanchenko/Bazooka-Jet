@@ -72,11 +72,12 @@ export function layPaths(paths: PathDef[], h: Float32Array, gaps: Map<number, Ga
     const x0 = index(Math.min(...xs) - reach), z0 = index(Math.min(...zs) - reach), w = index(Math.max(...xs) + reach) - x0 + 1, d = index(Math.max(...zs) + reach) - z0 + 1;
     const near = new Float32Array(w * d).fill(Infinity), nearest = new Uint16Array(w * d), sum = new Float32Array(w * d), part = new Float32Array(w * d), f = new Float32Array(w * d);
     line.forEach(([x, z], i) => {
-      for (let iz = index(z - reach); iz <= index(z + reach); iz++)
-        for (let ix = index(x - reach); ix <= index(x + reach); ix++) {
-          const q = ((ix + 0.5) / res - half - x) ** 2 + ((iz + 0.5) / res - half - z) ** 2;
+      const ax = index(x - reach), bx = index(x + reach), bz = index(z + reach);
+      for (let iz = index(z - reach); iz <= bz; iz++)
+        for (let ix = ax; ix <= bx; ix++) {
+          const dx = (ix + 0.5) / res - half - x, dz = (iz + 0.5) / res - half - z, q = dx * dx + dz * dz;
           if (q >= reach * reach) continue;
-          const o = ix - x0 + w * (iz - z0), k = (1 - q / (reach * reach)) ** 3; // the nearest places count most
+          const o = ix - x0 + w * (iz - z0), e = 1 - q / (reach * reach), k = e * e * e; // the nearest places count most
           if (q < near[o]) {
             near[o] = q;
             nearest[o] = i;

@@ -18,10 +18,13 @@ export interface FlatStroke {
 export type SculptDef = Record<string, string>;
 
 const STEP = 0.25; // metres between samples, whatever the voxel size
-const HALF = 40; // covers the largest arena
+const HALF = 152; // covers the largest arena
 const N = (2 * HALF) / STEP;
 const TILE = 16;
 const TILES = N / TILE;
+/** Levels were 80 m wide at most, and files still count from the corner of that. How far it is from the corner here, metres. */
+export const CORNER = HALF - 40;
+const FIRST = CORNER / STEP / TILE; // the same in tiles
 const LIMIT = GROUND_MAX - GROUND_MIN;
 let versions = 0;
 
@@ -52,9 +55,9 @@ export class Sculpt {
   static decode(def: SculptDef): Sculpt {
     const s = new Sculpt();
     for (const [key, data] of Object.entries(def)) {
-      const m = /^(\d{1,2}),(\d{1,2})$/.exec(key);
-      const tx = Number(m?.[1]), tz = Number(m?.[2]);
-      if (!m || tx >= TILES || tz >= TILES) throw new Error(`terrain.sculpt has an unknown tile “${key.slice(0, 20)}”`);
+      const m = /^(-?\d{1,2}),(-?\d{1,2})$/.exec(key);
+      const tx = Number(m?.[1]) + FIRST, tz = Number(m?.[2]) + FIRST;
+      if (!m || tx < 0 || tz < 0 || tx >= TILES || tz >= TILES) throw new Error(`terrain.sculpt has an unknown tile “${key.slice(0, 20)}”`);
       let bytes = '';
       try {
         bytes = atob(data);
@@ -85,7 +88,7 @@ export class Sculpt {
           bytes += String.fromCharCode(mm & 255, (mm >> 8) & 255);
           more += String.fromCharCode(mm & 255, (mm >> 8) & 255, (mm >> 16) & 255);
         }
-        if (used) out[`${tx},${tz}`] = btoa(wide ? more : bytes);
+        if (used) out[`${tx - FIRST},${tz - FIRST}`] = btoa(wide ? more : bytes);
       }
     return out;
   }

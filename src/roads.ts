@@ -44,26 +44,32 @@ function raster(r: RoadDef): Raster {
   let out = rasters.get(k);
   if (out) return out;
   const line = sampleCurve(r.points, 0.5), half = (r.lanes * r.lane) / 2, all = roadWidth(r) / 2, R = all + V;
-  const best = new Map<number, { d: number; s: number; u: number }>();
+  const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]), low = (v: number[]) => Math.floor((Math.min(...v) - R) * ROAD_RES), high = (v: number[]) => Math.ceil((Math.max(...v) + R) * ROAD_RES);
+  const x0 = low(xs), z0 = low(zs), wd = high(xs) - x0 + 1, near = new Float64Array(wd * (high(zs) - z0 + 1)).fill(Infinity), side = new Float64Array(near.length), way = new Float64Array(near.length); // for each place: how far off the middle, on which side, how far along
+  // cut off straight at both ends
+  const behind = ([ax, az]: Pt, [bx, bz]: Pt) => (x: number, z: number) => Math.hypot(x - ax, z - az) <= R && (x - ax) * (bx - ax) + (z - az) * (bz - az) < 0;
+  const last = line.length - 1, before = behind(line[0], line[1]), after = behind(line[last], line[last - 1]);
   let u0 = 0;
   for (let i = 1; i < line.length; i++) {
     const [ax, az] = line[i - 1], [bx, bz] = line[i], len = Math.hypot(bx - ax, bz - az);
     if (len < 1e-6) continue;
     const dx = (bx - ax) / len, dz = (bz - az) / len, lo = (p: number, q: number) => Math.floor((Math.min(p, q) - R) * ROAD_RES), hi = (p: number, q: number) => Math.ceil((Math.max(p, q) + R) * ROAD_RES);
-    for (let z = lo(az, bz); z <= hi(az, bz); z++) for (let x = lo(ax, bx); x <= hi(ax, bx); x++) {
+    const x1 = hi(ax, bx), z1 = hi(az, bz);
+    for (let z = lo(az, bz); z <= z1; z++) for (let x = lo(ax, bx); x <= x1; x++) {
       const px = (x + 0.5) * V - ax, pz = (z + 0.5) * V - az, along = px * dx + pz * dz;
-      if ((i === 1 && along < 0) || (i === line.length - 1 && along > len)) continue; // cut off straight at both ends
-      const t = Math.min(len, Math.max(0, along)), d = Math.hypot(px - t * dx, pz - t * dz);
-      if (d > all) continue;
-      const q = key(x, z), b = best.get(q);
-      if (!b || d < b.d) best.set(q, { d, s: d * Math.sign(px * dz - pz * dx || 1), u: u0 + t });
+      const t = Math.min(len, Math.max(0, along)), ex = px - t * dx, ez = pz - t * dz, d = Math.sqrt(ex * ex + ez * ez), o = x - x0 + wd * (z - z0);
+      if (d > all || d >= near[o] || (u0 < R && before(px + ax, pz + az)) || (i > last - 2 * R - 2 && after(px + ax, pz + az))) continue;
+      near[o] = d;
+      side[o] = d * Math.sign(px * dz - pz * dx || 1);
+      way[o] = u0 + t;
     }
     u0 += len;
   }
   out = new Map();
   const wide = V * 0.51, solid = r.lanes >= 4 && r.lanes % 2 === 0;
-  for (const [q, { s, u }] of best) {
-    const a = Math.abs(s);
+  for (let o = 0; o < near.length; o++) {
+    if (near[o] === Infinity) continue;
+    const q = key(x0 + (o % wd), z0 + Math.floor(o / wd)), s = side[o], u = way[o], a = Math.abs(s);
     if (a > half) {
       out.set(q, a < half + V * 1.5 ? KERB : WALK);
       continue;

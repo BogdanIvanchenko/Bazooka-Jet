@@ -27,7 +27,7 @@ export interface HouseDef extends HouseLook {
   hp: number; // damage a cubic metre of it takes
 }
 
-export const HOUSE = { w: [5, 20], d: [5, 20], h: [2.6, 6], rooms: [1, 8], hp: [5, 2000], voxels: [0.1, 0.125, 0.167], seeds: 999, most: 24, deep: 3 } as const;
+export const HOUSE = { w: [5, 20], d: [5, 20], h: [2.6, 6], rooms: [1, 8], hp: [5, 2000], voxels: [0.1, 0.125, 0.167], seeds: 999, most: 80, deep: 3 } as const;
 const START: Record<HouseType, Pick<HouseDef, 'w' | 'd' | 'h' | 'rooms' | 'color' | 'color2' | 'color3'>> = {
   bungalow: { w: 10, d: 11, h: 2.8, rooms: 5, color: '#7f8a68', color2: '#ece4d0', color3: '#5b4a40' },
   spanish: { w: 11, d: 10, h: 3, rooms: 5, color: '#efe5d3', color2: '#6b4429', color3: '#b4573a' },

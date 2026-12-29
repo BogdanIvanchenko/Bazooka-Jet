@@ -569,7 +569,7 @@ export class Lighting {
       ...this.assign(dt, now.filter((b) => b.lantern && !b.plain), focus, this.lanternSlots, LANTERN_POOL, SHADOW_BOXES),
       ...now.filter((b) => b.plain),
     ]);
-    for (const b of now) lampMap.add([...this.numbers(b, 0).v, ...forAir(b)], !rest.has(b), !!b.beam);
+    for (const b of now) if (b.power > 0) lampMap.add([...this.numbers(b, 0).v, ...forAir(b)], !rest.has(b), !!b.beam);
     const X = new THREE.Vector3();
     for (const { at, out, half, light: c, reach: far } of panels) {
       X.crossVectors(out, UP).multiplyScalar(half.x);

@@ -292,6 +292,22 @@ export class Details {
     else if (this.job) this.work(now);
   }
 
+  /** Makes the simpler versions of everything ahead of time, until then (performance.now()). True once all are there. */
+  prepare(until: number): boolean {
+    for (const i of this.items) {
+      const { p } = i;
+      if (i.made || p.changes || !p.alive || p.wait === Infinity) continue;
+      if (performance.now() > until) return false;
+      if (!p.simple) {
+        const maker = new Maker(p.fine());
+        while (!maker.work(Infinity));
+        p.simple = maker.made.map((g) => p.dress(g));
+      }
+      this.give(i, p.simple, false, 0);
+    }
+    return true;
+  }
+
   private wish(px: number, level: number): number {
     const far = LOOK.far, two = far / 2;
     if (level === 2) return px < two * BACK ? 2 : px < far * BACK ? 1 : 0;

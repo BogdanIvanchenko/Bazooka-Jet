@@ -2,7 +2,7 @@ import { bridgeAt, type BridgeDef } from './bridges';
 import { addGap, fillGap, type Gaps } from './caves';
 import { layGround, type GroundDef } from './ground';
 import { layPaths, type PathDef } from './paths';
-import { GROUND_MAX, GROUND_MIN, Sculpt } from './sculpt';
+import { CORNER, GROUND_MAX, GROUND_MIN, Sculpt } from './sculpt';
 
 /**
  * Paths and bridges can become part of the sculpted ground. What is under a baked bridge is kept as
@@ -10,6 +10,7 @@ import { GROUND_MAX, GROUND_MIN, Sculpt } from './sculpt';
  * ground's material are left out (`calm`, 0–1), as they were on the path or bridge.
  */
 const N = Sculpt.ARENA * Sculpt.RES;
+const FIRST = CORNER * Sculpt.RES; // files count columns from there, see CORNER
 const KEEP = 4;
 const COARSE = 64;
 
@@ -26,7 +27,7 @@ export function encodeAir(air: Map<number, Gaps>): string {
       else q.push(lo, hi);
     }
     const high = q.length > 0 && q[q.length - 1] > 32767;
-    if (q.length) v.push(i % N, Math.floor(i / N), q.length / 2 + (high ? COARSE : 0), ...(high ? q.map((y) => Math.round(y / 5)) : q));
+    if (q.length) v.push((i % N) - FIRST, Math.floor(i / N) - FIRST, q.length / 2 + (high ? COARSE : 0), ...(high ? q.map((y) => Math.round(y / 5)) : q));
   }
   let s = '';
   for (const q of v) s += String.fromCharCode(q & 255, (q >> 8) & 255);
@@ -41,7 +42,7 @@ export function decodeAir(s: string): Map<number, Gaps> {
   const bytes = atob(s), at = (k: number) => ((bytes.charCodeAt(2 * k) | (bytes.charCodeAt(2 * k + 1) << 8)) << 16) >> 16, m = bytes.length / 2;
   out = new Map();
   for (let k = 0; k < m; ) {
-    const x = at(k), z = at(k + 1), high = at(k + 2) >= COARSE, n = at(k + 2) - (high ? COARSE : 0), g: Gaps = [];
+    const x = at(k) + FIRST, z = at(k + 1) + FIRST, high = at(k + 2) >= COARSE, n = at(k + 2) - (high ? COARSE : 0), g: Gaps = [];
     if (!(x >= 0 && z >= 0 && x < N && z < N && n > 0 && n < 20 && k + 3 + 2 * n <= m)) throw new Error('terrain.air is damaged');
     for (let j = 0; j < 2 * n; j++) {
       const y = at(k + 3 + j) / (high ? 200 : 1000);

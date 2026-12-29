@@ -83,10 +83,11 @@ export class Net {
   private url: string;
   private retry = 0;
 
-  constructor() {
+  /** `off`: never looks for others. */
+  constructor(off = false) {
     const q = new URLSearchParams(location.search).get('server');
     this.url = q ?? `ws://${location.hostname || 'localhost'}:8787`;
-    this.connect();
+    if (!off) this.connect();
   }
 
   private ahead = 0; // how far the clock of the server is ahead of the one here, ms

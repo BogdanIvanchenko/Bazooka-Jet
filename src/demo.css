@@ -1,0 +1,24 @@
+.demo #edit-btn, .demo #levels-btn, .demo #net { display: none; }
+#demo-moods { display: flex; gap: 6px; margin-top: 6px; }
+#demo-moods button.active { border-color: #ff9a3c; background: rgba(255, 154, 60, 0.18); }
+#demo-settings { top: 62px; right: 14px; width: 320px; pointer-events: auto; background: rgba(12, 14, 18, 0.88); }
+#demo-settings[hidden] { display: none; }
+#demo-settings label { display: grid; grid-template-columns: 1fr 150px; align-items: center; gap: 10px; min-height: 30px; }
+#demo-settings label > div { display: flex; align-items: center; gap: 8px; }
+#demo-settings input[type='range'] { flex: 1; min-width: 0; accent-color: #ff9a3c; }
+#demo-settings input[type='checkbox'] { justify-self: start; width: 16px; height: 16px; accent-color: #ff9a3c; }
+#demo-settings output { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+#demo-settings select { font: inherit; padding: 3px 6px; color: #e6e9ee; background: #23262d; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 4px; }
+#demo-settings button, #demo-moods button, .demo #full-btn, .demo #top-left > button, #demo-cover button {
+  pointer-events: auto; cursor: pointer; margin: 0; padding: 4px 11px; font: inherit; color: #e6e9ee; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px;
+}
+#demo-settings button:hover, #demo-moods button:hover, .demo #top-left > button:hover { border-color: #ff9a3c; }
+.demo #top-left > button { margin: 8px 6px 0 0; }
+#demo-settings button.primary, #demo-cover button.primary { color: #17120c; font-weight: 700; background: #ff9a3c; border-color: #ff9a3c; }
+#demo-settings :focus-visible, #demo-moods :focus-visible, #demo-cover :focus-visible { outline: 2px solid #5ab8ff; outline-offset: 1px; }
+#demo-cover { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 20px; text-align: center; color: #e6e9ee; background: #14171c; }
+#demo-cover h1, #demo-cover p { margin: 0; }
+#demo-cover h1 { font-size: 34px; }
+#demo-cover p { max-width: 520px; font-size: 16px; color: #b8bec8; }
+#demo-cover button.primary { margin: 8px 0; padding: 10px 44px; font-size: 18px; }
+#demo-cover small { color: #8f97a3; }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { paintColor, paintNoise, type TextureDef } from './paint';
-import { brushWeight, GROUND_MAX, GROUND_MIN, type Brush } from './sculpt';
+import { brushWeight, CORNER, GROUND_MAX, GROUND_MIN, type Brush } from './sculpt';
 import { hash3 } from './voxel';
 
 /**
@@ -13,16 +13,30 @@ import { hash3 } from './voxel';
  */
 export interface CoatDef {
   paints: (string | TextureDef | null)[]; // plain colours or textures; paint number i + 1. null: free
-  at: Record<string, string>; // block (base 36) → its different voxels, and which is where; base64
+  at: Record<string, string>; // block, see nameOf() → its different voxels, and which is where; base64
 }
 
 const CELL = 0.25, B = 8, VOXELS = B ** 3;
-const HALF = 40, NX = (2 * HALF) / CELL / B, NY = (GROUND_MAX - GROUND_MIN) / CELL / B; // blocks each way
+const HALF = 152, NX = (2 * HALF) / CELL / B, NY = (GROUND_MAX - GROUND_MIN) / CELL / B; // blocks each way
 const BLOCKS = NX * NY * NX;
 const SIDE = 128, LAYER = SIDE * SIDE;
-const HEAD = 3 * LAYER, PAINTS = 63, PAINT = 20; // numbers for each paint
+const PAINTS = 63, PAINT = 20; // numbers for each paint
+const HEAD = Math.ceil((BLOCKS + (PAINTS + 1) * PAINT) / LAYER) * LAYER;
 const MOST = 8192; // blocks: 256 layers is what every graphics card can do
 const FULL = 16;
+
+// A block's name in a file: its number in a level of 80 m, as they were at most, and outside of that where it is, counted from there.
+const OLD = 40, FIRST = CORNER / CELL / B;
+function nameOf(block: number): string {
+  const x = (block % NX) - FIRST, y = Math.floor(block / NX) % NY, z = Math.floor(block / NX / NY) - FIRST;
+  return x >= 0 && z >= 0 && x < OLD && z < OLD ? (x + OLD * (y + NY * z)).toString(36) : [x, y, z].join();
+}
+/** Its number here, or -1. */
+function blockOf(name: string): number {
+  const at = name.split(',').map(Number), old = parseInt(name, 36);
+  const [x, y, z] = at.length === 3 ? at : [old % OLD, Math.floor(old / OLD) % NY, Math.floor(old / OLD / NY)], block = x + FIRST + NX * (y + NY * (z + FIRST));
+  return block >= 0 && block < BLOCKS && nameOf(block) === name ? block : -1;
+}
 
 const share = (v: number, k: number) => (k === 1 ? (v >> 18) & 31 : k === 2 ? (v >> 23) & 31 : FULL - ((v >> 18) & 31) - ((v >> 23) & 31));
 const paintOf = (v: number, k: number) => (v >> (6 * k)) & 63;
@@ -281,7 +295,7 @@ export class Coat {
     for (const block of [...this.blocks.keys()].sort((a, b) => a - b)) {
       let text = this.texts.get(block);
       if (text === undefined) this.texts.set(block, (text = pack(this.data, HEAD + this.blocks.get(block)! * VOXELS)));
-      at[block.toString(36)] = text;
+      at[nameOf(block)] = text;
     }
     return { paints: structuredClone(this.paints), at };
   }
@@ -293,8 +307,8 @@ export class Coat {
     if (def.paints.length > PAINTS) throw new Error(`terrain.coat has more than ${PAINTS} paints`);
     def.paints.forEach((p, i) => (p ? s.setPaint(i, structuredClone(p)) : (s.paints[i] = null)));
     for (const [key, text] of Object.entries(def.at)) {
-      const block = parseInt(key, 36);
-      if (!(block >= 0 && block < BLOCKS) || block.toString(36) !== key) throw new Error(`terrain.coat has an unknown block “${key.slice(0, 20)}”`);
+      const block = blockOf(key);
+      if (block < 0) throw new Error(`terrain.coat has an unknown block “${key.slice(0, 20)}”`);
       const o = s.slotOf(block);
       if (o < 0) throw new Error('terrain.coat is too large');
       if (!unpack(text, s.data, o, s.paints)) throw new Error(`terrain.coat block ${key} is damaged`);

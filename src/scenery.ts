@@ -415,14 +415,14 @@ export class Scenery {
         last = { piece, ends };
       }
     });
+    const clear = [...d.vehicles.map(clearOfVehicle), ...d.crafts.map((s) => clearOfCraft(models.get(s.model)!, s))];
     /** Is there room for something r metres around? */
     const free = (x: number, z: number, r: number) =>
       !d.walls.some((w) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r)
       && !d.targets.some((t) => Math.hypot(x - t.x, z - t.z) < 0.7 + r)
       && !d.trees.some((t) => Math.hypot(x - t.x, z - t.z) < t.trunk * 0.7 + r)
       && !d.houses.some((h) => !clearOfHouse(h, x, z, r))
-      && !d.vehicles.some((v) => !clearOfVehicle(v, x, z, r))
-      && !d.crafts.some((s) => !clearOfCraft(models.get(s.model)!, s, x, z, r))
+      && clear.every((is) => is(x, z, r))
       && !posts.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + r)
       && !(terrain.road && [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => terrain.road!.at(x + a, z + b) > -Infinity))
       && !along.some(({ t, pts }) => pts.some((q) => Math.abs(q[0] - x) < t + r + 0.2 && Math.hypot(q[0] - x, q[1] - z) < t + r));

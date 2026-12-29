@@ -79,6 +79,11 @@ export class StillShadows {
     };
   }
 
+  /** Everything is drawn anew. */
+  forget() {
+    for (const k of this.lights.values()) Object.assign(k, { good: false, trees: 0, key: [] });
+  }
+
   private update(lights: Lamp[], camera: THREE.Camera) {
     const now = performance.now();
     this.watch(now, camera);

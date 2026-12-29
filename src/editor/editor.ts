@@ -48,6 +48,7 @@ import { ROAD, defaultRoad, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
 import { newId as newLevelId, shelf } from '../shelf';
 import type { Chosen } from '../gallery';
+import { DEMO } from '../demo';
 import { Outlines, craftPictures, designPictures, disposeObject, makeGhost, makeObject, panelsOf, pieceOf, placeObject, thumbnails } from './view';
 
 const STORE = 'voxel-shooter.editor.level';
@@ -1197,7 +1198,7 @@ export class Editor {
       // keep the floor point under the mouse where it is
       this.mouse.set(e.clientX, e.clientY);
       const before = this.floorPoint();
-      this.dist = clamp(this.dist * Math.exp(clamp(e.deltaY, -200, 200) * 0.0012), 4, 130);
+      this.dist = clamp(this.dist * Math.exp(clamp(e.deltaY, -200, 200) * 0.0012), 4, this.farthest);
       if (e.deltaY < 0) this.climb(0.2);
       this.applyCamera();
       const after = this.floorPoint();
@@ -2841,7 +2842,7 @@ export class Editor {
     if (!items.length) b.set(new THREE.Vector3(-this.set.arena / 2, 0, -this.set.arena / 2), new THREE.Vector3(this.set.arena / 2, 0, this.set.arena / 2));
     for (const i of items) b.union(itemBox(i));
     b.getCenter(this.focus).setY(items.length ? Math.max(0, b.min.y) : 0);
-    this.dist = clamp(b.getSize(new THREE.Vector3()).length() * (items.length ? 1.6 : 0.9), 10, 130);
+    this.dist = clamp(b.getSize(new THREE.Vector3()).length() * (items.length ? 1.6 : 0.9), 10, this.farthest);
   }
 
   private moveFocus(d: THREE.Vector3) {
@@ -2856,7 +2857,17 @@ export class Editor {
     this.focus.y += (Math.max(0, this.host.level.terrain.at(this.focus.x, this.focus.z)) - this.focus.y) * part;
   }
 
+  /** How far away the camera can be, metres: from there one sees all of the level. */
+  private get farthest() {
+    return Math.max(130, this.set.arena * 1.3);
+  }
+
   private applyCamera() {
+    const far = 200 + 1.7 * this.set.arena;
+    if (this.host.camera.far !== far) {
+      this.host.camera.far = far;
+      this.host.camera.updateProjectionMatrix();
+    }
     const cam = this.host.camera, as = performance.now() < this.viewUntil ? this.set.camera : null; // as players see it
     const p = THREE.MathUtils.degToRad(as?.angle ?? this.pitch), yaw = as ? 0 : this.yaw, fov = as?.fov ?? CAMERA.fov[0];
     cam.position.set(Math.sin(yaw) * Math.cos(p), Math.sin(p), Math.cos(yaw) * Math.cos(p)).multiplyScalar(as?.dist ?? this.dist).add(this.focus);
@@ -4246,7 +4257,7 @@ export class Editor {
     this.file.hidden = true;
     this.file.addEventListener('change', () => void this.importFile());
 
-    const pics = thumbnails(PRESETS.map((p) => p.make()));
+    const pics = DEMO ? [] : thumbnails(PRESETS.map((p) => p.make()));
     PRESETS.forEach((p, i) => this.pictures.set(p.label === 'Wall' ? 'Walls' : p.label === 'Door' ? 'Doors' : p.label, pics[i]));
     PRESETS.forEach((p, i) => {
       const b = this.button('', () => this.setPreset(this.preset === p ? null : p), `Place: ${p.label}${p.key && ` (${p.key})`}`);
