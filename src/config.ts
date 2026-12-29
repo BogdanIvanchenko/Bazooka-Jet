@@ -14,14 +14,15 @@ export interface ItemDef { key: string; label: string; note?: string; fields: Fi
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number }
-export interface RoleConfig { name: string; hp: number; armor: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; sprintSway: number; climb: ClimbKey; over: number; up: number }
+export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; water: number; climb: ClimbKey; over: number; up: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; radius: number; range: number; cooldown: number } };
+  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
+  harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
+  effects: { sound: { volume: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
 }
 /** What makes characters climb. */
 export const CLIMBS = { key: 'With Space', off: 'Never' };
@@ -42,18 +43,21 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
 const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
-const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, sprintSway: 65, climb: 'key' as const };
+const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, runSway: 55, sprintSway: 65, water: 3, climb: 'key' as const };
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
   num('armor', 'Armor', c.armor, 0, 1000, 5, 'AP'),
-  num('speed', 'Movement speed', c.speed, 2, 12, 0.1, 'm/s', 'Walking'),
-  num('sprint', 'Sprint speed', c.sprint, 1, 2.5, 0.05, '× walking', 'At 2 a sprint is twice as fast as walking. From standing it takes 1.5 s to get there'),
-  num('sprintTime', 'Sprint duration', c.sprintTime, 0.5, 30, 0.5, 's', 'How long one press of Shift lasts'),
+  num('walk', 'Walking speed', c.walk, 0.5, 12, 0.1, 'm/s', 'With W, A, S and D alone. Up to about 2.5 m/s it looks like walking, above that like running'),
+  num('speed', 'Running speed', c.speed, 2, 12, 0.1, 'm/s', 'While Shift is held as well'),
+  num('sprint', 'Sprint speed', c.sprint, 1, 2.5, 0.05, '× running', 'After pressing Shift once more. At 2 a sprint is twice as fast as running. From standing it takes 1.5 s to get there'),
+  num('sprintTime', 'Sprint duration', c.sprintTime, 0.5, 30, 0.5, 's', 'Then the character runs on if Shift is held, else walks'),
   num('sprintReload', 'Sprint reload', c.sprintReload, 0, 60, 0.5, 's', 'Rest after a sprint until the next one. At 0 there is none'),
   num('idle', 'Idle countdown', c.idle, 1, 120, 1, 's', 'After standing still this long, the character looks around, takes aim and checks the magazine, over and over'),
   num('sway', 'Camera sway, walking', c.sway, 0, 100, 1, '%', 'How much the camera moves with the steps. At 0 it stays still'),
+  num('runSway', 'Camera sway, running', c.runSway, 0, 100, 1, '%', 'The same while running'),
   num('sprintSway', 'Camera sway, sprinting', c.sprintSway, 0, 100, 1, '%', 'The same in a sprint'),
+  num('water', 'Jump into water from', c.water, 0, 6, 0.5, 'm', 'Space this close to water in the open, looking or going there, jumps into it: head first where it is deep. At 0 Space always jumps as usual'),
   { key: 'climb', label: 'Climbing', kind: 'choice', start: c.climb, options: CLIMBS, hint: 'Space right in front of an obstacle climbs it, elsewhere it jumps. What is higher than about 2 m can’t be climbed. Never: Space always jumps' },
   num('over', 'Speed, climbing over', c.over, 25, 300, 5, '%', 'Things about half as high as a character, 0.4 to 1.3 m: walls, sills, cover'),
   num('up', 'Speed, climbing up', c.up, 25, 300, 5, '%', 'Things about as high as a character, 1.3 to 2 m. He hangs the weapon on his back and pulls himself up'),
@@ -64,8 +68,13 @@ export const SECTIONS: SectionDef[] = [
     gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 78, recoil: 40, magazine: 30, reload: 1 }),
     gun('pistol', 'Pistol', { damage: 20, rpm: 200, range: 40, accuracy: 100, recoil: 70, magazine: 8, reload: 1 }),
     { key: 'grenade', label: 'Grenade', fields: [
-      num('damage', 'Damage', 400, 10, 5000, 10, 'HP', 'In the middle of the blast; a quarter of it at the edge'),
-      num('radius', 'Blast radius', 2.6, 0.5, 6, 0.1, 'm'),
+      num('damage', 'Range 1: damage', 400, 10, 5000, 10, 'HP', 'The centre of the explosion, with the biggest damage'),
+      num('near', 'Range 1: up to', 1, 0.2, 12, 0.1, 'm', 'From the explosion to the closest side of an object'),
+      num('damage2', 'Range 2: damage', 200, 0, 5000, 10, 'HP', 'Never more than in range 1'),
+      num('mid', 'Range 2: up to', 2, 0.2, 12, 0.1, 'm'),
+      num('damage3', 'Range 3: damage', 100, 0, 5000, 10, 'HP', 'Never more than in range 2. Further away, nothing loses health'),
+      num('far', 'Range 3: up to', 3, 0.2, 12, 0.1, 'm', 'While you aim a grenade, three circles on the ground show the ranges'),
+      num('radius', 'Blast radius', 2.6, 0.5, 6, 0.1, 'm', 'Size of the explosion and of the holes it tears into ground, walls and trees'),
       num('range', 'Throwing range', 18, 3, 40, 1, 'm'),
       num('cooldown', 'Cooldown', 40, 0, 120, 1, 's', 'Until the next one can be thrown'),
     ] },
@@ -90,12 +99,30 @@ export const SECTIONS: SectionDef[] = [
       num('trunk', 'Trunk strength', 100, 5, 2000, 5, 'HP', 'Damage a trunk 40 cm thick takes in one place before it breaks. Thicker ones take more'),
       num('wind', 'Reaction to wind', 100, 0, 300, 5, '%', 'How strongly all trees sway and rustle. Each tree also has its own Sway in the editor, and the weather sets the wind')]),
   ] },
-  { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Nothing hurts players yet, so health and armor are only shown for now.', items: [
-    role('assault', { name: 'Assault', hp: 100, armor: 50, speed: 6, over: 100, up: 100, ...SAME }, 'All-rounder'),
-    role('heavy', { name: 'Heavy', hp: 150, armor: 100, speed: 5, over: 80, up: 75, ...SAME }, 'Slow and tough'),
-    role('scout', { name: 'Scout', hp: 80, armor: 25, speed: 7.2, over: 125, up: 125, ...SAME }, 'Fast and light'),
+  { key: 'characters', label: 'Characters', note: 'Players choose a role in the game with C. Falls and fire take health, see Damage to players. Armor doesn’t help against them and is only shown for now.', items: [
+    role('assault', { name: 'Assault', hp: 100, armor: 50, walk: 2.5, speed: 6, over: 100, up: 100, ...SAME }, 'All-rounder'),
+    role('heavy', { name: 'Heavy', hp: 150, armor: 100, walk: 2.2, speed: 5, over: 80, up: 75, ...SAME }, 'Slow and tough'),
+    role('scout', { name: 'Scout', hp: 80, armor: 25, walk: 2.8, speed: 7.2, over: 125, up: 125, ...SAME }, 'Fast and light'),
+  ] },
+  { key: 'harm', label: 'Damage to players', note: 'What takes health from characters. How much they have is set under Characters.', items: [
+    { key: 'fall', label: 'Falling', note: 'Counted from the highest point of a jump or fall to where the character lands. Water softens it: from 1 m deep it doesn’t hurt at all.', fields: [
+      num('from', 'Falls hurt from', 3, 0.5, 50, 0.5, 'm', 'Shorter falls are harmless. A normal jump on level ground is a fall of 1.5 m'),
+      num('damage', 'Damage at this height', 15, 0, 500, 1, 'HP'),
+      num('more', 'More for each further metre', 12, 0, 500, 1, 'HP', 'With 15 HP from 3 m and 12 HP a metre, a fall of 5 m takes 39 HP. At 0 all falls hurt the same'),
+    ] },
+    { key: 'fire', label: 'Fire', note: 'Fires of the level. Jumping over a low one is safe.', fields: [
+      num('damage', 'Damage in the fire', 20, 0, 500, 1, 'HP per second', 'While the character touches the flames'),
+      num('after', 'Burns on after leaving it', 3, 0, 30, 0.5, 's', 'So long he is still on fire and loses health. Water puts him out at once. At 0 it ends at the edge of the fire'),
+      num('burn', 'Damage while burning on', 8, 0, 500, 1, 'HP per second'),
+    ] },
+    { key: 'back', label: 'No health left', fields: [
+      num('time', 'Back after', 3, 0.5, 30, 0.5, 's', 'The character falls down, and starts again at the spawn with full health'),
+    ] },
   ] },
   { key: 'effects', label: 'Effects', note: 'How things look and feel. Nothing here changes damage.', items: [
+    { key: 'sound', label: 'Sound', note: 'Shots and explosions. In co-op this setting stays your own.', fields: [
+      num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
+    ] },
     { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
       num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
       { key: 'color', label: 'Colour', kind: 'color', start: '#ffc581' },
@@ -109,6 +136,9 @@ export const SECTIONS: SectionDef[] = [
       num('power', 'Strength', 1.2, 0, 8, 0.1, 'm', 'How far a character right next to the explosion is pushed. It gets less with the distance. At 0 nobody is pushed'),
       num('reach', 'Reach', 10, 1, 40, 0.5, 'm', 'Characters further away than this feel nothing'),
       num('sway', 'Body reaction', 100, 0, 300, 5, '%', 'How much the upper body is thrown back. At 0 it stays upright'),
+      num('near', 'Knock-down distance', 3, 0, 15, 0.5, 'm', 'Characters this close to an explosion are thrown off their feet, and get up again. At 0 nobody is'),
+      num('thrown', 'Thrown back', 5, 0.5, 20, 0.5, 'm', 'How far they are thrown, unless a wall stops them'),
+      num('lie', 'Time on the ground', 0.7, 0.1, 5, 0.1, 's', 'How long they lie there before they get up'),
     ] },
     { key: 'plants', label: 'Plants and explosions', note: 'Grass and trees bend away as the wave reaches them, swing back and calm down.', fields: [
       num('power', 'Strength', 100, 0, 300, 5, '%', 'How far they bend. At 0 plants don’t react. Trees whose Sway is 0 in the level editor stay stiff'),
@@ -157,12 +187,12 @@ export function useConfig(raw: unknown) {
 }
 
 /** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at and how sharp it stays at least (0–1). */
-export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
+export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
 let own = CONFIG; // this player's settings, also while others are in use
 function keepMine() {
   own = structuredClone(CONFIG);
   const { picture } = own.effects;
-  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100 });
+  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100 });
 }
 const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 

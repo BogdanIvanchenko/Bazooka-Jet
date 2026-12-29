@@ -29,6 +29,9 @@ import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
+import { Harm } from './harm';
+import { Sound, type SoundKind } from './sound';
+import type { Dip, Swim, Thrown } from './stunts';
 import { Motor, MOVE, type RamHit } from './motor';
 import { LOOK, Quality } from './quality';
 import { Shockwaves } from './shockwave';
@@ -102,6 +105,13 @@ const guns = GUNS.map((spec) => new Gun(spec));
 let slot = 0;
 let drawDelay = 0; // s until a freshly drawn gun can fire
 const motor = new Motor(level);
+const sound = new Sound();
+/** A sound from a place in the level, as this player hears it. */
+function heard(kind: SoundKind, at: THREE.Vector3, more: { size?: number; who?: string } = {}) {
+  const way = at.clone().sub(player.root.position), far = way.length();
+  sound.play(kind, { far, side: far > 0.1 ? way.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)) / far : 0, ...more });
+}
+const harm: Harm = new Harm(() => CONFIG.characters[ROLES[role]].hp);
 const net = new Net(DEMO);
 const follow = new Follow(level);
 
@@ -125,7 +135,7 @@ const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNa
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, follow, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, harm, sound, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -134,13 +144,17 @@ const pendingExplosions: { t: Bursting; delay: number; w?: number }[] = [];
 const queued = new Set<number>();
 const UP = new THREE.Vector3(0, 1, 0);
 
-/** What a blast hurts: all of its damage in the middle, a quarter at the edge. */
-function blast(c: THREE.Vector3, r: number, damage: number): Pick<ImpactMsg, 'h'> {
+/** What a blast hurts within `r` metres: `damage` tells how much it is that far away. */
+function blast(c: THREE.Vector3, r: number, damage: (d: number) => number): Pick<ImpactMsg, 'h'> {
   return { h: [...level.targets, ...level.scenery.fragile].flatMap((t): [number, number][] => {
     const d = t instanceof VoxelTarget ? t.box.distanceToPoint(c) : t.away(c);
-    return t.alive && d < r ? [[t.id, Math.round(damage * (1 - (0.75 * d) / r))]] : [];
+    const hp = t.alive && d < r ? Math.round(damage(d)) : 0;
+    return hp ? [[t.id, hp]] : [];
   }) };
 }
+/** Of a grenade, in its three ranges. */
+const nadeReach = () => GRENADE.ranges[2].r;
+const nadeDamage = (d: number) => GRENADE.ranges.find((q) => d < q.r)?.damage ?? 0;
 
 /** Applies an impact to everything it reaches. Same result on every client. */
 function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
@@ -181,7 +195,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
       effects.voxelDebris(removed, c.clone().sub(n).setY(c.y - 0.2), 4, 24);
     }
   }
-  if (broke) level.touched(c, m.r * 1.25); // shots at unbreakable ground change nothing
+  if (broke) level.touched(c, Math.max(m.r, m.k === 'g' ? nadeReach() : 0) * 1.25); // shots at unbreakable ground change nothing
   checkExplosions(fx, m.w);
 }
 
@@ -204,22 +218,29 @@ function shakePlants(p: THREE.Vector3, radius: number) {
 let rams: { ch: Character; at: THREE.Vector3; wait: number }[] = [];
 effects.onBlast = (p, radius) => {
   shakePlants(p, radius);
+  heard('blast', p, { size: radius / 2.2 });
   for (const ch of [player, ...[...remotes.values()].map((r) => r.ch)]) {
     const d = middle(ch).distanceTo(p);
-    if (d < CONFIG.effects.push.reach) rams.push({ ch, at: p.clone(), wait: Shockwaves.arrival(d, radius) });
+    const { reach, near } = CONFIG.effects.push;
+    if (d < Math.max(reach, near)) rams.push({ ch, at: p.clone(), wait: Shockwaves.arrival(d, radius) });
   }
 };
 const middle = (ch: Character) => ch.root.position.clone().setY(ch.root.position.y + 0.9);
 /** They push characters away. Every player's computer moves its own one; of the others it only shows how they sway. */
 function updateRams(dt: number) {
-  const { power, reach, sway } = CONFIG.effects.push;
+  const { power, reach, sway, near, thrown, lie } = CONFIG.effects.push;
   rams = rams.filter((r) => {
     if ((r.wait -= dt) > 0) return true;
-    const way = middle(r.ch).sub(r.at), k = 1 - way.length() / reach;
-    if (k <= 0 || !power) return false;
+    const way = middle(r.ch).sub(r.at), far = way.length(), k = 1 - far / reach;
     way.y = 0;
     if (way.length() < 0.1) way.set(-Math.sin(r.ch.yaw), 0, -Math.cos(r.ch.yaw)); // right under it: backwards
     way.normalize();
+    // too close: it is thrown off its feet
+    if (r.ch === player && far < near && motor.knock(new THREE.Vector2(way.x, way.z), new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw)), thrown, lie)) {
+      nadeAiming = nadeRelease = false;
+      return false;
+    }
+    if (k <= 0 || !power) return false;
     r.ch.stagger(way.x, way.z, (k * sway) / 100);
     if (r.ch === player) motor.shove(way.x * k * power, way.z * k * power);
     return false;
@@ -246,7 +267,7 @@ function explodeTarget(t: Bursting, fx: boolean, w = level.scenery.moment) {
   level.scenery.at(w, () => burst(t.id, c, fx, w));
 }
 function burst(id: number, c: THREE.Vector3, fx: boolean, w?: number) {
-  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: id * 7919 + 13, k: 'x', w, ...blast(c, BURST.r, BURST.damage) }, fx);
+  applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: id * 7919 + 13, k: 'x', w, ...blast(c, BURST.r, (d) => BURST.damage * (1 - (0.75 * d) / BURST.r)) }, fx);
 }
 
 /** A vehicle without health: it blows up or only burns out, and leaves its wreck. */
@@ -281,6 +302,34 @@ function explodeCraft(t: CraftPiece | CraftPart, fx: boolean, w?: number) {
 
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
 
+/** Dust where someone lands who was thrown down, and drops where someone jumps into water. */
+function landing(p: THREE.Vector3, yaw: number, down: { s: number; hit: boolean } | null, dip: { dive: boolean; s: number; hit: boolean } | null) {
+  if (down && !down.hit && down.s >= 0.95 && down.s < 2) {
+    down.hit = true;
+    const w = level.waterAt(p);
+    if (w) effects.splash(new THREE.Vector3(p.x, w.top, p.z), hexOf(w.color), 60, 5, 0.5);
+    else effects.dustBurst(p.clone().setY(p.y + 0.1), new THREE.Vector3(0, 0.5, 0), 26, 2.6);
+  }
+  const w = dip && !dip.hit && dip.s > 0.4 ? level.waterAt(p.clone().setY(p.y - (dip.dive ? 0.7 : 0))) : null;
+  if (!dip || !w || (dip.dive && dip.s < 0.7)) return;
+  dip.hit = true;
+  const by = dip.dive ? 0.7 : 0;
+  effects.splash(new THREE.Vector3(p.x + Math.sin(yaw) * by, w.top, p.z + Math.cos(yaw) * by), hexOf(w.color), dip.dive ? 110 : 90, dip.dive ? 5.5 : 6.5, 0.45);
+}
+
+/** Falls and fire take health. Without any, the player falls down, and is back at the spawn a little later. */
+function suffer(pos: THREE.Vector3, facing: THREE.Vector2, dt: number) {
+  const w = level.waterAt(pos), deep = w ? w.top - pos.y : 0, lived = harm.dead === null;
+  const ouch = motor.fell ? harm.fell(motor.fell, deep) : 0;
+  if (ouch) effects.trauma = Math.min(1, effects.trauma + 0.25 + ouch / 100);
+  if (harm.update(dt, fires.touch(pos, MOVE.tall[motor.low]), deep > 0.4)) return respawn(level.spawnPoint(net.online ? net.id : 0));
+  if (harm.alight) effects.alight(pos, MOVE.tall[motor.low], dt);
+  if (lived && harm.dead !== null) {
+    nadeAiming = nadeRelease = false;
+    motor.collapse(motor.vel.length() > 1 || Math.random() < 0.5 ? facing : facing.clone().negate(), facing);
+  }
+}
+
 /** Drops around the feet of a player who walks through water. */
 function wade(p: THREE.Vector3, moving: boolean, dt: number) {
   const w = level.waterAt(p), d = w ? w.top - p.y : 0;
@@ -308,7 +357,7 @@ function onBulletEnd(p: THREE.Vector3) {
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, GRENADE.radius, GRENADE.damage), ...doorsNear(p, GRENADE.radius), w: level.scenery.moment };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, nadeReach(), nadeDamage), ...doorsNear(p, GRENADE.radius), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
 }
@@ -358,7 +407,8 @@ function resetLevel(whole = false) { // whole: nothing broke since it was made
 /** Enter: with rules, players go back to their spawns, or they would start the last ones again. */
 function startOver() {
   resetLevel();
-  if (level.data.rules.length) respawn(level.spawnPoint(net.online ? net.id : 0));
+  if (level.data.rules.length || harm.dead !== null) respawn(level.spawnPoint(net.online ? net.id : 0));
+  harm.heal();
 }
 
 const rules = new RulePlay({
@@ -379,6 +429,7 @@ const rules = new RulePlay({
     camFocus.set(at.x, level.floorAt(at.x, at.z, at.y + 0.5), at.z);
     follow.jump(at);
     motor.reset();
+    if (harm.dead !== null) harm.heal();
   },
 });
 rules.start(false);
@@ -394,7 +445,12 @@ interface Remote {
   a: number;
   low: number; // 1 crouches, 2 crawls
   climbing: { climb: Climb; k: number } | null;
+  // `got` is how far the last message said they are
+  down: (Thrown & { hit: boolean; got: number }) | null;
+  dip: (Dip & { hit: boolean; got: number }) | null;
   v: THREE.Vector2; // speed over the ground
+  burns: boolean;
+  swim: Swim | null;
 }
 /** Its empty magazines fall to the ground. */
 function loads(ch: Character, v: THREE.Vector2) {
@@ -411,7 +467,7 @@ function addRemote(id: number, color: number) {
   scene.add(ch.root);
   const v = new THREE.Vector2();
   loads(ch, v);
-  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0, climbing: null });
+  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0, climbing: null, down: null, dip: null, burns: false, swim: null });
 }
 
 function clearRemotes() {
@@ -484,10 +540,15 @@ net.onMessage = (m: NetMsg) => {
     case 'state': {
       const r = remotes.get(m.from);
       if (!r) break;
-      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0 });
+      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0, burns: m.b === 1 });
       const climbing = m.a === 4 ? unpackClimb(m.v) : null;
       if (climbing && r.climbing) climbing.k = Math.max(climbing.k, r.climbing.k - 0.1); // it goes on by itself between the messages
       if (climbing || r.climbing) r.climbing = climbing;
+      // these likewise: how far they are comes last
+      const v = Array.isArray(m.v) ? m.v.map((n) => Number(n) || 0) : [], on = (was: { s: number; hit: boolean } | null, s: number) => (was && s > was.s - 0.5 ? { s: Math.max(s, was.s), hit: was.hit, got: s } : { s, hit: false, got: s });
+      r.down = m.a === 5 ? { front: !!v[0], sit: v[1] ?? 0, ...on(r.down, v[2] ?? 0) } : null;
+      r.dip = m.a === 6 ? { dive: !!v[0], ...on(r.dip, v[1] ?? 0) } : null;
+      r.swim = m.a === 7 ? { under: v[0] ?? 0, rise: v[1] ?? 0 } : null;
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
       if ((m.c ?? 0) !== r.ch.role && ROLES[m.c ?? 0]) r.ch.setRole(m.c ?? 0);
       // so does this
@@ -502,6 +563,7 @@ net.onMessage = (m: NetMsg) => {
       const o = v3(m.o), e = v3(m.e);
       projectiles.fire(spec, o, e, false, 0, m.x ?? 0);
       effects.muzzle(o, e.clone().sub(o).normalize());
+      heard(m.w === 1 ? 'pistol' : 'rifle', o, { who: `p${m.from}` });
       const r = remotes.get(m.from);
       if (r) {
         r.ch.kick = 1;
@@ -553,6 +615,7 @@ const editBtn = document.getElementById('edit-btn') as HTMLButtonElement;
 
 /** Fresh start for the local player at `at`. */
 function respawn(at: THREE.Vector3) {
+  harm.heal();
   player.root.position.copy(at);
   camFocus.set(at.x, level.floorAt(at.x, at.z, at.y + 0.5), at.z);
   follow.jump(at);
@@ -577,7 +640,8 @@ function setMode(m: Mode) {
   firing = jumpRequest = shiftRequest = crawlRequest = nadeAiming = nadeRelease = false;
   muzzleLight.intensity = 0;
   for (const o of [cross, aimLine.mesh, player.root]) o.visible = !edit;
-  reloadRing.visible = nadeArc.mesh.visible = nadeRing.mesh.visible = false;
+  reloadRing.visible = nadeArc.mesh.visible = false;
+  for (const q of nadeRings) q.mesh.visible = false;
   if (!edit) {
     renderer.domElement.style.cursor = '';
     level.scenery.shown = true; // the editor hides it while tunnels are open there
@@ -764,9 +828,8 @@ function selectRole(i: number) {
 }
 function showRole() {
   const c = CONFIG.characters[ROLES[role]];
-  motor.setRole(c.speed, c.sprint, c.sprintTime, c.sprintReload, { start: c.climb, over: c.over / 100, up: c.up / 100 });
+  motor.setRole(c.walk, c.speed, c.sprint, c.sprintTime, c.sprintReload, { start: c.climb, over: c.over / 100, up: c.up / 100 }, c.water);
   hud.role.textContent = c.name;
-  hud.roleStats.textContent = `Health ${c.hp} · Armor ${c.armor}`;
 }
 let torch = false;
 let torchReach = 1; // how far in front of the body the lamp may be, metres
@@ -816,6 +879,13 @@ qualityBtn.addEventListener('click', () => {
   const all = Object.keys(QUALITIES) as QualityKey[];
   setPicture({ quality: all[(all.indexOf(MINE.quality) + 1) % all.length] });
   qualityBtn.textContent = `Quality: ${QUALITIES[MINE.quality]}`; // and soon what Auto chose
+});
+const soundBtn = document.getElementById('sound') as HTMLButtonElement, showSound = () => (soundBtn.textContent = sound.on ? 'Sound on' : 'Sound off');
+showSound();
+soundBtn.addEventListener('click', () => {
+  soundBtn.blur();
+  sound.turn(!sound.on);
+  showSound();
 });
 // In full screen, Chrome and Edge let a page have Ctrl+W, Ctrl+1 and so on, if its address is localhost or https
 const fullBtn = document.getElementById('full-btn') as HTMLButtonElement;
@@ -950,11 +1020,11 @@ aimLine.mesh.renderOrder = 999;
 
 // grenade preview: dashed arc + dashed blast-radius ring on the ground where it goes off
 const nadeArc = new Dashes(160, 0xffffff, 0.95, GUIDE, 0.16, 0.12);
-const nadeRing = new Dashes(160, 0xffa040, 0.95, GUIDE, 0.2, 0.14);
-scene.add(aimLine.mesh, nadeArc.mesh, nadeRing.mesh);
-/** The edge of a blast around `c`, laid over the ground. */
-function blastRing(c: THREE.Vector3, out: THREE.Vector3[]) {
-  const n = 128, R = GRENADE.radius, { terrain } = level, inside = terrain.ceiling(c.x, c.z, 0.1, c.y + 0.1) < Infinity, water = level.data.water?.level ?? -Infinity;
+const nadeRings = [0xff5030, 0xffa040, 0xffd890].map((c) => new Dashes(160, c, 0.95, GUIDE, 0.2, 0.14)); // of its three ranges
+scene.add(aimLine.mesh, nadeArc.mesh, ...nadeRings.map((q) => q.mesh));
+/** A circle of radius `R` around `c`, laid over the ground. */
+function blastRing(c: THREE.Vector3, R: number, out: THREE.Vector3[]) {
+  const n = 128, { terrain } = level, inside = terrain.ceiling(c.x, c.z, 0.1, c.y + 0.1) < Infinity, water = level.data.water?.level ?? -Infinity;
   const at = Array.from({ length: n }, (_, i): Pt => [c.x + Math.cos((i / n) * Math.PI * 2) * R, c.z + Math.sin((i / n) * Math.PI * 2) * R]);
   const y = at.map(([x, z]) => Math.max(water, Math.min(terrain.under(x, z, c.y + 0.3), inside ? c.y + R : Infinity)));
   out.length = 0;
@@ -1133,6 +1203,9 @@ const hud = {
   slots: $('slots'),
   role: $('role-name'),
   roleStats: $('role-stats'),
+  health: $('health-bar'),
+  hurt: $('hurt'),
+  fallen: $('fallen'),
   torch: document.createElement('div'),
   gunLabel: $('gun-label'),
   ammo: $('ammo-cur'),
@@ -1222,11 +1295,19 @@ function updateHud(dt: number) {
   hud.nade.classList.toggle('cooling', nadeCooldown > 0);
   hud.nade.style.width = `${(1 - nadeCooldown / (GRENADE.cooldown || 1)) * 100}%`;
   hud.nadeText.textContent = nadeCooldown > 0 ? `${nadeCooldown.toFixed(1)} s` : nadeAiming ? 'Release!' : 'Ready';
+  const { hp, armor } = CONFIG.characters[ROLES[role]], stats = `Health ${harm.points}${harm.health < 1 ? ` / ${hp}` : ''} · Armor ${armor}`;
+  if (hud.roleStats.textContent !== stats) hud.roleStats.textContent = stats;
+  hud.health.style.width = `${harm.health * 100}%`;
+  hud.health.classList.toggle('few', harm.health <= 0.3);
+  hud.hurt.style.opacity = String(Math.max(harm.flash, harm.alight ? 0.55 + 0.15 * Math.sin(performance.now() / 70) : 0));
+  hud.hurt.classList.toggle('fire', harm.alight);
+  hud.fallen.classList.toggle('hidden', harm.dead === null);
+  if (harm.dead !== null) hud.fallen.textContent = `No health left · back in ${Math.max(0, harm.dead).toFixed(1)} s`;
   const sprinting = motor.sprintLeft > 0;
   hud.sprint.classList.toggle('active', sprinting);
   hud.sprint.classList.toggle('cooling', !sprinting && motor.sprintCd > 0);
   hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / motor.sprint.time : 1 - motor.sprintCd / (motor.sprint.reload || 1)) * 100}%`;
-  hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : 'Ready';
+  hud.sprintText.textContent = motor.sliding ? 'Slide!' : sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : motor.run ? 'Shift again!' : 'Ready';
   const alive = level.aliveCount;
   hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
   // a level that a rule finishes goes on when all targets are gone
@@ -1289,8 +1370,8 @@ const camFocus = new THREE.Vector3(0, 0, 18);
 const SWAY = { above: [0.007, 0.004, 0.007], behind: [0.06, 0.04, 0.012], low: [1, 0.5, 0.35] };
 let swaying = 0;
 function sway(moving: boolean, dt: number) {
-  const walks = moving && motor.grounded && !motor.sliding ? Math.min(1, motor.vel.length() / (motor.speed * 0.7)) : 0;
-  const c = CONFIG.characters[ROLES[role]], share = (motor.sprinting && !motor.low ? c.sprintSway : c.sway) / 100;
+  const walks = moving && motor.grounded && !motor.sliding ? Math.min(1, motor.vel.length() / (motor.walk * 0.7)) : 0;
+  const c = CONFIG.characters[ROLES[role]], share = (motor.low ? c.sway : motor.sprinting ? c.sprintSway : motor.running ? c.runSway : c.sway) / 100;
   swaying = THREE.MathUtils.damp(swaying, share * (motor.low ? (moving ? SWAY.low[motor.low] : 0) : walks), 6, dt);
   if (swaying < 0.001) return;
   const [side, up, roll] = follow.on ? SWAY.behind : SWAY.above, far = follow.on ? 1 : camOffset.length(), a = 2 * Math.PI * player.stride, s = Math.sin(a) * swaying;
@@ -1379,6 +1460,7 @@ function draw() {
   if (follow.on) follow.steer(mv);
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
   motor.crouch = keys.has('ControlLeft');
+  motor.run = keys.has('ShiftLeft') || keys.has('ShiftRight');
   if (crawlRequest) motor.crawl = !motor.crawl;
   if (jumpRequest) motor.jump(pos, mv.lengthSq() > 0 ? mv : facing);
   if (motor.gathering) player.gather(dt);
@@ -1388,10 +1470,14 @@ function draw() {
   if (!motor.climbing) level.ride(pos, motor.grounded, MOVE.tall[motor.low]);
   const falling = motor.vy;
   motor.update(dt, pos, mv, facing, onRam);
-  const pool = falling < -3 && motor.grounded ? level.waterAt(pos) : null;
+  const { down, dip } = motor, helpless = motor.helpless;
+  landing(pos, player.yaw, down, dip);
+  suffer(pos, facing, dt);
+  const pool = falling < -3 && motor.grounded && !helpless ? level.waterAt(pos) : null;
   if (pool && pool.top > pos.y + 0.05) effects.splash(new THREE.Vector3(pos.x, pool.top, pos.z), hexOf(pool.color), 40, 5, 0.4);
   player.stepOffset -= motor.stepped;
-  const moving = mv.lengthSq() > 0 || motor.vel.length() > 0.3 || motor.shoved.length() > 0.5; // also while it comes to a stop
+  const air = !motor.grounded && !motor.swims(pos); // in deep water nobody jumps
+  const moving = !helpless && (mv.lengthSq() > 0 || motor.vel.length() > 0.3 || motor.shoved.length() > 0.5); // also while it comes to a stop
   wade(pos, moving, dt);
 
   if (follow.on) {
@@ -1409,12 +1495,12 @@ function draw() {
   aim = aimPoint();
   level.scenery.hidden = null;
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
-  const up = motor.climbing, turning = player.turnTo(up ? Math.atan2(up.climb.to.x - up.climb.from.x, up.climb.to.z - up.climb.from.z) : motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
-  player.reload = guns[slot].reloading && !up ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
+  const up = motor.climbing, swim = motor.swimming, hands = !up && !helpless && !swim, turning = player.turnTo(down ? Math.atan2(down.away.x, down.away.y) + (down.front ? 0 : Math.PI) : dip ? Math.atan2(dip.dir.x, dip.dir.y) : up ? Math.atan2(up.climb.to.x - up.climb.from.x, up.climb.to.z - up.climb.from.z) : motor.sliding ? Math.atan2(motor.slideDir.x, motor.slideDir.y) : swim && motor.vel.length() > 0.5 ? Math.atan2(motor.vel.x, motor.vel.y) : Math.atan2(mark.x - pos.x, mark.z - pos.z), dt);
+  player.reload = guns[slot].reloading && hands ? 1 - guns[slot].reloadLeft / guns[slot].spec.reloadTime : null;
   player.target = mark;
   player.flat = !!inside;
   aimTorch(inTunnel ? mark : aim, dt);
-  player.animate(dt, { climbing: up, moving, air: !motor.grounded, sprint: motor.sprinting, fire: firing || nadeAiming, slide: motor.sliding, low: motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), slide: motor.sliding, low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
@@ -1429,12 +1515,13 @@ function draw() {
   drawDelay = Math.max(0, drawDelay - dt);
   const gun = guns[slot];
   // a reload goes on after climbing
-  const shots = gun.update(up ? 0 : dt, firing && !up && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
+  const shots = gun.update(hands ? dt : 0, firing && hands && !motor.sliding && drawDelay <= 0 && turning < 0.7 && player.ready);
   const extra = inside ? gun.spec.range : rangeExtra();
   for (let i = 0; i < shots; i++) {
     projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
     effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, slot === 1);
+    sound.play(slot === 1 ? 'pistol' : 'rifle', { wait: (i * 60) / gun.spec.rpm, who: 'me' });
   }
   if (shots) {
     effects.muzzle(muzzle, mark.clone().sub(muzzle).normalize());
@@ -1448,27 +1535,31 @@ function draw() {
 
   // grenade: hold to see the arc, release to throw (every 40 s)
   nadeCooldown = Math.max(0, nadeCooldown - dt);
-  const showArc = nadeAiming;
-  nadeArc.mesh.visible = nadeRing.mesh.visible = showArc;
+  const showArc = nadeAiming && !helpless && !swim;
+  nadeArc.mesh.visible = showArc;
+  for (const q of nadeRings) q.mesh.visible = showArc;
   if (showArc) {
     const { from, to, T } = nadeThrow(pos);
     const end = predictNade(level, from, to, T, arcPts);
     nadeArc.set(arcPts, camera.position, { from: muzzle, far: FADE.line, least: 0 });
-    blastRing(end, ringPts);
-    nadeRing.set(ringPts, camera.position, { from: muzzle, far: FADE.ring, least: 0.45 });
+    nadeRings.forEach((q, i) => {
+      blastRing(end, GRENADE.ranges[i].r, ringPts);
+      q.set(ringPts, camera.position, { from: muzzle, far: FADE.ring, least: 0.45 });
+      q.material.opacity = nadeCooldown <= 0 ? 0.95 : 0.4;
+      if (GRENADE.ranges.some((o, k) => k > i && o.r === GRENADE.ranges[i].r)) q.mesh.visible = false; // this range is empty, or the next one is
+    });
     const ready = nadeCooldown <= 0;
     nadeArc.material.color.set(ready ? 0xffffff : 0xff5a3c);
     nadeArc.material.opacity = ready ? 0.95 : 0.5;
-    nadeRing.material.opacity = ready ? 0.95 : 0.4;
   }
-  if (nadeRelease && nadeCooldown <= 0 && !up) {
+  if (nadeRelease && nadeCooldown <= 0 && hands) {
     const { from, to, T } = nadeThrow(pos);
     const id = `${net.id}-${nadeCounter++}`;
     projectiles.throwNade(id, from, to, T, true);
     net.send({ t: 'nade', id, o: [from.x, from.y, from.z], e: [to.x, to.y, to.z], T });
     nadeCooldown = GRENADE.cooldown;
   }
-  if (!up) nadeRelease = false; // hands are needed first
+  if (hands) nadeRelease = false; // hands are needed first
 
   projectiles.update(dt);
   rules.update(dt, !net.online || (net.lead === net.id && net.inStep));
@@ -1514,7 +1605,10 @@ function draw() {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     r.ch.yaw += dy * k;
     wade(p, r.moving, dt);
-    r.ch.animate(dt, { climbing: up, moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
+    for (const q of [r.down, r.dip]) if (q) q.s = Math.max(q.s, Math.min(q.got + 0.1, q.s + dt * 1.2)); // about as fast as it is, until the next message
+    landing(p, r.ch.yaw, r.down, r.dip);
+    if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
+    r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, slide: r.a === 2, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake
@@ -1565,8 +1659,8 @@ function draw() {
   netTimer += dt;
   if (netTimer > 0.05) {
     netTimer = 0;
-    const a = motor.climbing ? 4 : motor.sliding ? 2 : !motor.grounded ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.low && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    const a = motor.climbing ? 4 : down ? 5 : dip ? 6 : swim ? 7 : motor.sliding ? 2 : air ? 3 : motor.sprinting ? 1 : 0;
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

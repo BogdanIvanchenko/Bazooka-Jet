@@ -39,12 +39,15 @@ export const GUNS = [RIFLE, PISTOL];
 
 export const BULLET_SPEED = 110; // m/s
 
-export const GRENADE = { damage: 0, cooldown: 0, radius: 0, maxRange: 0 };
+/** `ranges`: up to so many metres from the explosion things take so much damage, the inner one first. */
+export const GRENADE = { ranges: [] as { r: number; damage: number }[], cooldown: 0, radius: 0, maxRange: 0 };
 onConfig(() => {
   const { rifle, pistol, grenade: g } = CONFIG.weapons;
   Object.assign(RIFLE, fromConfig(rifle));
   Object.assign(PISTOL, fromConfig(pistol));
-  Object.assign(GRENADE, { damage: g.damage, cooldown: g.cooldown, radius: g.radius, maxRange: g.range });
+  const near = g.near, mid = Math.max(near, g.mid), less = Math.min(g.damage, g.damage2);
+  const ranges = [{ r: near, damage: g.damage }, { r: mid, damage: less }, { r: Math.max(mid, g.far), damage: Math.min(less, g.damage3) }];
+  Object.assign(GRENADE, { ranges, cooldown: g.cooldown, radius: g.radius, maxRange: g.range });
 });
 
 export const NADE_GRAVITY = 22;

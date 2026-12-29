@@ -176,6 +176,11 @@ export class Fires {
     });
   }
 
+  /** Do the flames touch a body that stands at `p` and is `tall` metres high? */
+  touch(p: THREE.Vector3, tall: number): boolean {
+    return this.list.some((f, i) => this.burn[i] > 0.4 && Math.hypot(p.x - f.x, p.z - f.z) < f.w * 0.45 + 0.2 && p.y < f.y + f.h * 0.75 && p.y + tall > f.y);
+  }
+
   get lights(): PlacedBox[] {
     return this.list.flatMap((f, i) => fireLight(f, this.burn[i]) ?? []);
   }

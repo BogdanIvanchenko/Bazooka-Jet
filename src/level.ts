@@ -618,14 +618,15 @@ export class Level {
     return false;
   }
 
-  /** Height of the highest surface under a circle that is no higher than feet + STEP, or `climb` for ground and rocks. */
-  groundAt(x: number, z: number, r: number, feet: number, climb = STEP): number {
+  /** Height of the highest surface under a circle that is no higher than feet + STEP, or `climb` for ground and rocks. Water carries unless it is to be the bottom (`sink`). */
+  groundAt(x: number, z: number, r: number, feet: number, climb = STEP, sink = false): number {
     let g = this.terrain.highest(x, z, r, feet + climb);
     if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
     for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
     for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
     for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? STEP : climb)));
     for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
+    if (sink) return g;
     const w = this.data.water;
     if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));
     // a deep water block carries players too, and lifts them up little by little
@@ -639,6 +640,12 @@ export class Level {
     const f = this.flow.at(p.x, p.z, p.y + 0.02), w = this.data.water;
     if (w && w.level > p.y && w.level >= (f?.top ?? -Infinity)) return { top: w.level, color: w.color };
     return f && f.top > p.y ? f : null;
+  }
+
+  /** Height of the surface of water that carries players, for someone at (x, y, z). -Infinity if there is none. */
+  afloat({ x, y, z }: THREE.Vector3): number {
+    const f = this.flow.at(x, z, y + 0.02), w = this.data.water;
+    return Math.max(w?.swim ? w.level : -Infinity, f?.src ? f.top : -Infinity);
   }
 
   /** How deep something at height y is under the water of the level, metres (0 = dry). */

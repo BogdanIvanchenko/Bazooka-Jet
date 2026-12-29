@@ -73,9 +73,9 @@ export function findClimb(level: Level, pos: THREE.Vector3, dir: THREE.Vector2, 
   return { over, lands, from, to, edge: THREE.MathUtils.clamp(hit, near + r * 0.7, s), top, time: over ? (0.6 + 0.2 * h) / speed.over : (1.1 + 0.2 * h) / speed.up };
 }
 
-type Key = [k: number, v: number];
+export type Key = [k: number, v: number];
 /** Goes through all keys in one soft movement, without ever going past one of them. */
-function through(k: number, keys: Key[]): number {
+export function through(k: number, keys: Key[]): number {
   const n = keys.length - 1;
   if (k <= keys[0][0]) return keys[0][1];
   if (k >= keys[n][0]) return keys[n][1];

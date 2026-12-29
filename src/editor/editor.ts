@@ -44,7 +44,7 @@ import { library } from './library';
 import { BREAK_NAMES, Modeler } from './modeler';
 import { HOUSE, HOUSE_NAMES, HOUSE_TYPES, defaultHouse } from '../houses';
 import { VEHICLE, VEHICLE_NAMES, VEHICLE_TYPES, defaultVehicle } from '../vehicles';
-import { ROAD, defaultRoad, roadWidth, type RoadDef } from '../roads';
+import { ROAD, ROAD_CELLS, ROAD_RES, defaultRoad, roadCells, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
 import { newId as newLevelId, shelf } from '../shelf';
 import type { Chosen } from '../gallery';
@@ -695,7 +695,7 @@ export class Editor {
 
   /** A picture of the whole level, without what belongs to the editor. */
   private photo(): string {
-    const { focus, dist, yaw, pitch, viewUntil, overCanvas, selected } = this, at = focus.clone();
+    const { focus, dist, yaw, pitch, viewUntil, overCanvas, selected } = this, at = focus.clone(), shown = this.root.children.filter((c) => c.visible);
     this.posing = true;
     try {
       const wide = this.set.arena;
@@ -704,6 +704,7 @@ export class Editor {
       return this.host.photo();
     } finally {
       this.posing = false;
+      for (const c of shown) c.visible = true; // else the outlines of what is selected would stay away
       focus.copy(at);
       Object.assign(this, { dist, yaw, pitch, viewUntil, overCanvas, selected });
     }
@@ -1897,9 +1898,14 @@ export class Editor {
       else {
         this.select([]);
         if (road) {
-          const def: RoadDef = { points, ...this.nextRoad };
+          const def: RoadDef = { points, ...this.nextRoad, res: this.roads[0]?.res ?? this.nextRoad.res };
           this.roads = [...this.roads, def];
           this.drawn = [{ kind: 'road', def }];
+          const fits = ROAD_RES.filter((r) => r <= def.res && (r === ROAD_RES[0] || roadCells(this.roads, r) <= ROAD_CELLS)).pop()!;
+          if (fits < def.res) {
+            this.toast('So much road needs larger voxels: they were changed for all roads');
+            for (const q of [this.nextRoad, ...this.roads]) q.res = fits;
+          }
         } else {
           const def: PoleDef = { points, ...this.nextPole };
           this.poles = [...this.poles, def];
@@ -2160,10 +2166,15 @@ export class Editor {
     this.rangeField(p, 'Depth', 'How thick the tarmac is. Explosions have to go through it', Math.round(now.depth * 1000) / 10, ROAD.depth[1] * 100, 12.5, 'cm', (v) => set({ depth: v / 100 }), live, ROAD.depth[0] * 100);
     this.toggleField(p, 'Pavements', ['Off', 'On'], Number(now.walk > 0), (on) => set({ walk: on ? defaultRoad().walk : 0 }));
     if (now.walk) this.rangeField(p, 'Pavement width', 'On both sides', now.walk, ROAD.walk[1], 0.25, 'm', (walk) => set({ walk }), live, 0.5);
+    if (now.walk) this.rangeField(p, 'Pavement lines', 'Thin lines across the pavement, this far apart. At 0 there are none', now.joint, ROAD.joint[1], 0.5, 'm', (joint) => set({ joint }), live, ROAD.joint[0]);
+    this.selectField(p, 'Voxels', ROAD_RES, this.roads[0]?.res ?? now.res, (res) => {
+      if (roadCells(this.roads, res) > ROAD_CELLS) return this.toast('There is too much road in this level for voxels this small', true);
+      for (const q of [this.nextRoad, ...this.roads]) q.res = res; // all roads of a level have the same, or they couldn't join
+    });
     this.colorField(p, 'Tarmac', '', now.color, (color) => set({ color }));
     if (now.walk) this.colorField(p, 'Pavement', '', now.color2, (color2) => set({ color2 }));
     this.colorField(p, 'Lines', '', now.mark, (mark) => set({ mark }));
-    p.append(el('div', { className: 'dim ed-loose' }, `${round3(roadWidth(now))} m wide in all. It evens the ground out, and roads that cross each other join.`));
+    p.append(el('div', { className: 'dim ed-loose' }, `${round3(roadWidth(now))} m wide in all. It evens the ground out, and roads that cross each other join. The voxel size counts for all roads of the level.`));
     this.lineHint(p, sel.length, 'Hold the mouse and draw. The road follows a smooth curve. Click a road to select it.', 4);
   }
 
@@ -4002,7 +4013,7 @@ export class Editor {
     percent('Clarity', 'How far you can see into it', 'clarity');
     percent('Mirror', 'How strongly it reflects', 'shine');
     this.waterLookFields(p, w, WATER_RES);
-    this.choiceField(p, 'Deep water', 'Water deeper than about 1 m: blocks players, or they swim in it', ['Blocks', 'Swim'], Number(w.swim), (on) => (w.swim = !!on));
+    this.choiceField(p, 'Deep water', 'Water deeper than about 1 m: blocks players, or they swim and dive in it', ['Blocks', 'Swim'], Number(w.swim), (on) => (w.swim = !!on));
     p.append(el('div', { className: 'dim' }, 'Lower the ground to make lakes, or raise it to make islands.'));
   }
 

@@ -9,7 +9,7 @@ import { TEXTURE, type TextureDef } from './paint';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from './ground';
 import { WATER_LOOK, type WaterLook } from './foam';
 import { PATH, type PathDef } from './paths';
-import { ROAD, defaultRoad, type RoadDef } from './roads';
+import { ROAD, ROAD_RES, defaultRoad, type RoadDef } from './roads';
 import { POLE, defaultPole, type PoleDef } from './poles';
 import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
 import { CRAFT, parseCraft, type CraftDef, type CraftSpot } from './craft';
@@ -188,7 +188,7 @@ export interface WaterDef extends WaterLook {
   shine: number; // how strongly it mirrors, 0–1
   swim: boolean; // else deep water stops players
 }
-export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f8c', clarity: 0.6, shine: 0.6, swim: false, ...LAKE_LOOK });
+export const defaultWater = (level: number): WaterDef => ({ level, color: '#2f7f8c', clarity: 0.6, shine: 0.6, swim: true, ...LAKE_LOOK });
 
 /** How the player sees the level. */
 export interface CameraDef {
@@ -514,6 +514,7 @@ export function parseLevel(raw: unknown): LevelData {
       roads: list(ground.roads ?? [], 'terrain.roads', (r, at): RoadDef => ({
         points: points(r.points, `${at}.points`, 2, ROAD.points), lanes: Math.round(num(r.lanes, `${at}.lanes`, ...ROAD.lanes)), lane: num(r.lane, `${at}.lane`, ...ROAD.lane), depth: num(r.depth, `${at}.depth`, ...ROAD.depth), walk: num(r.walk, `${at}.walk`, ...ROAD.walk),
         color: hex(r.color ?? defaultRoad().color, `${at}.color`), color2: hex(r.color2 ?? defaultRoad().color2, `${at}.color2`), mark: hex(r.mark ?? defaultRoad().mark, `${at}.mark`),
+        joint: num(r.joint ?? defaultRoad().joint, `${at}.joint`, ...ROAD.joint), res: choice(r.res, `${at}.res`, ROAD_RES, 8), // as they all were
       })),
       bridges: list(ground.bridges ?? [], 'terrain.bridges', (b, at) => {
         const point = (q: unknown, what: string): [number, number, number] => {

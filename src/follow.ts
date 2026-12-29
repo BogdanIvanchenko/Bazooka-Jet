@@ -83,7 +83,12 @@ export class Follow {
     this.back = Math.min(room, THREE.MathUtils.damp(this.back, room, 6, dt));
     camera.position.copy(eye).addScaledVector(behind, this.back);
     const water = this.level.waterAt(camera.position);
-    if (water) camera.position.y = water.top + 0.15;
+    if (water) {
+      // it stays above the water, and rises and looks further down when someone dives
+      camera.position.y = water.top + 0.15 + 0.9 * THREE.MathUtils.clamp(water.top - this.y - 1.1, 0, 3);
+      const down = Math.atan2(camera.position.y - this.y - 0.7, Math.hypot(camera.position.x - pos.x, camera.position.z - pos.z)) - 0.16;
+      if (down > this.pitch) way.copy(f).multiplyScalar(Math.cos(down)).addScaledVector(UP, -Math.sin(down));
+    }
     this.away = camera.position.distanceTo(head);
     camera.up.copy(UP);
     camera.lookAt(camera.position.clone().add(way));

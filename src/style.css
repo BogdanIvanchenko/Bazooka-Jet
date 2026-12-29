@@ -10,11 +10,11 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
 }
 #top-left { top: 14px; left: 14px; }
 #top-right { top: 14px; right: 14px; display: flex; align-items: center; gap: 12px; padding: 7px 14px 7px 8px; font-variant-numeric: tabular-nums; }
-#quality {
+#quality, #sound {
   pointer-events: auto; cursor: pointer; padding: 3px 10px; font: inherit; font-size: 12px; color: #e6e9ee;
   background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 4px;
 }
-#quality:hover { border-color: rgba(255, 255, 255, 0.4); }
+#quality:hover, #sound:hover { border-color: rgba(255, 255, 255, 0.4); }
 #bottom-left { bottom: 14px; left: 14px; width: 250px; }
 #bottom-right { bottom: 14px; right: 14px; color: #b8bec8; }
 .title { font-weight: 700; letter-spacing: 0.12em; font-size: 11px; color: #ff9a3c; margin-bottom: 4px; }
@@ -33,6 +33,16 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 2px;
 }
 #bars .hp > i { position: absolute; left: 0; top: 0; bottom: 0; background: #7fd36f; }
+
+#health { margin: -3px 0 8px; }
+#health-bar { background: #7fd36f; }
+#health-bar.few { background: #ff5a3c; }
+#hurt { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 52%, rgba(190, 20, 10, 0.75) 118%); }
+#hurt.fire { background: radial-gradient(ellipse at center, transparent 52%, rgba(255, 105, 15, 0.7) 118%); }
+#fallen {
+  position: absolute; top: 34%; left: 50%; transform: translate(-50%, -50%); padding: 12px 24px; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums;
+  background: rgba(12, 14, 18, 0.8); border: 1px solid #ff5a3c; border-radius: 6px;
+}
 
 #look-hint { top: 78%; left: 50%; transform: translateX(-50%); }
 body.free-mouse #app canvas { cursor: default; }

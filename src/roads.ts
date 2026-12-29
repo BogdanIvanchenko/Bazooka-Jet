@@ -16,15 +16,22 @@ export interface RoadDef {
   color: string; // tarmac
   color2: string; // pavement
   mark: string; // the lines
+  joint: number; // metres between the thin lines across the pavement; 0 = none
+  res: number; // voxels per metre, the same for all roads of a level
 }
-export const ROAD = { lanes: [1, 6], lane: [2, 5], depth: [0.125, 1], walk: [0, 4], points: 80, most: 60 } as const;
-export const defaultRoad = (): Omit<RoadDef, 'points'> => ({ lanes: 2, lane: 3, depth: 0.25, walk: 1.5, color: '#3a3c40', color2: '#8f8d86', mark: '#e6e2d4' });
+export const ROAD = { lanes: [1, 6], lane: [2, 5], depth: [0.125, 1], walk: [0, 4], joint: [0, 10], points: 80, most: 60 } as const;
+export const ROAD_RES = [8, 12, 16, 24]; // voxels per metre: never fewer than of the ground
+export const ROAD_CELLS = 2.5e6; // voxels on top of all roads together, more would take too long
+export const defaultRoad = (): Omit<RoadDef, 'points'> => ({ lanes: 2, lane: 3, depth: 0.25, walk: 1.5, color: '#3a3c40', color2: '#8f8d86', mark: '#e6e2d4', joint: 3, res: 16 });
 /** Width of all of it, metres. */
 export const roadWidth = (r: Pick<RoadDef, 'lanes' | 'lane' | 'walk'>) => r.lanes * r.lane + 2 * r.walk;
 
-export const ROAD_RES = 8; // voxels per metre
-const V = 1 / ROAD_RES, CHUNK = 64; // voxels
-const TAR = 1, MARK = 2, WALK = 3, KERB = 4;
+/** About how many voxels there are on top of these roads, if a metre has `res` of them. */
+export const roadCells = (roads: RoadDef[], res: number) => roads.reduce((n, r) => n + r.points.reduce((l, p, i) => l + (i ? Math.hypot(p[0] - r.points[i - 1][0], p[1] - r.points[i - 1][1]) : 0), 0) * roadWidth(r), 0) * res * res;
+
+const chunkOf = (res: number) => (res === 8 ? 64 : 96); // voxels
+const TAR = 1, MARK = 2, WALK = 3, KERB = 4, JOINT = 5; // on the pavement: from 3
+const LINE = 0.064, CURB = 0.19; // metres: half the width of a line on the tarmac, and the kerbstones
 
 /** What makes room for a road: the ground is levelled along it, and runs out softly beside it. */
 export function roadPaths(roads: RoadDef[]): PathDef[] {
@@ -35,16 +42,16 @@ export function roadPaths(roads: RoadDef[]): PathDef[] {
 }
 
 type Raster = Map<number, number>; // place → kind
-const W = 4096; // more than the voxels across any level
+const W = 8192; // more than the voxels across any level
 const key = (x: number, z: number) => x + W / 2 + W * (z + W / 2);
 const rasters = new Map<string, Raster>();
 /** What is where, seen from above, without its height. */
-function raster(r: RoadDef): Raster {
-  const k = JSON.stringify([r.points, r.lanes, r.lane, r.walk]);
+function raster(r: RoadDef, res: number): Raster {
+  const V = 1 / res, k = JSON.stringify([r.points, r.lanes, r.lane, r.walk, r.joint, res]);
   let out = rasters.get(k);
   if (out) return out;
   const line = sampleCurve(r.points, 0.5), half = (r.lanes * r.lane) / 2, all = roadWidth(r) / 2, R = all + V;
-  const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]), low = (v: number[]) => Math.floor((Math.min(...v) - R) * ROAD_RES), high = (v: number[]) => Math.ceil((Math.max(...v) + R) * ROAD_RES);
+  const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]), low = (v: number[]) => Math.floor((Math.min(...v) - R) * res), high = (v: number[]) => Math.ceil((Math.max(...v) + R) * res);
   const x0 = low(xs), z0 = low(zs), wd = high(xs) - x0 + 1, near = new Float64Array(wd * (high(zs) - z0 + 1)).fill(Infinity), side = new Float64Array(near.length), way = new Float64Array(near.length); // for each place: how far off the middle, on which side, how far along
   // cut off straight at both ends
   const behind = ([ax, az]: Pt, [bx, bz]: Pt) => (x: number, z: number) => Math.hypot(x - ax, z - az) <= R && (x - ax) * (bx - ax) + (z - az) * (bz - az) < 0;
@@ -53,7 +60,7 @@ function raster(r: RoadDef): Raster {
   for (let i = 1; i < line.length; i++) {
     const [ax, az] = line[i - 1], [bx, bz] = line[i], len = Math.hypot(bx - ax, bz - az);
     if (len < 1e-6) continue;
-    const dx = (bx - ax) / len, dz = (bz - az) / len, lo = (p: number, q: number) => Math.floor((Math.min(p, q) - R) * ROAD_RES), hi = (p: number, q: number) => Math.ceil((Math.max(p, q) + R) * ROAD_RES);
+    const dx = (bx - ax) / len, dz = (bz - az) / len, lo = (p: number, q: number) => Math.floor((Math.min(p, q) - R) * res), hi = (p: number, q: number) => Math.ceil((Math.max(p, q) + R) * res);
     const x1 = hi(ax, bx), z1 = hi(az, bz);
     for (let z = lo(az, bz); z <= z1; z++) for (let x = lo(ax, bx); x <= x1; x++) {
       const px = (x + 0.5) * V - ax, pz = (z + 0.5) * V - az, along = px * dx + pz * dz;
@@ -66,12 +73,12 @@ function raster(r: RoadDef): Raster {
     u0 += len;
   }
   out = new Map();
-  const wide = V * 0.51, solid = r.lanes >= 4 && r.lanes % 2 === 0;
+  const wide = Math.max(V * 0.51, LINE), solid = r.lanes >= 4 && r.lanes % 2 === 0;
   for (let o = 0; o < near.length; o++) {
     if (near[o] === Infinity) continue;
     const q = key(x0 + (o % wd), z0 + Math.floor(o / wd)), s = side[o], u = way[o], a = Math.abs(s);
     if (a > half) {
-      out.set(q, a < half + V * 1.5 ? KERB : WALK);
+      out.set(q, a < half + CURB ? KERB : r.joint && Math.abs(((u + r.joint / 2) % r.joint) - r.joint / 2) < V * 0.51 ? JOINT : WALK);
       continue;
     }
     let mark = Math.abs(a - (half - 0.25)) < wide; // along both sides
@@ -91,18 +98,26 @@ export class RoadBed {
   readonly what = new Map<number, number>();
   private readonly floor = new Map<number, number>(); // place → height of the ground dug for it, voxels
 
-  constructor(readonly roads: RoadDef[]) {}
+  /** Voxels per metre. */
+  readonly res: number;
+
+  constructor(readonly roads: RoadDef[]) {
+    this.res = Math.max(...roads.map((r) => r.res));
+  }
 
   /** Lays them on the ground: n × n columns with the exact heights `fine`. Digs into `h`. */
   lay(h: Float32Array, fine: Float32Array, hollow: (i: number) => boolean, half: number, res: number, n: number) {
+    const all = this.res, V = 1 / all, kerb = Math.round(all / 8);
     const at = (x: number, z: number) => fine[Math.min(n - 1, Math.max(0, x)) + n * Math.min(n - 1, Math.max(0, z))];
     const height = (x: number, z: number) => {
       const a = ((x + 0.5) * V + half) * res - 0.5, b = ((z + 0.5) * V + half) * res - 0.5, i = Math.floor(a), j = Math.floor(b), p = a - i, q = b - j;
       return (at(i, j) * (1 - p) + at(i + 1, j) * p) * (1 - q) + (at(i, j + 1) * (1 - p) + at(i + 1, j + 1) * p) * q;
     };
-    const cols = new Map<number, { low: number; count: number; deep: number }>(), full = Math.max(1, Math.round((ROAD_RES / res) ** 2)), most = Math.floor(half * ROAD_RES);
+    const cols = new Map<number, { low: number; count: number; deep: number }>(), most = Math.floor(half * all);
+    // how many voxels of a road have their middle in a column of the ground
+    const across = Array.from({ length: n }, (_, i) => Math.ceil(((i + 1) / res - half) * all - 0.5) - Math.ceil((i / res - half) * all - 0.5)), full = (i: number) => across[i % n] * across[Math.floor(i / n)];
     this.roads.forEach((r, no) => {
-      for (const [q, kind] of raster(r)) {
+      for (const [q, kind] of raster(r, all)) {
         const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2;
         if (x < -most || z < -most || x >= most || z >= most) continue;
         const i = Math.floor(((x + 0.5) * V + half) * res) + n * Math.floor(((z + 0.5) * V + half) * res);
@@ -111,19 +126,19 @@ export class RoadBed {
         if (old !== undefined) { // a crossing: tarmac goes first, and has no lines
           const o = old & 7;
           if (kind >= WALK && o >= WALK) {
-            if (o === KERB && kind === WALK) this.what.set(q, kind + 8 * no);
+            if (o === KERB && kind !== KERB) this.what.set(q, kind + 8 * no);
             continue;
           }
           if (kind >= WALK) continue;
           this.what.set(q, (o < WALK ? TAR : kind) + 8 * no);
-          this.top.set(q, Math.round(height(x, z) * ROAD_RES));
+          this.top.set(q, Math.round(height(x, z) * all));
           const c = cols.get(i)!;
           c.deep = Math.max(c.deep, r.depth);
           continue;
         }
-        const y = Math.round(height(x, z) * ROAD_RES), c = cols.get(i);
+        const y = Math.round(height(x, z) * all), c = cols.get(i);
         this.what.set(q, kind + 8 * no);
-        this.top.set(q, y + Number(kind >= WALK));
+        this.top.set(q, y + (kind >= WALK ? kerb : 0));
         if (c) {
           c.low = Math.min(c.low, y);
           c.count++;
@@ -132,30 +147,30 @@ export class RoadBed {
       }
     });
     // where the road covers a column of the ground only in part, that stays just below the top of the road
-    for (const [i, c] of cols) h[i] = Math.min(h[i], Math.floor((c.low * V - (c.count >= full ? c.deep : 0.01)) * res + 1e-6) / res);
+    for (const [i, c] of cols) h[i] = Math.min(h[i], Math.floor((c.low * V - (c.count >= full(i) ? c.deep : 0.01)) * res + 1e-6) / res);
     for (const q of this.top.keys()) {
       const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2;
-      this.floor.set(q, h[Math.floor(((x + 0.5) * V + half) * res) + n * Math.floor(((z + 0.5) * V + half) * res)] * ROAD_RES);
+      this.floor.set(q, h[Math.floor(((x + 0.5) * V + half) * res) + n * Math.floor(((z + 0.5) * V + half) * res)] * all);
     }
   }
 
   /** Height of the road at a place, undamaged, or −Infinity where there is none. */
   at(x: number, z: number): number {
-    const y = this.top.get(key(Math.floor(x * ROAD_RES), Math.floor(z * ROAD_RES)));
-    return y === undefined ? -Infinity : y * V;
+    const y = this.top.get(key(Math.floor(x * this.res), Math.floor(z * this.res)));
+    return y === undefined ? -Infinity : y / this.res;
   }
 
   private colour(what: number, x: number, y: number, z: number, top: number): number {
-    const r = this.roads[what >> 3], k = what & 7, n = hash3(x >> 2, y, z >> 1, 5);
+    const r = this.roads[what >> 3], k = what & 7, s = 8 / this.res, n = hash3(Math.floor(x * s) >> 2, Math.floor(y * s), Math.floor(z * s) >> 1, 5); // stones as large whatever the voxels
     if (y < top - 1) return tone(k >= WALK ? rgbOf(r.color2) : rgbOf(r.color), 0.7 + 0.1 * Math.round(n * 2));
     if (k === MARK) return hash3(x, 1, z, 6) < 0.05 ? tone(rgbOf(r.color), 1.2) : tone(rgbOf(r.mark), n < 0.4 ? 0.9 : 1);
     if (k === KERB) return tone(rgbOf(r.color2), 1.22);
-    if (k === WALK) return tone(rgbOf(r.color2), x % 8 === 0 || z % 8 === 0 ? 0.78 : 0.94 + 0.05 * Math.round(hash3(x >> 3, 2, z >> 3, 7) * 2));
+    if (k >= WALK) return tone(rgbOf(r.color2), k === JOINT ? 0.74 : 0.99);
     return tone(rgbOf(r.color), 0.94 + 0.05 * Math.round(n * 2.4));
   }
 
   pieces(): RoadPiece[] {
-    const chunks = new Map<number, number[]>();
+    const V = 1 / this.res, CHUNK = chunkOf(this.res), chunks = new Map<number, number[]>();
     for (const q of this.top.keys()) {
       const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2, c = Math.floor(x / CHUNK) + 64 + 128 * (Math.floor(z / CHUNK) + 64), list = chunks.get(c);
       if (list) list.push(q);
@@ -178,13 +193,13 @@ export class RoadBed {
   }
 }
 
-/** 8 × 8 m of the roads. */
+/** At most 8 × 8 m of the roads. */
 export class RoadPiece extends VoxelPiece {
   protected whole = true;
 
   /** Sides of the same colour next to each other are drawn as one. */
   geometry(): THREE.BufferGeometry {
-    const { nx, ny, nz, cells } = this, s = V, area = nx * nz;
+    const { nx, ny, nz, cells } = this, s = this.cell.x, area = nx * nz;
     sheet.clear();
     /** One side: from corner a to b, c and d. */
     const quad = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, dx: number, dy: number, dz: number, n0: number, n1: number, n2: number, rgb: number, shade: number) => {
@@ -258,7 +273,7 @@ export class RoadPiece extends VoxelPiece {
   /** Every column lies on the ground below it. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
     this.shaken = false;
-    const { nx, ny, nz, cells, origin: o } = this, p = new THREE.Vector3();
+    const { nx, ny, nz, cells, origin: o } = this, V = this.cell.x, p = new THREE.Vector3();
     this.alive = false;
     for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) {
       let low = 0;

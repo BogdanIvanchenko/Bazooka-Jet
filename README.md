@@ -29,19 +29,22 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 
 | Input | Action |
 |---|---|
-| WASD / arrows | Move. Characters have weight: 0.6 s to walking speed, 1.5 s from standing to a full sprint, 0.3 s to stop from walking |
+| WASD / arrows | Walk (2.5 m/s). Characters have weight: 0.6 s to running speed, 1.5 s from standing to a full sprint, 0.3 s to stop from running |
+| WASD + Shift (hold) | Run (6 m/s) |
+| Shift once more while running (let go, and press again within half a second) | Sprint for 2 s (×1.75 running speed), then 3 s until the next one. The configurator changes all speeds and times for each role |
 | Mouse | Look around and aim (the small dot; the thin line to it fades with the distance). Click into the game first: then the mouse belongs to it until Esc |
 | V | Camera behind the character or above the level, until the next level starts |
 | Space | Jump (~1.5 m: you can land on cover and on targets; from a hole shot into the ground, up to its rim) |
 | Space right in front of an obstacle | Climb it. Up to about 1.3 m (half as high as the character) he climbs over it with one hand, or onto it if it is wider than 1.3 m. Up to about 2 m (as high as he is) he slings the weapon and pulls himself up. Higher ones can't be climbed. |
-| Shift | Sprint for 2 s (×1.75 speed), then 3 s until the next one. The configurator changes all three for each role |
+| Space within 3 m of water, moving or looking towards it | Jump into it: head first if it is at least 1 m deep, else feet first |
+| In water too deep to stand in | He swims, with the weapon on his back: WASD to swim, Shift for faster, Left Ctrl (hold) to dive, Space to come up. Space at the bank climbs out; there is no jumping in deep water |
 | Space, then Shift right after landing | Slide that rams targets in front of you |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
 | Left mouse (hold) | Fire the current gun |
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
-| Hold right mouse / G | Show the grenade's dashed arc and blast radius; release to throw (40 s cooldown, 18 m max range) |
+| Hold right mouse / G | Show the grenade's dashed arc and its three damage ranges as rings; release to throw (40 s cooldown, 18 m max range) |
 | F | Flashlight on or off, with any weapon. It shines where the barrel points: up in a sprint, when the rifle is raised |
 | C, or click the role | Next role: Assault, Heavy, Scout |
 | Enter | Reset the level (for everyone in co-op); with rules, players go back to their spawns |
@@ -64,22 +67,24 @@ These are the defaults; the configurator changes them.
 |---|---|---|---|---|---|---|
 | Assault rifle | 10 | 1000 rpm | 60 m | 78% (2.2° spread) | 30 | 1 s |
 | Pistol | 20 | 200 rpm | 40 m | 100% | 8 | 1 s |
-| Grenade | 400, a quarter at the edge | every 40 s | thrown 18 m, blast 2.6 m | – | – | – |
+| Grenade | 400 up to 1 m from the middle, 200 up to 2 m, 100 up to 3 m | every 40 s | thrown 18 m, crater 2.6 m | – | – | – |
 | Slide ram | 45, up to 3 hits per slide | – | – | – | – | – |
 
 ## Configurator
 
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
-- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage, blast radius, throwing range and cooldown.
+- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown.
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
-- **Characters**: name, health, armor and speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
-  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%) and sprinting (65%). Nothing hurts players yet, so health and armor are only shown.
-- **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
+- **Characters**: name, health, armor, walking and running speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
+  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Jump into water from*: how close water has to be, 3 m; 0 turns it off. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%), running (55%) and sprinting (65%). Armor is only shown for now.
+- **Damage to players**: *Falling*: from which height it hurts (3 m), how much there (15 HP) and for each further metre (12 HP); water at least 1 m deep softens it completely. *Fire*: damage in the fires of a level (20 HP a second), how long he burns on after
+  leaving one (3 s) and how much that hurts (8 HP a second); water puts him out. Without health he falls down, and is back at the spawn after 3 s.
+- **Effects**: the volume of shots and explosions (the button at the top right of the game turns the sound off). The wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
   *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
-  reaction can be set. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
+  reaction can be set. Closer than 3 m an explosion knocks characters down: they are thrown 5 m, lie there for 0.7 s and get up. All three can be set; at a distance of 0 nobody is knocked down. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
   how many leaves fall. *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
   edges, coarser mist and mirror images, and on Low 75% of the sharpness. Auto aims at *Frames per second* (90): if there are fewer it goes down within a second or two, and
   after 15 s with time to spare it tries to go up again. It never gets less sharp than *Lowest sharpness* (60%). In co-op these settings stay everybody's own.
@@ -202,7 +207,7 @@ grass is only for the eye. It bends and sways in the wind of the weather (withou
 behind them. Under *Movement* each patch sets *Wind* (how much it moves in it), *Bending* (how far characters push it), *Reach* (from how far away),
 *Wiggling* (how long it swings afterwards) and *Wiggle speed*. While grass is being set up, the mouse goes through it like a character. *Walls* are drawn like paths. The bar at the bottom shows three designs, and the pencil on each opens its settings:
 pattern, height, thickness, colours, wear. A change shows on all walls of that design. Limits: 800 rocks, 80,000 tufts, 1500 m of wall.
-*Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted. It evens the ground out, and roads that cross each other join.
+*Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted, plain with thin lines across them (every 3 m, or none). *Voxels*: 12.5, 8.3, 6.3 or 4.2 cm, for all roads of the level together. It evens the ground out, and roads that cross each other join.
 Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it. If only its top is shot away, what hung there comes off too: a wire swings down from the other pole and falls (`src/wires.ts`), and a lamp goes out.
 
 **Erase.** Rubs out grass, rocks, walls, roads, poles or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
@@ -261,7 +266,7 @@ The server forgets the level a minute after the last player has left; then it is
 
 **Water.** With nothing selected, the Level panel can turn on water. It fills everything in the arena
 that is lower than its level, tunnels too. Wading slows players down. Water deeper than 1.1 m (`DEEP` in
-`src/level.ts`) blocks them, or they swim in it, as *Deep water* says. Things don't float in it.
+`src/level.ts`) blocks them, or they swim and dive in it, as *Deep water* says. Things don't float in it.
 Water is made of voxels. The level's water and every water block have their own *Water voxels* (size), *Waves*, *Foam* along the edges with
 its *Foam width* and *Foam colour*, and *Sprinkles*, drops that jump up along the edges and in waterfalls, with their *Sprinkle height*.
 
@@ -464,8 +469,13 @@ exported level to change it.
 - **Movement**: `src/motor.ts`. Collision knows the player's height, so walls taller
   than a step block you unless you jump over them, and you fall when the voxels you
   stand on are shot away.
+- **Swimming**: in `src/motor.ts` (`float`), with its postures in `src/stunts.ts`: front crawl at the surface, breaststroke below it, treading water in one place.
+- **Health**: `src/harm.ts`. Everyone's own computer works out what falls and fire do to its player.
+- **Sound**: `src/sound.ts`. No recordings: shots and explosions are worked out once at the start, from a pressure wave, noise that gets duller, a deep thump and echoes. Some of each, so that they never repeat exactly. Those from further away come later, softer and duller.
 - **Climbing**: `src/climb.ts` finds out if there is something to climb (its height, and room above and behind it), and has the way of the body and its poses.
   `src/motor.ts` starts it and moves the player along; `src/character.ts` puts hands and feet there. The others get start, end and progress (`v` in `PlayerState`). What is moving isn't climbed.
+- **Knocked down, and into water**: `src/stunts.ts` has the poses, `src/plunge.ts` finds water to jump into, `src/motor.ts` moves the player. Each player's computer
+  throws its own character; the others get how far it is (`v` in `PlayerState`).
 - **Range**: bullets stop at the X. If the X is on a target, they can carry on
   through that target only.
 - **Rules in co-op**: one player's game, the lead, runs them. What they do goes through the server to everyone, the lead too, so all see it in the same

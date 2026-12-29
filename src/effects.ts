@@ -378,6 +378,15 @@ export class Effects {
     }
   }
 
+  /** Flames and smoke on a body of this height that is on fire. */
+  alight(p: THREE.Vector3, tall: number, dt: number) {
+    for (let n = 70 * dt + Math.random(); n >= 1; n--) {
+      const a = rnd(0, 6.283), r = rnd(0.08, 0.3), y = p.y + rnd(0.1, 0.9) * tall;
+      if (Math.random() < 0.85) this.fire.spawn(p.x + Math.cos(a) * r, y, p.z + Math.sin(a) * r, rnd(-0.4, 0.4), rnd(0.6, 1.8), rnd(-0.4, 0.4), 0xffffff, rnd(0.05, 0.11), rnd(0.2, 0.45), 12);
+      else this.dust.spawn(p.x, p.y + tall, p.z, rnd(-0.4, 0.4), rnd(1.2, 2.2), rnd(-0.4, 0.4), 0x3a3634, rnd(0.06, 0.12), rnd(0.5, 1), 6);
+    }
+  }
+
   /** The empty case of a shot: thrown out to the right of someone who looks along `yaw` and moves at vx, vz. */
   cartridge(at: THREE.Vector3, yaw: number, vx = 0, vz = 0, big = false) {
     const s = Math.sin(yaw), c = Math.cos(yaw), right = rnd(1.4, 2.4), back = rnd(0, 0.8);
