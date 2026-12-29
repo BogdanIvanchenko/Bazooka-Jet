@@ -39,13 +39,6 @@ function blast(out: Wave, level: number, long: number) {
     out[i] += level * (1 - t) * exp(-1.1 * t);
   }
 }
-/** Adds a knock on something that rings: tones that belong to its shape, which die away the faster the higher they are. */
-function knock(out: Wave, at: number, level: number, tones: number[], fade: number) {
-  for (const f of tones) {
-    const from = round(at * RATE), k = (fade * tones[0]) / f + 0.0004, w = (2 * PI * f) / RATE, q = (random() * PI) / 2, much = (level * rnd(0.6, 1)) / sqrt(tones.length);
-    for (let i = 0; i < k * 7 * RATE && from + i < out.length; i++) out[from + i] += much * sin(w * i + q) * exp(-i / RATE / k) * min(1, i / 12);
-  }
-}
 /** A level that trembles and cracks irregularly, `speed` times a second, between 1 − much and 1 + much. */
 function rough(secs: number, speed: number, much: number): Curve {
   const n = Math.ceil(secs * speed) + 3, v = Array.from({ length: n }, () => 1 + much * rnd(-1, 1));
@@ -320,50 +313,296 @@ function casing(soft: boolean): Wave[] {
   return finish([out], 1.3);
 }
 
-/** Wood gives way: fibres tear one after another. `thick` from 0 (a twig) to 1 (a trunk). */
-function snap(thick: number): Wave[] {
-  const long = 0.16 + 1.1 * thick, out = wave(long + 0.35), n = round(5 + 40 * thick), deep = 1 - 0.68 * thick;
-  if (thick > 0.5) {
-    // first it groans: it sticks, slips and sticks again, faster and faster
-    for (let t = 0, gap = 0.045; t < 0.62; t += gap * rnd(0.7, 1.3), gap = max(0.012, gap * 0.95)) knock(out, t, 0.16 * (0.4 + t), [rnd(300, 340), rnd(660, 760), rnd(1150, 1300)], 0.009);
-  }
-  const main = thick > 0.5 ? 0.55 : 0;
-  for (let i = 0; i < n; i++) {
-    const big = i === 0 || random() < 0.12, at = i ? main + (long - main) * random() ** 1.9 : main, level = (big ? 1 : rnd(0.12, 0.5)) * exp(-(at - main) / (0.5 * long)), f = rnd(420, 900) * deep;
-    knock(out, at, level * 0.8, [f, f * rnd(1.9, 2.3), f * rnd(3.4, 4.2), f * rnd(5.5, 7)], 0.007 + 0.012 * thick);
-    noise(out, (t) => level * 0.9 * exp(-t / 0.0022), () => 6500, 700, at, 0.02);
-  }
-  if (thick > 0.3) thump(out, 0.45 * thick, 170, 68, 0.03, 0.09, main);
-  return finish([out], 1.5);
+/** Edges (hertz) of the ten bands in which the parts of a weapon ring. */
+const BANDS = [40, 150, 300, 600, 1000, 1600, 2500, 4000, 6500, 10000, 18000];
+/**
+ * Metal hits metal. `bands`: how loud each band is, in decibels. A few dozen tones close together, which don't fit each other, are what makes it metal:
+ * noise alone would hiss, and a few clear tones would chime like a bell. They drop within `fade` seconds. `rest` of it goes on for `long` seconds, mostly as noise: tones that last sound like glass.
+ */
+function clank(out: Wave, at: number, bands: number[], fade: number, rest = 0.12, long = 0.02, higher = 1) {
+  const loud = rnd(0.88, 1.12), size = higher * rnd(0.985, 1.015);
+  bands.forEach((db, q) => {
+    const low = BANDS[q], wide = BANDS[q + 1] / low, n = q < 3 ? 2 : 11, much = loud * 10 ** (db / 20), slow = q < 3 ? 1.8 : 1, rise = 0.35 / low;
+    for (let i = 0; i < n; i++) {
+      // the same parts of the same weapon: their tones stay, only how strong each is differs
+      const f = low * wide ** (abs(sin(127.1 * (i + 1) + 311.7 * q) * 43758.5) % 1) * size, w = (2 * PI * f) / RATE, turn = random() * 6.3, level = much * sqrt(1.1 / n) * rnd(0.5, 1.4);
+      const k = fade * slow * rnd(0.75, 1.25), l = long * rnd(0.6, 1.4), from = round(at * RATE), end = min(out.length, from + round(max(k, l) * 6 * RATE));
+      for (let j = from; j < end; j++) {
+        const t = (j - from) / RATE;
+        out[j] += level * sin(w * (j - from) + turn) * ((1 - rest) * exp(-t / k) + 0.4 * rest * exp(-t / l)) * min(1, t / rise);
+      }
+    }
+    // the click of the hit itself, and what goes on
+    if (q > 1) noise(out, (t) => much * ((q > 3 ? 0.9 : 0) * exp(-t / (fade * 0.6)) + 1.5 * rest * min(1, t / 0.002) * exp(-t / long)), () => BANDS[q + 1], low, at, long * 6);
+  });
+}
+/** Metal slides along metal: it scrapes and rattles, louder as `level` says. */
+function scrape(out: Wave, at: number, secs: number, level: Curve, low: number, high: number) {
+  const catches = rough(secs, 420, 0.9), shakes = rough(secs, 130, 0.45);
+  noise(out, (t) => level(t) * catches(t) * shakes(t), () => high, low, at, secs);
 }
 
-/** A tree comes down: the trunk hits the ground, branches break, leaves rustle on. */
-function crash(): Wave[] {
-  const core = wave(2);
-  thump(core, 0.95, 110, 40, 0.05, 0.17);
-  thump(core, 0.7, 190, 82, 0.04, 0.09);
-  noise(core, (t) => 0.8 * exp(-t / 0.07) * min(1, t / 0.004), () => 900, 50);
-  knock(core, 0.004, 0.8, [rnd(125, 150), rnd(290, 350), rnd(560, 660)], 0.05);
-  thump(core, 0.55, 120, 52, 0.04, 0.11, rnd(0.2, 0.28)); // it bounces once
-  return finish([0, 1].map(() => {
-    const out = core.slice() as Wave, leaves = rough(2, 55, 0.7);
-    noise(out, (t) => 0.55 * leaves(t) * min(1, t / 0.03) * exp(-t / 0.45), (t) => 5500 * exp(-t / 1.2) + 1200, 900);
-    for (let i = 0; i < 46; i++) {
-      const at = 1.3 * random() ** 1.8, level = rnd(0.12, 0.6) * exp(-at / 0.5), f = rnd(380, 1500);
-      knock(out, at, level, [f, f * rnd(2, 2.4), f * rnd(3.6, 4.4)], 0.008);
-      noise(out, (t) => level * 0.7 * exp(-t / 0.002), () => 7000, 900, at, 0.015);
-    }
-    return out;
-  }), 1.5, 0.4);
+/** Reloading the rifle, 1: two light ticks as the hand takes the magazine; the catch snaps, and it comes loose. */
+function magLoose(): Wave[] {
+  const out = wave(0.27), main = 0.11;
+  clank(out, 0.001, [-76, -76, -64, -49, -44, -43, -34, -32, -32, -34], 0.002, 0.06);
+  clank(out, rnd(0.017, 0.023), [-70, -76, -54, -47, -36, -37, -37, -41, -38, -42], 0.0028);
+  scrape(out, main - 0.03, 0.03, (t) => 0.008 + 0.3 * t, 1200, 9000);
+  clank(out, main, [-60, -51, -37, -40, -24, -27, -22, -16, -19, -20], 0.0044, 0.15, 0.027);
+  return finish([out], 1);
 }
-/** A piece of a branch lands. */
-function log(): Wave[] {
-  const out = wave(0.35), f = rnd(210, 330);
-  knock(out, 0, 0.9, [f, f * rnd(2.1, 2.6), f * rnd(4, 4.8)], 0.02);
-  thump(out, 0.6, 150, 75, 0.02, 0.04);
-  noise(out, (t) => 0.4 * exp(-t / 0.02), () => 3000, 250);
-  knock(out, rnd(0.08, 0.13), 0.35, [f * 1.1, f * 2.6], 0.014);
+/** 2: the new magazine touches the weapon and slips into the shaft. A dull double knock, as it is full of cartridges. */
+function magTouch(): Wave[] {
+  const out = wave(0.24), next = rnd(0.0085, 0.0125);
+  clank(out, 0.001, [-62, -46, -30, -33, -27, -23, -25, -35, -36, -41], 0.0045);
+  clank(out, 0.001 + next, [-62, -47, -30, -34, -23, -17, -24, -30, -29, -35], 0.0046, 0.16, 0.034);
+  noise(out, (t) => 0.012 * min(1, t / 0.008) * exp(-t / 0.02), () => 520, 300, 0.028, 0.1); // the cartridges in it settle
+  return finish([out], 1);
+}
+/** 3: pushed in. It knocks against the edge, scrapes up the shaft, the catch snaps in, and everything shakes once more. */
+function magIn(): Wave[] {
+  const out = wave(0.36), main = 0.078, again = main + rnd(0.013, 0.017);
+  clank(out, 0.001, [-62, -50, -38, -41, -39, -35, -27, -21, -22, -20], 0.0028, 0.17, 0.02);
+  scrape(out, main - 0.016, 0.016, (t) => 0.02 + 4 * t, 2200, 9500);
+  clank(out, main, [-58, -50, -37, -30, -23, -27, -17, -15, -19, -24], 0.0027);
+  clank(out, again, [-44, -42, -39, -37, -26, -23, -25, -26, -25, -30], 0.0065, 0.28, 0.036);
+  clank(out, again + rnd(0.021, 0.027), [-62, -54, -46, -44, -37, -31, -32, -36, -37, -40], 0.006);
+  return finish([out], 1);
+}
+/** 4: the charging handle is taken and pulled back: ticks, faster and louder, until the bolt hits its end. */
+function boltBack(): Wave[] {
+  const out = wave(0.42), main = 0.143, next = main + rnd(0.01, 0.014);
+  clank(out, 0.001, [-76, -75, -65, -64, -50, -48, -44, -37, -33, -45], 0.004);
+  clank(out, rnd(0.04, 0.047), [-72, -67, -60, -52, -42, -42, -40, -38, -41, -39], 0.004);
+  clank(out, rnd(0.055, 0.063), [-70, -66, -57, -48, -40, -41, -45, -41, -34, -34], 0.004);
+  scrape(out, 0.06, main - 0.06, (t) => 0.012 + 0.25 * t, 1100, 11000);
+  clank(out, main - rnd(0.05, 0.054), [-75, -57, -52, -48, -31, -23, -28, -26, -25, -20], 0.0036);
+  clank(out, main - rnd(0.029, 0.033), [-75, -60, -55, -48, -34, -35, -33, -36, -30, -20], 0.0022);
+  clank(out, main, [-60, -47, -36, -35, -17, -15, -18, -21, -22, -21], 0.0042);
+  clank(out, next, [-47, -35, -28, -27, -22, -16, -20, -22, -23, -25], 0.0062, 0.22, 0.042);
+  clank(out, next + rnd(0.012, 0.017), [-55, -47, -37, -36, -30, -25, -29, -31, -28, -30], 0.005, 0.2, 0.03);
+  return finish([out], 1);
+}
+/** 5: let go, the spring throws the bolt forward. It rattles along its way for some hundredths of a second and slams shut, which is felt in the whole weapon. */
+function boltHome(): Wave[] {
+  const out = wave(0.34), from = 0.012, shut = from + rnd(0.043, 0.047), way = shut - from;
+  scrape(out, 0, from, (t) => 0.003 + 6 * t, 1500, 12000);
+  clank(out, from, [-55, -50, -48, -39, -38, -30, -31, -26, -21, -16], 0.0019);
+  scrape(out, from, way, () => 0.2, 1000, 2700);
+  scrape(out, from, way, () => 0.1, 2700, 12000);
+  for (let t = from + 0.005; t < shut - 0.003; t += rnd(0.0045, 0.0085)) {
+    const soft = rnd(0, 7);
+    clank(out, t, [-56, -50, -46, -41, -22, -18, -24, -28, -28, -26].map((d) => d - soft), 0.0032, 0.05);
+  }
+  clank(out, shut, [-42, -34, -23, -21, -26, -24, -22, -20, -16, -20], 0.0044, 0.22, 0.038);
+  thump(out, 0.035, 95, 62, 0.02, 0.014, shut - 0.004);
+  return finish([out], 1);
+}
+
+/**
+ * Reloading the pistol: the same five moments, but its parts are smaller. So they are higher (`SMALL`), lighter and sooner over, with less of a thump.
+ * 1: the button is pressed, and the magazine slides out of the grip.
+ */
+const SMALL = 1.22;
+function clipLoose(): Wave[] {
+  const out = wave(0.2), main = 0.02;
+  clank(out, 0.001, [-80, -72, -60, -50, -44, -38, -33, -31, -34, -38], 0.0018, 0.06, 0.012, SMALL);
+  clank(out, main, [-70, -58, -44, -38, -30, -25, -19, -17, -21, -25], 0.0032, 0.12, 0.018, SMALL);
+  scrape(out, main + 0.006, 0.075, (t) => 0.04 * min(1, t / 0.008) * (1 - t / 0.075), 1300, 7500);
+  clank(out, main + rnd(0.06, 0.07), [-72, -60, -48, -42, -34, -32, -33, -36, -40, -46], 0.003, 0.1, 0.016, SMALL); // it leaves the grip
+  return finish([out], 1);
+}
+/** 2: the new one finds the way into the grip: a light tick, and it slides. */
+function clipTouch(): Wave[] {
+  const out = wave(0.16);
+  clank(out, 0.001, [-70, -56, -42, -36, -28, -24, -24, -30, -36, -42], 0.003, 0.1, 0.016, SMALL);
+  scrape(out, 0.006, 0.075, (t) => 0.022 * sin((PI * t) / 0.075), 1200, 7000);
+  return finish([out], 1);
+}
+/** 3: the palm pushes it in: the catch snaps, and the hand claps on the grip, which is dull. */
+function clipIn(): Wave[] {
+  const out = wave(0.26), main = 0.012;
+  scrape(out, 0, main, (t) => 0.02 + 5 * t, 1800, 9000);
+  clank(out, main, [-58, -44, -32, -28, -23, -21, -17, -17, -21, -26], 0.0028, 0.14, 0.02, SMALL);
+  noise(out, (t) => 0.09 * min(1, t / 0.0015) * exp(-t / 0.007), () => 800, 220, main, 0.05);
+  clank(out, main + rnd(0.009, 0.013), [-60, -50, -38, -34, -27, -23, -23, -25, -27, -33], 0.0045, 0.2, 0.024, SMALL);
+  return finish([out], 1);
+}
+/** 4: the slide is pulled back: it scrapes along its rails against the spring, and hits the end. */
+function slideBack(): Wave[] {
+  const out = wave(0.27), main = 0.075;
+  clank(out, 0.001, [-80, -70, -58, -50, -42, -38, -36, -35, -36, -42], 0.0025, 0.08, 0.014, SMALL); // fingers take it
+  scrape(out, 0.01, main - 0.01, (t) => 0.015 + 0.75 * t, 1500, 10000);
+  clank(out, main, [-66, -50, -38, -33, -25, -20, -17, -18, -21, -23], 0.0036, 0.16, 0.026, SMALL);
+  clank(out, main + rnd(0.007, 0.01), [-64, -52, -42, -38, -29, -25, -24, -25, -27, -30], 0.004, 0.18, 0.026, SMALL);
+  return finish([out], 1);
+}
+/** 5: let go, it snaps forward: a very short way, then one hard hit of steel on steel. */
+function slideHome(): Wave[] {
+  const out = wave(0.3), from = 0.004, shut = from + rnd(0.021, 0.025);
+  clank(out, from, [-66, -56, -48, -42, -34, -30, -28, -27, -27, -28], 0.002, 0.08, 0.014, SMALL);
+  scrape(out, from, shut - from, () => 0.12, 1400, 11000);
+  clank(out, shut, [-50, -38, -27, -24, -21, -18, -15, -16, -18, -21], 0.0038, 0.18, 0.03, SMALL);
+  clank(out, shut + rnd(0.006, 0.009), [-56, -46, -36, -32, -28, -25, -23, -25, -27, -30], 0.0045, 0.2, 0.03, SMALL);
+  thump(out, 0.03, 150, 95, 0.012, 0.01, shut);
+  return finish([out], 1);
+}
+
+/**
+ * Wood has no tones at all here: a short tone that fades sounds like a pop, and a low one that sinks like a ball that bounces. So everything is noise,
+ * in six bands, and what makes it wood is how unevenly each of them comes and goes.
+ */
+const WOOD = [[45, 150], [150, 450], [450, 1100], [1100, 2500], [2500, 5500], [5500, 11000]];
+/** Something that comes in clusters: slow, faster and very fast changes multiply each other, so that it is calm for a while and then a lot happens at once. */
+function uneven(secs: number, much: number): Curve {
+  const n = Math.ceil(secs * 2000) + 2, v = new Float32Array(n);
+  for (const speed of [5, 19, 70, 260]) {
+    const q = Array.from({ length: Math.ceil(secs * speed) + 3 }, () => random() + random() + random() - 1.5);
+    for (let i = 0; i < n; i++) {
+      const p = (i / 2000) * speed, k = floor(p);
+      v[i] += q[k] + (q[k + 1] - q[k]) * (p - k);
+    }
+  }
+  for (let i = 0; i < n; i++) v[i] = exp(much * v[i] - 0.5 * much * much);
+  return (t) => {
+    const p = min(n - 2, t * 2000), k = floor(p);
+    return v[k] + (v[k + 1] - v[k]) * (p - k);
+  };
+}
+/** Noise of one band, whose loudness is known: 1 before `level`. */
+function band(out: Wave, q: number, level: Curve, from = 0, long = Infinity) {
+  const start = round(from * RATE), n = min(out.length - start, round(long * RATE));
+  if (n < 2) return;
+  const some = wave((n + 960) / RATE), [low, high] = WOOD[q];
+  noise(some, () => 1, () => high, low);
+  let sum = 0;
+  for (let i = 960; i < some.length; i++) sum += some[i] ** 2;
+  const k = 1 / sqrt(sum / (some.length - 960) + 1e-9);
+  for (let i = 0; i < n; i++) out[start + i] += some[i + 960] * k * level(i / RATE); // the first 20 ms are left out: it swells there
+}
+/** How loud the six bands are in the course of time, in decibels. */
+function course(out: Wave, times: number[], bands: number[][], much: number) {
+  const secs = out.length / RATE, all = uneven(secs, much);
+  bands.forEach((db, q) => {
+    // high bands go along with each other, as they are the same cracks; the low ones go their own way
+    const own = uneven(secs, much), share = q / 6;
+    let k = 0;
+    band(out, q, (t) => {
+      while (k < times.length - 2 && t > times[k + 1]) k++;
+      const s = max(0, min(1, (t - times[k]) / (times[k + 1] - times[k])));
+      return 10 ** ((db[k] + (db[k + 1] - db[k]) * s) / 20) * own(t) ** (1 - share) * all(t) ** share;
+    });
+  });
+}
+/**
+ * Fibres of wood break. A few of them within some thousandths of a second make the crack; the wood around it is torn for a moment longer, and
+ * the whole piece shakes, low and rough. No two are alike: some are sharp, some dull, some mostly tear. `deep` below 1: thicker wood.
+ */
+function split(out: Wave, at: number, level: number, deep = 1) {
+  const sharp = rnd(0.4, 1.1), torn = rnd(0.5, 1.4), body = rnd(0.5, 1.2) / deep;
+  for (let n = floor(rnd(1, 5)), t = at, l = level; n > 0; n--, t += 0.0005 + 0.005 * random() ** 2, l *= rnd(0.4, 1.1)) {
+    const fade = rnd(0.0005, 0.0016), up = l;
+    band(out, 5, (s) => 0.11 * up * sharp * exp(-s / fade), t, 0.01);
+    band(out, 4, (s) => 0.21 * up * sharp * exp(-s / (fade * 1.4)), t, 0.014);
+    band(out, 3, (s) => 0.2 * up * exp(-s / (fade * 2.2)), t, 0.02);
+  }
+  const long = rnd(0.7, 1.5) / sqrt(deep), rag = uneven(0.25, 0.8), shake = uneven(0.25, 0.7);
+  for (const [q, much, fade] of [[4, 0.03 * torn, 0.022], [3, 0.055 * torn, 0.02], [2, 0.13 * body, 0.013], [1, 0.15 * body, 0.019], [0, 0.1 * body, 0.024]])
+    band(out, q, (s) => level * much * (q > 2 ? rag(s) : shake(s)) * min(1, s / 0.0012) * exp(-s / (fade * long)), at, min(0.24, fade * long * 6));
+}
+/** One break among many: when, how loud, how thick, and on which side it is heard, 0 to 1. */
+type Break = [at: number, level: number, deep: number, side: number];
+/** They come in clusters: one gives way, and its neighbours follow. */
+function breaks(n: number, at: () => number, level: () => number, deep: () => number): Break[] {
+  const all: Break[] = [];
+  while (all.length < n) {
+    const side = random(), thick = deep(), first = level();
+    for (let t = max(0, at()), l = first, m = floor(rnd(1, 5)); m > 0; m--, t += 0.004 + 0.05 * random() ** 2, l *= rnd(0.35, 1)) all.push([t, l, thick * rnd(0.85, 1.2), side]);
+  }
+  return all;
+}
+/** Around a time, most of them close to it. */
+const about = (at: number, wide: number) => at + wide * (random() + random() + random() - 1.5) * 1.4;
+/** Both ears hear the same breaks, each from its own place, and between them a different rustle: so it is wide. */
+const wide = (secs: number, all: Break[], fill: (out: Wave) => void): Wave[] => {
+  const ears = [0, 1].map(() => wave(secs));
+  ears.forEach(fill);
+  for (const [at, level, deep, side] of all) {
+    const one = wave(0.3);
+    split(one, 0, level, deep);
+    ears.forEach((out, ear) => {
+      // the further ear hears it a moment later
+      const l = 0.45 + 0.85 * (ear ? side : 1 - side), from = round((at + 0.0005 * (ear ? 1 - side : side)) * RATE);
+      for (let i = 0; i < one.length && from + i < out.length; i++) out[from + i] += one[i] * l;
+    });
+  }
+  return ears;
+};
+
+/** A twig or a thin branch snaps: a crack or two, and a few fibres that hold on a little longer. */
+function twigSnap(): Wave[] {
+  const out = wave(0.35);
+  split(out, 0.001, 1, rnd(1, 1.4));
+  for (const [at, level, deep] of breaks(rnd(2, 5), () => 0.012 + 0.14 * random() ** 1.6, () => rnd(0.1, 0.4), () => rnd(1.2, 1.7))) split(out, at, level, deep);
   return finish([out], 1.2);
+}
+
+/**
+ * A trunk breaks. It bursts at once and tears further, and is calmer for a moment. While it tips over, the last fibres give way: a tearing that swells,
+ * with cracks in it, until it is off its stump.
+ */
+function trunkBreak(): Wave[] {
+  const secs = 2.7, all: Break[] = [[0.001, 1.1, 0.55, 0.5], [rnd(0.012, 0.025), 0.8, 0.7, 0.3], [rnd(0.035, 0.07), 0.9, 0.6, 0.7]];
+  all.push(...breaks(rnd(9, 14), () => 0.03 + 0.3 * random() ** 1.5, () => 0.12 + 0.5 * random() ** 2, () => rnd(0.65, 1.1)));
+  all.push(...breaks(rnd(22, 32), () => 0.4 + 1.9 * random() ** 0.65, () => 0.05 + 0.42 * random() ** 2.5, () => rnd(0.7, 1.4)));
+  return finish(wide(secs, all, (out) => course(out, [0, 0.03, 0.16, 0.5, 1.2, 1.9, 2.3, 2.7], [
+    [-34, -25, -33, -44, -41, -36, -39, -70],
+    [-32, -24, -33, -44, -41, -36, -39, -70],
+    [-32, -25, -34, -44, -41, -36, -38, -70],
+    [-34, -29, -37, -48, -45, -39, -41, -70],
+    [-39, -34, -42, -53, -50, -44, -45, -72],
+    [-46, -42, -50, -60, -56, -50, -51, -76],
+  ], 0.75)), 1.15, 0.2);
+}
+
+/**
+ * The tree hits soil or grass. Not one blow: branches give way first, then the trunk comes down, all of it within a tenth of a second, and the ground
+ * rumbles. The crown is crushed for a second more, which gets brighter as thinner branches, leaves and grass follow the thick ones. It settles once more.
+ */
+function crash(): Wave[] {
+  const secs = 2.9, again = rnd(1.5, 1.7);
+  const all = [
+    ...breaks(rnd(14, 20), () => 0.02 + 0.3 * random() ** 1.3, () => 0.25 + 0.75 * random() ** 2, () => rnd(0.5, 0.9)),
+    ...breaks(rnd(34, 46), () => about(0.75, 0.5), () => 0.1 + 0.8 * random() ** 2.4, () => rnd(0.6, 1.4)),
+    ...breaks(rnd(7, 11), () => about(again, 0.1), () => 0.1 + 0.45 * random() ** 2, () => rnd(0.6, 1.2)),
+    ...breaks(rnd(5, 9), () => again + 0.15 + 0.8 * random() ** 1.6, () => 0.03 + 0.12 * random() ** 2, () => rnd(1, 1.5)),
+  ];
+  // the trunk and the thickest branches reach the ground one after the other
+  const falls = [[rnd(0.012, 0.025), 1], [rnd(0.06, 0.1), rnd(0.6, 1)], [rnd(0.14, 0.24), rnd(0.35, 0.8)], [rnd(0.3, 0.5), rnd(0.2, 0.5)], [again, rnd(0.3, 0.5)]];
+  return finish(wide(secs, all, (out) => {
+    course(out, [0, 0.035, 0.12, 0.3, 0.6, 1, 1.35, again, again + 0.25, 2.3, secs], [
+      [-32, -21, -20, -25, -30, -29, -33, -30, -37, -48, -75],
+      [-30, -18, -17, -22, -27, -26, -32, -29, -36, -46, -75],
+      [-30, -19, -18, -23, -27, -26, -32, -30, -36, -47, -75],
+      [-31, -21, -20, -24, -27, -26, -32, -30, -36, -46, -75],
+      [-38, -30, -29, -33, -32, -31, -37, -35, -40, -49, -78],
+      [-45, -39, -38, -40, -36, -35, -41, -39, -45, -54, -80],
+    ], 0.58);
+    for (const [at, much] of falls) {
+      const shake = uneven(0.4, 0.6), long = rnd(0.045, 0.075);
+      band(out, 0, (t) => 0.13 * much * shake(t) * min(1, t / 0.005) * exp(-t / long), at, 0.4);
+      band(out, 1, (t) => 0.1 * much * shake(t) * min(1, t / 0.003) * exp(-t / (long * 0.6)), at, 0.3);
+    }
+  }), 1.3, 0.4);
+}
+/** A piece of a branch lands on soil or grass: it breaks, presses into the ground, and crushes what grows there. */
+function log(): Wave[] {
+  const out = wave(0.45), long = rnd(0.02, 0.035), shake = uneven(0.45, 0.6);
+  for (const [at, level, deep] of breaks(rnd(3, 6), () => 0.002 + 0.1 * random() ** 1.6, () => rnd(0.25, 0.8), () => rnd(0.6, 1.1))) split(out, at, level, deep);
+  band(out, 0, (t) => 0.13 * shake(t) * min(1, t / 0.004) * exp(-t / long), 0, 0.3);
+  band(out, 1, (t) => 0.14 * shake(t) * min(1, t / 0.002) * exp(-t / (long * 0.7)), 0, 0.3);
+  course(out, [0, 0.01, 0.06, 0.18, 0.45], [[-90, -90, -90, -90, -90], [-44, -30, -38, -52, -80], [-42, -28, -36, -50, -80], [-42, -28, -35, -48, -80], [-44, -32, -38, -50, -80], [-50, -39, -44, -55, -80]], 0.7);
+  return finish([out], 1.2, 0.1);
 }
 
 /** Of each sound: how many versions, so that it never repeats exactly; how it is made; its loudness; metres until it is half as loud; and how much of it comes back outdoors and indoors. */
@@ -379,10 +618,20 @@ export const KINDS = {
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },
-  twig: { n: 4, make: () => snap(0.12), level: 0.3, near: 9, out: 0.15, in: 0.4 },
-  crack: { n: 3, make: () => snap(1), level: 0.6, near: 15, out: 0.25, in: 0.5 },
-  crash: { n: 3, make: crash, level: 0.75, near: 16, out: 0.24, in: 0.5 },
-  log: { n: 4, make: log, level: 0.3, near: 8, out: 0.12, in: 0.4 },
+  loose: { n: 4, make: magLoose, level: 0.27, near: 5, out: 0.05, in: 0.4 },
+  touch: { n: 4, make: magTouch, level: 0.15, near: 4, out: 0.04, in: 0.4 },
+  insert: { n: 4, make: magIn, level: 0.24, near: 5, out: 0.05, in: 0.4 },
+  pull: { n: 4, make: boltBack, level: 0.29, near: 5, out: 0.06, in: 0.45 },
+  shut: { n: 4, make: boltHome, level: 0.28, near: 6, out: 0.06, in: 0.45 },
+  clipLoose: { n: 4, make: clipLoose, level: 0.19, near: 4, out: 0.04, in: 0.4 },
+  clipTouch: { n: 4, make: clipTouch, level: 0.1, near: 4, out: 0.03, in: 0.4 },
+  clipIn: { n: 4, make: clipIn, level: 0.22, near: 5, out: 0.05, in: 0.4 },
+  slideBack: { n: 4, make: slideBack, level: 0.2, near: 5, out: 0.05, in: 0.45 },
+  slideHome: { n: 4, make: slideHome, level: 0.25, near: 5, out: 0.06, in: 0.45 },
+  twig: { n: 5, make: twigSnap, level: 0.15, near: 9, out: 0.15, in: 0.4 },
+  crack: { n: 4, make: trunkBreak, level: 0.4, near: 15, out: 0.25, in: 0.5 },
+  crash: { n: 4, make: crash, level: 0.56, near: 16, out: 0.24, in: 0.5 },
+  log: { n: 6, make: log, level: 0.17, near: 8, out: 0.12, in: 0.4 },
 };
 export type SoundKind = keyof typeof KINDS;
 

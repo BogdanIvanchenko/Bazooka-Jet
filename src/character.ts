@@ -113,7 +113,7 @@ const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.12, -0.01), bolt: [new THREE.Vector3(0.03, 0.09, 0.12), new THREE.Vector3(0.03, 0.09, -0.02)] },
 ];
 /** When, as a share of the reload: hand at the magazine, it is out, a new one is in hand, at the weapon, it clicks in, hand at the bolt, bolt pulled, let go. */
-const BEAT = { grab: 0.13, out: 0.24, belt: 0.42, back: 0.6, click: 0.68, bolt: 0.79, pull: 0.88 };
+export const BEAT = { grab: 0.13, out: 0.24, belt: 0.42, back: 0.6, click: 0.68, bolt: 0.79, pull: 0.88 };
 const BELT = new THREE.Vector3(0.2, 0.03, 0.12); // from the hips
 
 /** The weapon on the back, for hands that climb: the rifle across it, the pistol at the hip. Seen from the chest, and which way it turns. */
@@ -185,6 +185,8 @@ export class Character {
   private was: number | null = null; // reload, the frame before
   /** How far a reload is, 0–1, or null. */
   reload: number | null = null;
+  /** Called while it reloads: how far that was the frame before, and how far it is now, 0–1. */
+  onReload: ((from: number, to: number) => void) | null = null;
   /** Called when a magazine falls out of the weapon. */
   onDrop: ((at: THREE.Vector3) => void) | null = null;
   weapon = 0;
@@ -486,6 +488,7 @@ export class Character {
     this.follow(dt);
     const r = this.reload;
     if (r !== null && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
+    if (r !== null) this.onReload?.(this.was ?? r, r);
     this.was = r;
   }
 

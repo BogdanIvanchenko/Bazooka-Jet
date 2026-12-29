@@ -25,7 +25,7 @@ import { Editor } from './editor/editor';
 import { Effects } from './effects';
 import { clearJolts, jolt, updateJolts } from './jolt';
 import { Leaves, type Shedding } from './leaves';
-import { Character } from './character';
+import { BEAT, Character } from './character';
 import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
@@ -455,9 +455,20 @@ interface Remote {
   burns: boolean;
   swim: Swim | null;
 }
-/** Its empty magazines fall to the ground. */
+/** The sounds of a reload, of the rifle and of the pistol: at which share of it each has its loud knock, and how many seconds before that it starts. */
+const RATTLE: [SoundKind, number, number][][] = [
+  [['loose', BEAT.out, 0.11], ['touch', BEAT.back - 0.035, 0], ['insert', BEAT.click, 0.078], ['pull', BEAT.pull, 0.143], ['shut', BEAT.pull + 0.055, 0.012]],
+  [['clipLoose', BEAT.out - 0.05, 0.02], ['clipTouch', BEAT.back, 0], ['clipIn', BEAT.click, 0.012], ['slideBack', BEAT.pull, 0.075], ['slideHome', BEAT.pull + 0.06, 0.027]],
+];
+/** Its empty magazines fall to the ground, and the weapon is heard while it is loaded. */
 function loads(ch: Character, v: THREE.Vector2) {
   ch.onDrop = (at) => effects.magazine(at, v.x, v.y);
+  ch.onReload = (from, to) => {
+    for (const [kind, at, early] of RATTLE[ch.weapon]) {
+      const start = Math.max(0.001, at - early / GUNS[ch.weapon].reloadTime);
+      if (from < start && to >= start) heard(kind, ch.root.position);
+    }
+  };
 }
 const remotes = new Map<number, Remote>();
 const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2]);
