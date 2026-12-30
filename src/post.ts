@@ -6,6 +6,7 @@ import { LAMPS, hazeLamps } from './light';
 import { Blur, type Sharp } from './blur';
 import { Bounce } from './bounce';
 import { DepthFirst } from './depthfirst';
+import { Film } from './film';
 import { DEPTH, NOISE, NORMAL, pass } from './pass';
 import { LOOK } from './quality';
 import { Water } from './water';
@@ -45,6 +46,7 @@ export class Post {
   private readonly water = new Water();
   private readonly bounce = new Bounce();
   private readonly blur = new Blur();
+  private readonly film = new Film();
   /** How far the wind has carried the mist. */
   readonly drift = new THREE.Vector3();
   /** Is there a sky box? */
@@ -207,6 +209,9 @@ export class Post {
       gl_FragColor = vec4(mix(textureLod(tAdd, vUv, 0.0).rgb, s / 16.0, uSpread), 1.0);
     }`, { tMap: { value: null }, tAdd: { value: null }, uPx: { value: new THREE.Vector2() }, uSpread: { value: 0.5 } });
   private readonly outMat = pass(/* glsl */ `
+    #ifdef FILM
+      #include <tonemapping_pars_fragment>
+    #endif
     varying vec2 vUv; uniform sampler2D tMap, tAo, tGlow, tDepth, tFog; uniform bool uAir, uWet; uniform vec2 uFogPx; uniform float uAo, uGlow, uNear, uFar, uContrast, uSaturation, uVignette; uniform vec2 uAoPx;
     float away(vec2 uv) { return uNear * uFar / (uFar - textureLod(tDepth, uv, 0.0).r * (uFar - uNear)); }
     void main() {
@@ -245,8 +250,12 @@ export class Post {
       c += textureLod(tGlow, vUv, 0.0).rgb * uGlow;
       c *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(vUv - 0.5) * 1.4142);
       gl_FragColor = vec4(c, 1.0);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
+      #ifdef FILM
+        gl_FragColor = sRGBTransferOETF(vec4(ACESFilmicToneMapping(gl_FragColor.rgb), 1.0)); // three.js does this only for the screen
+      #else
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      #endif
       c = mix(vec3(dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722))), gl_FragColor.rgb, uSaturation);
       c = 0.35 * pow(max(c, 0.0) / 0.35, vec3(uContrast)); // black stays black, dark tones aren't cut off
       // a little noise, so dark gradients have no visible steps
@@ -261,6 +270,8 @@ export class Post {
 
   /** Only the first part of it: occlusion and mist. For the blur, which comes in between. */
   private readonly mixMat = Object.assign(pass(this.outMat.fragmentShader, this.outMat.uniforms), { defines: { MIX: '' } });
+  /** The same as `outMat`, for the film look, which comes after it. */
+  private readonly gradeMat = Object.assign(pass(this.outMat.fragmentShader, this.outMat.uniforms), { defines: { FILM: '' } });
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const target = (o: THREE.RenderTargetOptions = {}) => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, ...o });
@@ -313,8 +324,8 @@ export class Post {
     });
   }
 
-  /** `half` is half the width of the arena, which the water fills. Without `sharp` there is no distance blur. */
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef | null, half: number, sharp: Sharp | null) {
+  /** `half` is half the width of the arena, which the water fills. Without `sharp` there is no distance blur, without `film` no film look. */
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef | null, half: number, sharp: Sharp | null, film = false) {
     const r = this.renderer;
     camera.layers.enableAll();
     r.toneMappingExposure = def.exposure;
@@ -448,6 +459,10 @@ export class Post {
     out.uContrast.value = def.contrast;
     out.uSaturation.value = def.saturation;
     out.uVignette.value = def.vignette;
-    this.run(this.outMat, null);
+    if (film && this.film.on) {
+      this.film.prepare(this.scene.width, this.scene.height, performance.now());
+      this.run(this.gradeMat, this.film.from);
+      this.run(this.film.mat, null);
+    } else this.run(this.outMat, null);
   }
 }

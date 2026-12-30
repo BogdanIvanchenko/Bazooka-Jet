@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import './demo.css';
 import type { Card } from './card';
-import { MINE, QUALITIES, setPicture, type QualityKey } from './config';
+import { MINE, QUALITIES, setFilm, setPicture, type QualityKey } from './config';
 import { FOLLOW } from './follow';
 import { WEATHERS, type LightingDef, type WeatherDef } from './leveldata';
 import type { ActMsg } from './net';
@@ -210,6 +210,8 @@ export class Demo {
       i.onchange = () => this.change({ [key]: i.checked }, false);
       return row(label, i, hint);
     };
+    const film = el('input', { type: 'checkbox', checked: MINE.film.on === 'on' });
+    film.onchange = () => setFilm({ on: film.checked ? 'on' : 'off' });
     const focus = [...p.querySelectorAll('select, input, button')].indexOf(document.activeElement!);
     p.replaceChildren(
       el('div', { className: 'title' }, 'GRAPHICS'),
@@ -231,9 +233,11 @@ export class Demo {
       check('Soft shading in corners', 'shade', 'Ambient occlusion'),
       check('Glow around lights', 'glow', 'Bloom'),
       check('Blur in the distance', 'blur', 'Costs a little speed'),
+      row('Film look', film, 'Softer edges and a little grain'),
       el('div', { className: 'row' },
         el('button', { type: 'button', onclick: () => {
           setPicture(PICTURE);
+          setFilm({ on: 'on' });
           this.change({ ...START });
         } }, 'Defaults'),
         el('button', { type: 'button', className: 'primary', onclick: () => this.toggle() }, 'Close')),

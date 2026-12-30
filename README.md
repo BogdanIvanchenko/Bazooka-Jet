@@ -86,6 +86,7 @@ These are the defaults; the configurator changes them.
   how many leaves fall. *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
   edges, coarser mist and mirror images, and on Low 75% of the sharpness. Auto aims at *Frames per second* (90): if there are fewer it goes down within a second or two, and
   after 15 s with time to spare it tries to go up again. It never gets less sharp than *Lowest sharpness* (60%). In co-op these settings stay everybody's own.
+  *Film look*: softens the hard edges of voxels (40%) and adds moving grain (30%), of a size to choose, so the picture looks more like a movie. The editor shows the picture without it. In co-op it stays everybody's own too.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.
@@ -425,6 +426,7 @@ exported level to change it.
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.
 - **Distance blur**: `src/blur.ts` works on the picture after occlusion and mist, before glow and grading.
+- **Film look**: `src/film.ts` softens the finished picture and adds grain, as the last step. Both go by the height of the picture, so they look the same on every display.
 - **Bounced light**: `src/bounce.ts` sends rays through the finished picture and averages them over many frames; the
   Lambert materials add the result in the next frame, more than natural on dark surfaces (`src/light.ts`).
 - **Glowing walls**: `src/glow.ts` works out the windows per voxel, in the shader and again for the light they give.

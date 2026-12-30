@@ -1685,7 +1685,7 @@ function draw() {
 
   updateHud(dt);
   level.scenery.simplify(camera, renderer.domElement.height);
-  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim });
+  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim }, true);
   recoil.undo();
 }
 {

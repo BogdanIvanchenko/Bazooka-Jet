@@ -22,8 +22,10 @@ export interface Config {
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { sound: { volume: number; steps: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number } };
+  effects: { sound: { volume: number; steps: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number }; film: FilmConfig };
 }
+/** The film look, see film.ts. */
+export interface FilmConfig { on: 'on' | 'off'; soft: number; grain: number; size: number }
 /** What makes characters climb. */
 export const CLIMBS = { key: 'With Space', off: 'Never' };
 export type ClimbKey = keyof typeof CLIMBS;
@@ -152,6 +154,12 @@ export const SECTIONS: SectionDef[] = [
       num('fps', 'Frames per second', 90, 30, 240, 5, 'fps', 'For Auto: it lowers the quality if there are fewer, and raises it when there is time. A display with 60 Hz never shows more than 60'),
       num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'For Auto: how much of its sharpness the picture may lose, as a last resort. Displays with very fine pixels, like those of MacBooks, lose some of it first, as it hardly shows there'),
     ] },
+    { key: 'film', label: 'Film look', note: 'Makes the picture less razor-sharp, like a movie. In co-op these settings stay your own.', fields: [
+      { key: 'on', label: 'Film look', kind: 'choice', start: 'on', options: { on: 'On', off: 'Off' } },
+      num('soft', 'Soft edges', 40, 0, 100, 5, '%', 'How much the hard edges of voxels run into each other. At 0 the picture stays as sharp as it is drawn'),
+      num('grain', 'Grain', 30, 0, 100, 5, '%', 'How strong the grain is. Black and white areas get the least. At 0 there is none'),
+      num('size', 'Grain size', 100, 50, 300, 10, '%', 'Fine like modern film, or coarse like old film'),
+    ] },
   ] },
 ];
 
@@ -187,13 +195,13 @@ export function useConfig(raw: unknown) {
   for (const f of heard) f();
 }
 
-/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at and how sharp it stays at least (0–1). */
-export const MINE = { grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Loudness of footsteps. */ steps: 1, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
+/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at how sharp it stays at least (0–1), and the film look. */
+export const MINE = { film: { on: 'on', soft: 40, grain: 30, size: 100 } as FilmConfig, grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Loudness of footsteps. */ steps: 1, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
 let own = CONFIG; // this player's settings, also while others are in use
 function keepMine() {
   own = structuredClone(CONFIG);
   const { picture } = own.effects;
-  Object.assign(MINE, { grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100, steps: own.effects.sound.steps / 100 });
+  Object.assign(MINE, { film: { ...own.effects.film }, grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100, steps: own.effects.sound.steps / 100 });
 }
 const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 
@@ -201,6 +209,15 @@ const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 export function setPicture(p: Partial<Pick<typeof MINE, 'quality' | 'fps' | 'sharp' | 'res'>>) {
   Object.assign(MINE, p);
   for (const c of [own, CONFIG]) Object.assign(c.effects.picture, { quality: MINE.quality, fps: MINE.fps, sharp: Math.round(MINE.sharp * 100) });
+  try {
+    store();
+  } catch { /* blocked: until the page is closed */ }
+}
+
+/** The film look, set in the demo. */
+export function setFilm(p: Partial<FilmConfig>) {
+  Object.assign(MINE.film, p);
+  for (const c of [own, CONFIG]) Object.assign(c.effects.film, MINE.film);
   try {
     store();
   } catch { /* blocked: until the page is closed */ }
