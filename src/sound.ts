@@ -9,8 +9,8 @@ const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'wate
 const STORE = 'voxel-shooter.mute';
 /** What one hears all the time in some weather. These, the thunder, the steps on snow and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
-  clear: { file: new URL('./sounds/clear.mp3', import.meta.url).href, level: 6 }, // this one and the light rain are recorded very quietly
-  rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 },
+  clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
+  rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 }, // it is recorded very quietly
   heavyRain: { file: new URL('./sounds/heavyrain.mp3', import.meta.url).href, level: 0.45 },
   sandstorm: { file: new URL('./sounds/sandstorm.webm', import.meta.url).href, level: 0.8 },
 };
