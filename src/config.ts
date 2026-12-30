@@ -17,7 +17,7 @@ export interface GunConfig { damage: number; rpm: number; range: number; magazin
 export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; hill: number; jump: number; water: number; climb: ClimbKey; over: number; up: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number } };
+  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
@@ -85,6 +85,11 @@ export const SECTIONS: SectionDef[] = [
       num('radius', 'Blast radius', 2.6, 0.5, 6, 0.1, 'm', 'Size of the explosion and of the holes it tears into ground, walls and trees'),
       num('range', 'Throwing range', 18, 3, 40, 1, 'm'),
       num('cooldown', 'Cooldown', 40, 0, 120, 1, 's', 'Until the next one can be thrown'),
+    ] },
+    { key: 'sights', label: 'Aiming down the sights', note: 'While the right mouse button is held, with any weapon. A weapon that is more accurate by itself stays so.', fields: [
+      num('zoom', 'Zoom', 30, 0, 200, 5, '%', 'How much bigger everything looks. At 0 the camera stays as it is'),
+      num('accuracy', 'Accuracy', 80, 0, 100, 1, '%', '100: every bullet goes to the crosshair'),
+      num('low', 'Accuracy, crouching', 100, 0, 100, 1, '%', 'With Left Ctrl held as well, or lying down'),
     ] },
   ] },
   { key: 'inventory', label: 'Inventory', note: 'What characters carry besides weapons.', items: [

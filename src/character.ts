@@ -15,6 +15,7 @@ export interface Pose {
   low: number; // 1 crouches, 2 crawls
   slope: number; // of the ground it lies on, radians
   fire?: boolean; // wants to shoot
+  sights?: boolean; // looks down the sights
   climbing?: { climb: Climb; k: number } | null; // over or up something, and how far that is, 0–1
   down?: Thrown | null; // by an explosion
   dip?: Dip | null; // it jumps into water
@@ -108,6 +109,8 @@ const GRIP = new THREE.Vector3(0, -0.05, 0);
  * `snap`: radians per second at most, so that it swings from the leaves of a tree to the ground behind them.
  */
 const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, snap: 8, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
+/** Looking down the sights, the weapon comes up to the eye: how far to the left, up and ahead. The head comes down to it, radians. */
+const SIGHTS = [{ aside: 0.03, up: 0.225, ahead: 0.09, nod: 0.28 }, { aside: 0.01, up: 0.29, ahead: 0.03, nod: 0.1 }];
 /** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
 const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
@@ -181,6 +184,7 @@ export class Character {
   private sitK = 0;
   private carryK = 0; // the weapon is carried, not aimed
   private shot = 9; // seconds since the last one
+  private sightK = 0; // the weapon is at the eye
   private readonly aimed = { at: new THREE.Vector3(), turn: new THREE.Quaternion() }; // the weapon as it would be aimed
   private still = 0; // seconds it stands around
   private act = 0; // which of the idle animations plays …
@@ -325,6 +329,10 @@ export class Character {
   /** Is the weapon far enough down from a sprint to shoot? */
   get ready(): boolean {
     return this.carryK < 0.25 && this.idleAway < 0.25 && this.stuntK < 0.25;
+  }
+  /** How far the weapon is up at the eye, 0–1. */
+  get sights(): number {
+    return smooth(this.sightK);
   }
   /** How far it is aimed, 0–1. */
   get aiming(): number {
@@ -488,7 +496,8 @@ export class Character {
     this.shot = this.kick >= 1 ? 0 : this.shot + dt;
     const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35);
     this.carryK = ease(this.carryK, carry ? 1 : 0, c ? 16 : carry ? 9 : p.fire || this.shot < 0.35 ? 30 : 11);
-    const breath = Math.sin(this.time * 1.8);
+    this.sightK = clamp(this.sightK + (p.sights ? dt : -dt) / 0.22, 0, 1);
+    const breath = Math.sin(this.time * 1.8), sights = this.sights * (1 - this.crawlK);
     this.idle(dt, p);
     let q = blend(blend(STAND, KNEEL, k), steps, this.moveK);
     q = blend(q, JUMP, this.airK * (1 - 0.35 * smooth((this.flying - 0.45) / 0.3)));
@@ -501,7 +510,7 @@ export class Character {
     const dip = this.landed * (1 - k) * (1 - this.crawlK) * (1 - this.stuntK);
     this.body.position.y = this.stepOffset;
     this.body.rotation.x = -this.tilt * this.crawlK;
-    this.pose({ ...q, hips: q.hips - dip * 0.24, lean: q.lean + dip * 0.3 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
+    this.pose({ ...q, hips: q.hips - dip * 0.24 - sights * 0.025, lean: q.lean + dip * 0.3 + sights * 0.07 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
     this.follow(dt);
     const r = this.reload;
     if (r !== null && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
@@ -565,6 +574,7 @@ export class Character {
     // looking around: head, weapon lowered; aiming: weapon at the eye, and slowly to both sides; the magazine
     const see = act(0, [0, 0], [1.1, 0.95], [2.5, 1.05], [3.7, -0.85], [5.6, -1], [7, 0]), nod = act(0, [0, 0], [1.6, -0.12], [3, 0.06], [4.8, -0.12], [7, 0]), rest = act(0, [0, 0], [1, 1], [5.9, 1], [7, 0]);
     const sight = act(1, [0, 0], [1.1, 1], [5.4, 1], [6.5, 0]), scan = act(1, [0, 0], [1.1, 0], [2.4, 0.16], [4.2, -0.16], [5.6, 0], [6.5, 0]);
+    const eyed = this.sights * (1 - 0.8 * lie), cheek = Math.max(sight, eyed); // on the weapon
     const check = act(2, [0, 0], [0.7, 1], [5.2, 1], [6, 0]), eye = act(2, [0, 0], [0.7, 0.45], [1.3, 0.5], [1.9, 1], [3.9, 1], [4.6, 0.6], [6, 0]);
     // thrown down or diving, all of the body turns, not only its upper half
     const does = this.stunt, much = does ? this.stuntK : 0, straight = does ? does.straight * much * (1 - lie) : 0, pitch = straight * q.lean;
@@ -582,14 +592,15 @@ export class Character {
       b.hips.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(UP, does.roll * much * 0.5));
     }
     b.head.position.copy(from(b.chest, 0, REST.head[1] - REST.chest[1], 0));
-    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + (lean + bow) * 0.15 - AIM.head * eyes + 0.3 * busy + (this.climb?.at.look ?? 0) * this.climbK + (does?.head ?? 0) * pitch + nod + 0.16 * sight + 0.42 * eye, -hold.turn * 0.15 * (1 - carry) + see + scan + 0.2 * eye, 0.02 * rock - 0.16 * sight * (this.weapon ? 0.3 : 1), 'YXZ'));
+    b.head.quaternion.setFromEuler(new THREE.Euler(0.05 + (lean + bow) * 0.15 - AIM.head * eyes + 0.3 * busy + (this.climb?.at.look ?? 0) * this.climbK + (does?.head ?? 0) * pitch + nod + 0.16 * sight + SIGHTS[this.weapon].nod * eyed + 0.42 * eye, -hold.turn * 0.15 * (1 - carry) + see + scan + 0.2 * eye, 0.02 * rock - 0.16 * cheek * (this.weapon ? 0.3 : 1), 'YXZ'));
 
     // the weapon points straight ahead, whatever the body does
     const bob = m * mix(0.006, 0.014, run) * Math.cos(2 * TURN * u) + breath * 0.003;
     this.gun.position.copy(hold.at).applyEuler(new THREE.Euler(lean, 0, 0)).add(b.chest.position);
     // lying, it is held in front of the face
     if (lie > 0.001) this.gun.position.lerp(new THREE.Vector3(-0.07 + 0.03 * crawls, 0.3, b.chest.position.z + (this.weapon ? 0.72 : 0.5) + 0.03 * Math.abs(crawls)), lie);
-    this.gun.position.y += bob;
+    const raised = SIGHTS[this.weapon];
+    this.gun.position.add(new THREE.Vector3(raised.aside * eyed, raised.up * eyed + bob * (1 - 0.5 * eyed), raised.ahead * eyed));
     const thrown = this.kick * this.recoil;
     this.gun.position.z -= thrown * (this.weapon ? 0.09 : 0.13);
     // for a reload it comes closer, with its muzzle up and the magazine to the left; a push at the end
@@ -670,7 +681,7 @@ export class Character {
     [b.armL, b.armR].forEach((arm, i) => {
       const fore = i ? b.foreR : b.foreL, [x, y, z] = REST[i ? 'armR' : 'armL'];
       arm.position.copy(from(b.chest, x, y - REST.chest[1], z));
-      const hand = (i ? GRIP : left).clone().applyMatrix4(this.gun.matrix), pole = new THREE.Vector3(i ? -0.7 : 0.45 + 0.35 * lie, -1 + 0.6 * lie, 0);
+      const hand = (i ? GRIP : left).clone().applyMatrix4(this.gun.matrix), pole = new THREE.Vector3(i ? -0.7 - 0.2 * eyed : 0.45 + 0.35 * lie, -1 + 0.6 * lie + (i ? 0.25 * eyed : 0), 0);
       if (carry > 0.001) {
         pole.lerp(i ? elbow : new THREE.Vector3(0.4, -0.5, -1), carry);
         if (!i) {

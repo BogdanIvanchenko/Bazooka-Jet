@@ -82,7 +82,7 @@ export class Details {
 
   /** Call every frame before drawing. `lines`: height of the picture in pixels. `busy` tells which ones aren't drawn as they are now yet. */
   update(camera: THREE.PerspectiveCamera, lines: number, busy: ReadonlySet<VoxelPiece>) {
-    const now = performance.now(), eye = camera.position, one = (this.one = lines / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))));
+    const now = performance.now(), eye = camera.position, one = (this.one = lines / (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))));
     this.view.setFromProjectionMatrix(this.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     let next: Item | null = null, nearest = Infinity;
     for (const i of this.items) {

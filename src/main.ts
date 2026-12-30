@@ -493,6 +493,7 @@ interface Remote {
   dip: (Dip & { hit: boolean; got: number }) | null;
   v: THREE.Vector2; // speed over the ground
   burns: boolean;
+  sights: boolean; // aims down them
   swim: Swim | null;
 }
 /** The sounds of a reload, of the rifle and of the pistol: at which share of it each has its loud knock, and how many seconds before that it starts. */
@@ -521,7 +522,7 @@ function addRemote(id: number, color: number) {
   scene.add(ch.root);
   const v = new THREE.Vector2();
   loads(ch, v);
-  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0, climbing: null, down: null, dip: null, burns: false, swim: null });
+  remotes.set(id, { v, ch, x: at.x, y: at.y, z: at.z, yaw: 0, moving: false, a: 0, low: 0, climbing: null, down: null, dip: null, burns: false, sights: false, swim: null });
 }
 
 function clearRemotes() {
@@ -594,7 +595,7 @@ net.onMessage = (m: NetMsg) => {
     case 'state': {
       const r = remotes.get(m.from);
       if (!r) break;
-      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0, burns: m.b === 1 });
+      Object.assign(r, { x: m.x, y: m.y ?? 0, z: m.z, yaw: m.yaw, moving: m.moving, a: m.a ?? 0, low: m.k ?? 0, sights: m.s === 1, burns: m.b === 1 });
       const climbing = m.a === 4 ? unpackClimb(m.v) : null;
       if (climbing && r.climbing) climbing.k = Math.max(climbing.k, r.climbing.k - 0.1); // it goes on by itself between the messages
       if (climbing || r.climbing) r.climbing = climbing;
@@ -692,7 +693,7 @@ function setMode(m: Mode) {
   editBtn.textContent = m === 'test' ? 'Back to editor (F2)' : 'Level editor (F2)';
   // drop held input so nothing keeps firing or walking after the switch
   keys.clear();
-  firing = jumpRequest = shiftRequest = crawlRequest = nadeAiming = nadeRelease = false;
+  firing = sighting = jumpRequest = shiftRequest = crawlRequest = nadeAiming = nadeRelease = false;
   muzzleLight.intensity = 0;
   for (const o of [cross, aimLine.mesh, player.root]) o.visible = !edit;
   reloadRing.visible = nadeArc.mesh.visible = false;
@@ -716,7 +717,7 @@ function grabMouse() {
   Promise.resolve(renderer.domElement.requestPointerLock() as unknown).catch(() => {});
 }
 document.addEventListener('pointerlockchange', () => {
-  if (follow.on && !document.pointerLockElement) firing = nadeAiming = false;
+  if (follow.on && !document.pointerLockElement) firing = sighting = nadeAiming = false;
   showLook();
 });
 function switchView() {
@@ -738,6 +739,7 @@ function setView() {
   const behind = follow.on && !edit;
   camera.fov = behind ? FOLLOW.fov : edit ? CAMERA.fov[0] : fov;
   camera.far = behind ? FOLLOW.fog[1] + 2 : 200; // the editor sets its own
+  camera.zoom = 1;
   camera.updateProjectionMatrix();
   if (behind) {
     [fog.near, fog.far] = FOLLOW.fog;
@@ -841,7 +843,7 @@ const levelsBtn = document.getElementById('levels-btn') as HTMLButtonElement;
 function openLevels() {
   levelsBtn.blur();
   keys.clear();
-  firing = nadeAiming = false;
+  firing = sighting = nadeAiming = false;
   if (document.pointerLockElement) document.exitPointerLock();
   gallery.open();
 }
@@ -867,7 +869,8 @@ let lastShot = -Infinity; // ms
 let jumpRequest = false;
 let crawlRequest = false;
 let shiftRequest = false;
-let nadeAiming = false; // RMB / G held: show the arc
+let sighting = false; // RMB held: aims down the sights
+let nadeAiming = false; // G held: show the arc
 let nadeRelease = false; // released: throw
 
 const ROLE_STORE = 'voxel-shooter.role';
@@ -981,29 +984,27 @@ addEventListener('keyup', (e) => {
 });
 addEventListener('blur', () => {
   keys.clear();
-  firing = false;
+  firing = sighting = false;
   nadeAiming = false; // cancel a held grenade
 });
 addEventListener('pointermove', (e) => {
   if (document.pointerLockElement) {
     // now and then a browser reports a huge jump
-    if (follow.on && Math.hypot(e.movementX, e.movementY) < 400) follow.look(e.movementX, e.movementY);
+    if (follow.on && Math.hypot(e.movementX, e.movementY) < 400) follow.look(e.movementX / camera.zoom, e.movementY / camera.zoom);
     return;
   }
   mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
 });
-renderer.domElement.addEventListener('pointerdown', (e) => {
+// not pointer events: there a second button is not heard while the first is held
+renderer.domElement.addEventListener('mousedown', (e) => {
   if (mode === 'edit') return;
   if (follow.on && document.pointerLockElement !== renderer.domElement) return grabMouse();
   if (e.button === 0) firing = true;
-  if (e.button === 2) nadeAiming = true;
+  if (e.button === 2) sighting = true;
 });
-addEventListener('pointerup', (e) => {
+addEventListener('mouseup', (e) => {
   if (e.button === 0) firing = false;
-  if (e.button === 2 && nadeAiming) {
-    nadeAiming = false;
-    nadeRelease = true;
-  }
+  if (e.button === 2) sighting = false;
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
 let wheelAcc = 0;
@@ -1202,7 +1203,7 @@ function aimPoint(): THREE.Vector3 {
  * bore on straight instead of up along the slope or down into the floor. Then this is the point under the mouse at the gun's height.
  */
 function levelAim(pos: THREE.Vector3): THREE.Vector3 | null {
-  const { terrain } = level, way = aim.clone().sub(camera.position).normalize(), gunY = pos.y + GUN_HEIGHT[motor.low];
+  const { terrain } = level, way = aim.clone().sub(camera.position).normalize(), gunY = pos.y + GUN_HEIGHT[motor.low] + (motor.low === 2 ? 0 : 0.18 * player.sights);
   if (aimTarget || way.y > -0.1) return null;
   const front = aim.clone().addScaledVector(way, -0.05), behind = aim.clone().addScaledVector(way, 0.05);
   if (terrain.flat || !terrain.solid(behind) || terrain.bridgeOver(aim.x, aim.z)) return null;
@@ -1548,6 +1549,11 @@ function draw() {
   const moving = !helpless && (mv.lengthSq() > 0 || motor.vel.length() > 0.3 || motor.shoved.length() > 0.5); // also while it comes to a stop
   wade(pos, moving, dt);
 
+  const zoom = 1 + (CONFIG.weapons.sights.zoom / 100) * player.sights;
+  if (camera.zoom !== zoom) {
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+  }
   if (follow.on) {
     follow.place(camera, pos, motor.low, !motor.grounded, dt);
     sway(moving, dt);
@@ -1568,7 +1574,8 @@ function draw() {
   player.target = mark;
   player.flat = !!inside;
   aimTorch(inTunnel ? mark : aim, dt);
-  player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
+  const sights = sighting && !nadeAiming && hands && player.reload === null && drawDelay <= 0;
+  player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, sights, fire: hands && (firing || nadeAiming || sights), low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   tread(player, !!dip);
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
@@ -1586,8 +1593,9 @@ function draw() {
   // a reload goes on after climbing
   const shots = gun.update(hands ? dt : 0, firing && hands && drawDelay <= 0 && turning < 0.7 && player.ready);
   const extra = inside ? gun.spec.range : rangeExtra();
+  const steady = CONFIG.weapons.sights, own = gun.spec.spreadDeg, spread = THREE.MathUtils.lerp(own, Math.min(own, (100 - (motor.low ? steady.low : steady.accuracy)) / 10), player.sights);
   for (let i = 0; i < shots; i++) {
-    projectiles.fire(gun.spec, muzzle, mark, true, gun.spec.spreadDeg, extra);
+    projectiles.fire(gun.spec, muzzle, mark, true, spread, extra);
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
     effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, slot === 1);
     sound.play(slot === 1 ? 'pistol' : 'rifle', { wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
@@ -1678,7 +1686,7 @@ function draw() {
     for (const q of [r.down, r.dip]) if (q) q.s = Math.max(q.s, Math.min(q.got + 0.1, q.s + dt * 1.2)); // about as fast as it is, until the next message
     landing(p, r.ch.yaw, r.down, r.dip);
     if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
-    r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
+    r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, air: r.a === 3, sights: r.sights, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
     tread(r.ch, !!r.dip);
   }
 
@@ -1716,7 +1724,7 @@ function draw() {
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 
   // crosshair on the aim point, joined to the gun by a faint line (the bullet range)
-  Dashes.pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+  Dashes.pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))) / innerHeight;
   cross.position.copy(mark);
   cross.scale.setScalar(Math.max(DOT, camera.position.distanceTo(mark) * Dashes.pixel * 3) * (64 / 40));
   crossMat.color.set(gun.reloading ? 0xffa030 : 0xffffff);
@@ -1735,7 +1743,7 @@ function draw() {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.climbing ? 4 : down ? 5 : dip ? 6 : swim ? 7 : air ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(sights && { s: 1 as const }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

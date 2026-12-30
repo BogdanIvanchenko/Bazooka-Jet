@@ -43,7 +43,8 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 | Left mouse (hold) | Fire the current gun |
 | 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
 | R | Reload (1 s; automatic when empty) |
-| Hold right mouse / G | Show the grenade's dashed arc and its three damage ranges as rings; release to throw (40 s cooldown, 18 m max range) |
+| Hold right mouse | Aim down the sights: the weapon comes up to the eye, the camera zooms in by 30%, and accuracy is 80%. With Left Ctrl held as well (crouching), or lying down, it is 100%. A weapon that is more accurate by itself stays so |
+| Hold G | Show the grenade's dashed arc and its three damage ranges as rings; release to throw (40 s cooldown, 18 m max range) |
 | F | Flashlight on or off, with any weapon. It shines where the barrel points: up in a sprint, when the rifle is raised |
 | C, or click the role | Next role: Assault, Heavy, Scout |
 | Enter | Reset the level (for everyone in co-op); with rules, players go back to their spawns |
@@ -72,7 +73,7 @@ These are the defaults; the configurator changes them.
 
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
-- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown.
+- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown. *Aiming down the sights*: zoom (30%), accuracy (80%), and accuracy while crouching or lying (100%).
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.

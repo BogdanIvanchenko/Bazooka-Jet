@@ -43,6 +43,7 @@ export interface PlayerState {
   a: number;
   v?: number[]; // what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
   k?: 1 | 2; // crouching, crawling
+  s?: 1; // aims down the sights
   l?: number; // how far a reload is, 0–1
   c?: number; // role
   p?: number; // how far up the weapon points, hundredths of a radian
