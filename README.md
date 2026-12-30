@@ -379,7 +379,7 @@ exported level to change it.
   bridges into the sculpting, with the gaps under bridges (`terrain.air`) and where the bumps of the material are left out (`terrain.calm`).
 - **Scattered things**: a level stores the edges of patches (`src/outline.ts` makes them from brush strokes), curves and designs; `src/scatter.ts` makes the same rocks, grass and walls from them for
   every player, and `src/scenery.ts` draws and breaks them. Rocks share their meshes until they are hit.
-- **Trees**: `src/growth.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader.
+- **Trees**: `src/growth.ts` grows the same voxel tree from the same settings for every player; equal trees share a mesh until they are hit. They sway in the shader. Those in front of the player open in a circle with a soft edge (`TREE_CUT` in `src/main.ts`, `treeCut` in `src/cutaway.ts`), and the mouse aims through it.
   `strike` of `TreePiece` in `src/scenery.ts` adds up the hits on a trunk and takes out the part that falls; `src/felling.ts` tips it over, only for the eye, in blocks that shatter one by one (`FALL`).
 - **Houses, vehicles, roads and poles**: `src/houses.ts`, `src/vehicles.ts`, `src/roads.ts` and `src/poles.ts` build the same voxels from the same settings for every player (`src/model.ts` holds the shared
   tools); equal ones share a mesh until they are hit. `src/placed.ts` puts them on the ground and says how they break. `floorAt` in `src/level.ts` is the height to stand on: ground, road or floor.

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Holes, bedrock, cut, treeCut } from './cutaway';
+import { Holes, bedrock, cut, inTreeCut, treeCut } from './cutaway';
 import { treeMat } from './tree';
 import { Acoustics } from './acoustics';
 import { Felling } from './felling';
@@ -1114,7 +1114,7 @@ const CUT_RADIUS = 9; // metres of a hill that the camera is in that open around
 const TUNNEL_CUT = [2.4, 6]; // the same in a tunnel: at its mouth, and deep inside
 const COVER_CUT = 2.4; // the same below a bridge, and behind hills and walls
 const HOUSE_CUT = 8; // in a house, whose roof is taken off
-const TREE_CUT = 1.7; // and behind trees
+const TREE_CUT = [4.7, 2.3]; // and behind trees, up to the end of the soft edge: in the view from above, and from behind
 /** Opens the view into the tunnel the player is in, or to the player behind a bridge, hill or wall, and closes it again outside. */
 function updateCut(dt: number, pos: THREE.Vector3) {
   const roof = level.terrain.ceiling(pos.x, pos.z, 0.1, pos.y + 1);
@@ -1131,7 +1131,7 @@ function updateCut(dt: number, pos: THREE.Vector3) {
     return level.scenery.trees.some((t) => t.raycast(from, way, follow.on ? far : 40));
   });
   treeCut.y.value = pos.y + 0.15;
-  treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, leafy ? TREE_CUT : 0, 8, dt);
+  treeCut.r.value = THREE.MathUtils.damp(treeCut.r.value, leafy ? TREE_CUT[Number(follow.on)] : 0, leafy ? 8 : 5, dt);
   if (!leafy && treeCut.r.value < 0.1) treeCut.r.value = 0;
   const y = Math.min(roof - 0.01, pos.y + 2.2), open = !follow.on && (inTunnel || covered);
   if (open) cut.y.value = cut.r.value > 0 ? THREE.MathUtils.damp(cut.y.value, y, 10, dt) : y;
@@ -1562,10 +1562,7 @@ function draw() {
   updateCut(dt, pos);
 
   // aim
-  if (treeCut.r.value > 0.2) {
-    const axis = new THREE.Line3(cut.at.value, camera.position), q = new THREE.Vector3();
-    level.scenery.hidden = (p) => p.y > treeCut.y.value && axis.closestPointToPoint(p, true, q).distanceTo(p) < treeCut.r.value * 0.9;
-  }
+  if (treeCut.r.value > 0.2) level.scenery.hidden = (p) => inTreeCut(p, camera.position);
   aim = aimPoint();
   level.scenery.hidden = null;
   const inside = nadeAiming || follow.on ? null : levelAim(pos), mark = inside ?? aim; // what the gun points at
