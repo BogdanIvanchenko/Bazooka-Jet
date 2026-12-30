@@ -294,7 +294,7 @@ speed (100 is as fast as the wind) and how dark their shadows on the ground are;
 darker clouds, overcast weather a closed cover, clear weather fewer. Without the sky box the *Background* colour is all around. Levels from before get a sky too.
 
 **Fire.** Its panel sets width, height, intensity, light and colour, and the height and amount of *Smoke* and *Particles* (0 = none).
-Fires light what is around them, sway in the wind and go out when water reaches them. They don't hurt or spread.
+Fires light what is around them, sway in the wind and go out when water reaches them or a grenade explodes closer to the flames than its *Blast radius* (2.6 m). A rule can light them again. They don't hurt or spread.
 They count as lanterns for shadows (the 4 nearest cast them). A level holds up to 16.
 
 **Water block.** A cube of 1 m by default, which never runs dry. Water flows from it over the ground up to its *Flow reach*, and

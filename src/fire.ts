@@ -130,7 +130,7 @@ export class Fires {
   private list: PlacedFire[] = [];
   private burn: number[] = [];
   private out: boolean[] = [];
-  /** Water put this one out. */
+  /** Water or an explosion put this one out. */
   onOut: (f: PlacedFire) => void = () => {};
 
   constructor(scene: THREE.Scene) {
@@ -158,6 +158,16 @@ export class Fires {
   /** Lights fire number i, or puts it out. */
   turn(i: number, on: boolean) {
     if (i < this.out.length) this.out[i] = !on;
+  }
+
+  /** An explosion puts out the fires whose flames are less than `r` metres away. `seen`: with a puff of smoke. */
+  blowOut(c: THREE.Vector3, r: number, seen: boolean) {
+    this.list.forEach((f, i) => {
+      const aside = Math.max(0, Math.hypot(c.x - f.x, c.z - f.z) - f.w / 2), up = Math.max(0, f.y - c.y, c.y - f.y - f.h);
+      if (this.out[i] || Math.hypot(aside, up) >= r) return;
+      this.out[i] = true;
+      if (seen) this.onOut(f);
+    });
   }
 
   /** `wet` tells whether water reaches the foot of a fire. */

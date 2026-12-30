@@ -152,7 +152,7 @@ export function nadeAt(from: THREE.Vector3, vel: THREE.Vector3, t: number, out: 
   return out.copy(from).addScaledVector(vel, t).setY(from.y + vel.y * t - 0.5 * NADE_GRAVITY * t * t);
 }
 
-/** A grenade's centre never gets closer to the ground than this. */
+/** A grenade's centre never gets closer to the ground than this. More than the ball that is drawn, as it sets how high the blast goes off. */
 const NADE_RADIUS = 0.12;
 
 function aboveGround(level: Level, p: THREE.Vector3): THREE.Vector3 {
@@ -208,7 +208,7 @@ export class Projectiles {
   private nades: Nade[] = [];
   private tracerGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0, -0.5);
   private tracerMats = new Map<number, THREE.Material>();
-  private nadeGeo = new THREE.SphereGeometry(0.12, 12, 8);
+  private nadeGeo = new THREE.SphereGeometry(0.04, 12, 8);
   private nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d5a2a, emissive: 0x220800 });
   private tmp = new THREE.Vector3();
 

@@ -212,6 +212,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   let broke = m.k === 'x' || !!m.h?.length;
   level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
   effects.groundChanged(c, m.r * 1.2);
+  if (m.k === 'g') fires.blowOut(c, m.r, fx);
   if (stuff) struck(stuff, c, removed.length);
   if (fx) {
     // (that of a bullet is where it goes in, see Projectiles.dips)
