@@ -4,7 +4,7 @@ import { KINDS, RATE, ROOMS, type Room, type SoundKind, type Wave } from './synt
 
 export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
-const STEPS = new Set<SoundKind>(['grass', 'sand', 'rock', 'hard', 'water']);
+const STEPS = new Set<SoundKind>(['grass', 'sand', 'rock', 'hard', 'water', 'wade', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
 const SMALL = 0.12, MOST = [24, 44]; // sounds at the same time: of quiet ones, and of all
 

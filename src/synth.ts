@@ -248,6 +248,82 @@ function waterStep(): Wave[] {
   return finish([out], 1.6);
 }
 
+/** Many small bubbles at once: each is a very short tone, so quiet and so close to others that together they gurgle, and none is heard alone. */
+function bubbles(out: Wave, n: number, at: () => number, level: number, low: number, wide: number) {
+  for (; n > 0; n--) {
+    const pitch = low * wide ** random();
+    drop(out, max(0, at()), level * (0.15 + 0.85 * random() ** 3) * sqrt(low / pitch), pitch, rnd(0.03, 0.18), rnd(2.5, 5) / pitch);
+  }
+}
+/** Water runs off a body: a thin patter that gets sparser. */
+function drips(out: Wave, n: number, from: number, long: number, level: number) {
+  for (; n > 0; n--) {
+    const at = from + long * random() ** 1.6, much = level * (0.1 + 0.9 * random() ** 3) * (1 - (0.6 * (at - from)) / long);
+    if (random() < 0.6) blade(out, at, much * 1.6, 1500 * 5 ** random());
+    else drop(out, at, much, 1300 * 4 ** random(), rnd(0, 0.2), rnd(0.0012, 0.0035));
+  }
+}
+/** Moving water: dull and heavy below, foam above. `press` is how hard it is pushed at time t. */
+function slosh(out: Wave, press: Curve, foam: number) {
+  const secs = out.length / RATE, heavy = uneven(secs, 0.45), light = uneven(secs, 0.6), fine = rough(secs, 380, 0.8);
+  noise(out, (t) => 0.2 * heavy(t) * press(t), (t) => 420 + 380 * press(t), 110);
+  noise(out, (t) => 0.17 * light(t) * press(t), (t) => 1100 + 1300 * press(t), 380);
+  noise(out, (t) => 0.13 * foam * light(t) * fine(t) * press(t) ** 1.4, () => 10500, 1900);
+}
+/** Swells up and dies away around `at`. */
+const swell = (at: number, up: number, down: number): Curve => (t) => exp(-(((t - at) / (t < at ? up : down)) ** 2));
+
+/** A leg pushes through water that reaches above the knee: no slap, it is shoved aside, closes behind the leg and runs off. */
+function wadeStep(): Wave[] {
+  const out = wave(0.95), at = rnd(0.12, 0.17), back = at + rnd(0.2, 0.28), much = rnd(0.35, 0.6), one = swell(at, 0.06, 0.13), two = swell(back, 0.08, 0.16);
+  const press = (t: number) => one(t) + much * two(t);
+  slosh(out, press, rnd(0.7, 1.1));
+  bubbles(out, round(rnd(60, 90)), () => at + 0.02 + 0.45 * random() ** 1.4, 0.075, 330, 5);
+  for (let n = 90; n > 0; n--) blade(out, max(0.002, at + 0.14 * (random() + random() - 0.8)), 0.03 + 0.16 * random() ** 3, 1100 * 7 ** random());
+  drips(out, round(rnd(22, 36)), at + 0.08, 0.6, 0.09);
+  return finish([out], 1.6, 0.2);
+}
+/** A stroke of the front crawl: the hand cuts into the water, pulls it along, and the other arm drips as it comes over. */
+function swimStroke(): Wave[] {
+  const out = wave(1.05), hand = rnd(0.02, 0.035), pull = hand + rnd(0.17, 0.23), burst = rough(0.2, 420, 0.9), fade = rnd(0.02, 0.03), drag = swell(pull, 0.11, 0.18), dip = swell(hand + 0.02, 0.02, 0.06);
+  noise(out, (t) => 0.2 * burst(t) * min(1, t / 0.006) * exp(-t / fade), () => 11000, 1400, hand, 0.19);
+  noise(out, (t) => 0.3 * burst(t) * min(1, t / 0.006) * exp(-t / (fade * 1.4)), () => 1500, 260, hand, 0.19);
+  slosh(out, (t) => 0.55 * dip(t) + 0.75 * drag(t), rnd(0.6, 0.95));
+  for (let n = 80; n > 0; n--) blade(out, hand + 0.07 * random() ** 1.3, 0.05 + 0.3 * random() ** 3, 1000 * 8 ** random());
+  bubbles(out, round(rnd(70, 100)), () => hand + 0.03 + 0.5 * random() ** 1.5, 0.08, 300, 5);
+  drips(out, round(rnd(30, 45)), hand + 0.1, 0.75, 0.1);
+  return finish([out], 1.5, 0.25);
+}
+/** Treading water: hands and legs stir it, and it laps at the body. */
+function paddle(): Wave[] {
+  const out = wave(1.1), at = rnd(0.25, 0.32), one = swell(at, 0.13, 0.2), two = swell(at + rnd(0.28, 0.36), 0.1, 0.16), much = rnd(0.3, 0.6);
+  slosh(out, (t) => 0.8 * one(t) + much * two(t), 0.35);
+  bubbles(out, round(rnd(35, 55)), () => at - 0.08 + 0.55 * random(), 0.06, 350, 4);
+  drips(out, round(rnd(8, 16)), at, 0.6, 0.05);
+  return finish([out], 1.2, 0.25);
+}
+/** A stroke below the surface: a dull rush without any foam, and air that bubbles away. */
+function underStroke(): Wave[] {
+  const out = wave(1.1), at = rnd(0.2, 0.26), push = swell(at, 0.1, 0.24), stir = uneven(1.1, 0.45);
+  noise(out, (t) => 0.4 * stir(t) * push(t), (t) => 230 + 260 * push(t), 60);
+  noise(out, (t) => 0.1 * stir(t) * push(t), () => 1000, 300);
+  bubbles(out, round(rnd(45, 70)), () => at + 0.6 * random() ** 1.3, 0.1, 210, 4);
+  return finish([out], 1.2, 0.25);
+}
+
+/** A bullet goes into water: a short slap, the jet that hisses up, and its drops that patter down. Soon over, as the next one follows. */
+function bulletSplash(): Wave[] {
+  const out = wave(0.55), burst = rough(0.55, 500, 0.85), fade = rnd(0.014, 0.022), jet = swell(rnd(0.045, 0.065), 0.03, 0.075);
+  noise(out, (t) => 0.5 * burst(t) * min(1, t / 0.0012) * exp(-t / fade), () => 9000, 900);
+  noise(out, (t) => 0.6 * burst(t) * min(1, t / 0.002) * exp(-t / (fade * 1.5)), () => 1100, 180);
+  noise(out, (t) => 0.13 * burst(t) * jet(t), () => 11000, 1700);
+  noise(out, (t) => 0.1 * burst(t) * jet(t), () => 1900, 400);
+  for (let n = 60; n > 0; n--) blade(out, 0.002 + 0.09 * random() ** 1.4, 0.05 + 0.3 * random() ** 3, 1000 * 8 ** random());
+  bubbles(out, round(rnd(25, 40)), () => 0.03 + 0.25 * random() ** 1.4, 0.09, 320, 4);
+  drips(out, round(rnd(18, 30)), 0.12, 0.33, 0.11);
+  return finish([out], 1.5, 0.12);
+}
+
 /** A whole body falls into water. */
 function plunge(): Wave[] {
   const out = wave(0.5), slosh = rough(0.5, 60, 0.7);
@@ -660,6 +736,11 @@ export const KINDS = {
   rock: { n: 8, make: STEP.rock, level: 0.2, near: 6, out: 0.07, in: 0.45 },
   hard: { n: 8, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 },
   water: { n: 8, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 },
+  wade: { n: 8, make: wadeStep, level: 0.2, near: 6, out: 0.05, in: 0.4 },
+  stroke: { n: 8, make: swimStroke, level: 0.22, near: 7, out: 0.05, in: 0.4 },
+  paddle: { n: 5, make: paddle, level: 0.1, near: 5, out: 0.04, in: 0.4 },
+  under: { n: 5, make: underStroke, level: 0.15, near: 4, out: 0, in: 0.25 },
+  plip: { n: 8, make: bulletSplash, level: 0.17, near: 9, out: 0.06, in: 0.4 },
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
   mag: { n: 6, make: magLands, level: 0.32, near: 5, out: 0.05, in: 0.45 },

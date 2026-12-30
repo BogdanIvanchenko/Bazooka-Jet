@@ -67,6 +67,7 @@ interface Bullet {
   spec: GunSpec;
   mesh: THREE.Mesh;
   travelled: number;
+  wet: boolean; // it is under water
 }
 
 interface Nade {
@@ -217,7 +218,22 @@ export class Projectiles {
     private onBulletHit: (h: BulletHit, spec: GunSpec) => void,
     private onBulletEnd: (p: THREE.Vector3) => void,
     private onNadeDetonate: (id: string, p: THREE.Vector3) => void,
+    private onWater: (p: THREE.Vector3, dir: THREE.Vector3, color: string, spec: GunSpec) => void,
   ) {}
+
+  /** Lets see where a bullet goes into water in the next `far` metres. */
+  private dips(b: Bullet, far: number) {
+    const n = Math.ceil(far / 0.3), at = new THREE.Vector3();
+    for (let i = 1; i <= n; i++) {
+      const w = this.level.waterAt(at.copy(b.pos).addScaledVector(b.dir, (far * i) / n));
+      if (w && !b.wet) {
+        // from above through the surface, or from the side into a high edge
+        const back = b.dir.y < -1e-3 ? Math.min(far / n, (at.y - w.top) / b.dir.y) : 0;
+        this.onWater(at.addScaledVector(b.dir, -back).setY(w.top), b.dir, w.color, b.spec);
+      }
+      b.wet = !!w;
+    }
+  }
 
   private tracer(spec: GunSpec): THREE.Mesh {
     let mat = this.tracerMats.get(spec.tracer);
@@ -253,7 +269,7 @@ export class Projectiles {
     mesh.scale.set(spec.tracerWidth, spec.tracerWidth, 0.01);
     mesh.lookAt(this.tmp.copy(from).add(dir)); // +Z forward; geometry trails along -Z
     this.scene.add(mesh);
-    this.bullets.push({ pos: from.clone(), dir, left: Math.min(spec.range, dist + 0.25 + extra), local, spec, mesh, travelled: 0 });
+    this.bullets.push({ pos: from.clone(), dir, left: Math.min(spec.range, dist + 0.25 + extra), local, spec, mesh, travelled: 0, wet: !!this.level.waterAt(from) });
   }
 
   throwNade(id: string, from: THREE.Vector3, to: THREE.Vector3, T: number, local: boolean) {
@@ -303,6 +319,7 @@ export class Projectiles {
       }
       const floorT = this.level.terrain.raycast(b.pos, b.dir, step);
       let ended = false;
+      this.dips(b, Math.min(step, hitT, floorT));
       if (hitT <= step && hitT <= floorT) {
         b.pos.addScaledVector(b.dir, hitT);
         if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone(), target }, b.spec);

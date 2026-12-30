@@ -3,6 +3,7 @@ import { ARM_WAY, BONES, GEAR, LENGTH, MAGAZINES, REST, WEAPONS, bodyGeometry, l
 import { CONFIG, ROLES } from './config';
 import { climbPose, type Climb, type ClimbPose } from './climb';
 import type { PlacedBox } from './light';
+import type { SoundKind } from './synth';
 import { dipPose, mixStunt, swimPose, thrownPose, type Dip, type Stunt, type Swim, type Thrown } from './stunts';
 
 export const PLAYER_RADIUS = 0.38;
@@ -147,6 +148,10 @@ export class Character {
   private phase = 0; // of the steps, 0–1
   /** A foot came down in this frame: how hard, 1 is a run. 0 if none did. */
   footfall = 0;
+  /** What the water sounds like in this frame as it swims: an arm or a kick, or it goes under or comes up. */
+  splash: { kind: SoundKind; loud: number; size?: number } | null = null;
+  private swam = 0; // s
+  private sunk = false; // its head is under water
   private time = Math.random() * 10;
   private readonly last = new THREE.Vector3(NaN, 0, 0);
   private readonly speed = new THREE.Vector2(); // over the ground, seen from the character: to its left, ahead
@@ -393,18 +398,30 @@ export class Character {
       if (kind === 3) {
         this.swimGo = far > 0.8 * dt ? 1 : 0;
         this.strokes = 0.02; // stretched out, as after a dive
+        this.swam = 0;
       }
     }
     let now: Stunt | null = null;
+    this.splash = null;
     if (p.down) {
       this.sitK = p.down.s < 0.3 ? 0 : ease(this.sitK, p.down.sit, 12);
       now = thrownPose({ ...p.down, sit: this.sitK });
     } else if (p.dip) now = dipPose(p.dip);
     else if (p.swim) {
-      const v = this.speed.length(), all = Math.hypot(v, p.swim.rise);
+      const v = this.speed.length(), all = Math.hypot(v, p.swim.rise), before = this.strokes;
       this.swimGo = ease(this.swimGo, all > 0.35 ? 1 : 0, 5);
       this.strokes += dt * mix(0.55, 0.45 + 0.17 * Math.min(4, all), this.swimGo);
       now = swimPose(p.swim, this.strokes, smooth(this.swimGo), v);
+      // the moments of swimPose(): each hand goes in at the surface; below it the arms pull, then the legs kick
+      const passed = (at: number) => Math.floor(this.strokes - at) > Math.floor(before - at), sunk = p.swim.under > (this.sunk ? 0.35 : 0.65), go = this.swimGo > 0.5;
+      if (sunk && go) {
+        if (passed(0.12)) this.splash = { kind: 'under', loud: 0.7 };
+        else if (passed(0.6)) this.splash = { kind: 'under', loud: 1 };
+      } else if (passed(0) || passed(0.5)) this.splash = sunk ? { kind: 'under', loud: 0.4 } : go ? { kind: 'stroke', loud: clamp(0.55 + 0.16 * v, 0.6, 1.3) } : { kind: 'paddle', loud: 1 };
+      this.swam += dt;
+      // right after it fell or dived in, that splash is still heard
+      if (sunk !== this.sunk && this.swam > 0.5) this.splash = sunk ? { kind: 'plunge', loud: 0.9 } : { kind: 'stroke', loud: 1.4, size: 1.6 };
+      this.sunk = sunk;
     }
     if (now) {
       this.stuntMix = Math.min(1, this.stuntMix + dt / (kind === 3 ? 0.4 : 0.15));

@@ -26,6 +26,8 @@ interface PartOpts {
   rest?: number;
   /** Seconds to grow from 40% to full size (smoke billows). */
   grow?: number;
+  /** They lie flat and don't turn. */
+  flat?: boolean;
 }
 
 /**
@@ -75,6 +77,7 @@ class CubeParticles {
     this.p.set([x, y, z], i * 3);
     this.v.set([vx, vy, vz], i * 3);
     this.r.set([Math.random() * 6, Math.random() * 6, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin], i * 4);
+    if (this.o.flat) this.r.fill(0, i * 4, i * 4 + 4);
     this.life.set([life, life, size], i * 3);
     this.c.setHex(color);
     this.col[i * 3] = this.c.r;
@@ -242,6 +245,7 @@ class FlashLight {
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+const tone = new THREE.Color();
 /** Random unit vector. */
 function dirOnSphere(out: THREE.Vector3): THREE.Vector3 {
   const u = Math.random() * 2 - 1, t = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
@@ -256,6 +260,10 @@ export class Effects {
   readonly shockwaves = new Shockwaves();
   readonly dust: CubeParticles;
   readonly drops: CubeParticles;
+  readonly foam: CubeParticles; // rings of it that run out over the water
+  private later: { wait: number; run: () => void }[] = []; // the rest of a big splash
+  /** Height of the water at a place, -Infinity if there is none. `y` is that of the ground there. */
+  water: (x: number, z: number, y: number) => number = () => -Infinity;
   readonly cases: CubeParticles;
   readonly mags: CubeParticles;
   /** What cases and magazines fall on: also walls, rocks and objects. */
@@ -292,7 +300,8 @@ export class Effects {
     );
     this.blasts = new Blasts(scene);
     this.dust = new CubeParticles(scene, 800, new THREE.MeshLambertMaterial(), { gravity: -3, drag: 3.2, floor: 'clamp', grow: 0.15 });
-    this.drops = new CubeParticles(scene, 1500, new THREE.MeshLambertMaterial(), { gravity: -14, drag: 0.4, floor: 'kill' });
+    this.drops = new CubeParticles(scene, 2500, new THREE.MeshLambertMaterial(), { gravity: -14, drag: 0.4, floor: 'kill' });
+    this.foam = new CubeParticles(scene, 900, new THREE.MeshLambertMaterial(), { gravity: 0, drag: 1.8, floor: 'clamp', shape: [1, 0.5, 1], flat: true, grow: 0.12 });
     this.cases = new CubeParticles(scene, 500, new THREE.MeshLambertMaterial({ emissive: 0x3a2408 }), { gravity: -16, drag: 0.2, floor: 'bounce', shape: [1, 1, 2.6], rest: 3 }, true);
     this.mags = new CubeParticles(scene, 60, new THREE.MeshLambertMaterial(), { gravity: -16, drag: 0, floor: 'bounce', shape: [1.5, 1, 3.5], rest: 3 }, true);
     this.flashes = [new FlashLight(scene, 0xffa040), new FlashLight(scene, 0xffa040)];
@@ -362,6 +371,55 @@ export class Effects {
     }
   }
 
+  /** One drop: from a place, so fast to the side and up. It lives until it is back. */
+  private drop(p: THREE.Vector3, off: number, a: number, out: number, up: number, base: THREE.Color, size: number, lean = 0, along = 0) {
+    const c = tone.copy(base).multiplyScalar(rnd(0.78, 1.1)).getHex(), x = Math.cos(a), z = Math.sin(a);
+    this.drops.spawn(p.x + x * off, p.y + 0.02 + size * 0.7, p.z + z * off, x * out + Math.sin(along) * lean, up, z * out + Math.cos(along) * lean, c, size, Math.max(0.3, up / 6.2), 6);
+  }
+  /** A ring of foam that runs out over the water and slows down. */
+  private ring(p: THREE.Vector3, count: number, from: number, speed: number, base: THREE.Color, size: number, life: number) {
+    const turn = rnd(0, 6.283);
+    for (let i = 0; i < count; i++) {
+      const a = turn + ((i + rnd(-0.3, 0.3)) / count) * 6.283, v = speed * rnd(0.88, 1.08), x = Math.cos(a), z = Math.sin(a);
+      this.foam.spawn(p.x + x * from, p.y + rnd(0.02, 0.06), p.z + z * from, x * v, 0, z * v, tone.copy(base).multiplyScalar(rnd(0.85, 1.08)).getHex(), size * rnd(0.7, 1.3), life * rnd(0.75, 1.1), 0);
+    }
+  }
+  /** A bullet goes into the water, flying along `dir`: a thin jet shoots up, a small crown opens around it, and a ring runs out. `k` 1 is a rifle. */
+  waterHit(p: THREE.Vector3, dir: THREE.Vector3, color: number, k = 1) {
+    const base = new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.72), along = Math.atan2(dir.x, dir.z), flat = Math.hypot(dir.x, dir.z), tall = rnd(4.4, 6.2) * Math.sqrt(k);
+    for (let i = 0; i < 15; i++) {
+      const s = (i + Math.random()) / 15; // the higher, the thinner
+      this.drop(p, rnd(0, 0.05), rnd(0, 6.283), rnd(0, 0.3), tall * (0.3 + 0.7 * s), base, 0.1 - 0.055 * s, flat * 0.7 * s, along);
+    }
+    for (let i = 0; i < 12; i++) this.drop(p, 0.07, (i / 12) * 6.283 + rnd(-0.2, 0.2), rnd(0.9, 1.7) * k, rnd(1.7, 2.8) * Math.sqrt(k), base, rnd(0.04, 0.075));
+    this.ring(p, 14, 0.1, 1.5 * k, base, 0.1, 0.65);
+  }
+  /** Something explodes in the water, `r` metres wide: a wide crown first, then a column rises out of the middle. It falls back, and that splashes once more. */
+  waterBlast(p: THREE.Vector3, color: number, r: number) {
+    const base = new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.72), k = Math.sqrt(r / 2.2), at = p.clone();
+    const column = (count: number, tall: number) => {
+      for (let i = 0; i < count; i++) {
+        const s = Math.random();
+        this.drop(at, r * 0.3 * Math.sqrt(Math.random()), rnd(0, 6.283), rnd(0, 1.5) * (1.25 - s) * k, tall * k * (0.3 + 0.7 * s), base, rnd(0.11, 0.24) * (1.15 - 0.5 * s) * k);
+      }
+    };
+    for (let i = 0; i < 170; i++) {
+      const s = Math.random();
+      this.drop(at, r * rnd(0.35, 0.55), rnd(0, 6.283), rnd(2.2, 4.6) * k * (1.2 - 0.5 * s), (2.5 + 4.5 * s) * k, base, rnd(0.07, 0.17) * k);
+    }
+    this.ring(at, 90, r * 0.4, 6.5 * k, base, 0.22, 1.3);
+    column(90, 9);
+    this.later.push(
+      { wait: 0.06, run: () => column(100, 11.5) },
+      { wait: 0.14, run: () => column(70, 10) },
+      { wait: 0.22, run: () => this.ring(at, 60, r * 0.3, 4.2 * k, base, 0.18, 1.3) },
+      { wait: 1.25 * k, run: () => {
+        this.ring(at, 50, r * 0.25, 3 * k, base, 0.17, 1.1);
+        for (let i = 0; i < 70; i++) this.drop(at, r * 0.45 * Math.sqrt(Math.random()), rnd(0, 6.283), rnd(0.2, 1.6), rnd(1.5, 3.6) * k, base, rnd(0.05, 0.12));
+      } },
+    );
+  }
+
   /** Where a round stops on the floor (at the crosshair). */
   groundPuff(pos: THREE.Vector3) {
     this.dustBurst(pos, new THREE.Vector3(0, 1, 0), 5, 2.2);
@@ -402,12 +460,12 @@ export class Effects {
     this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x6b7480, 0.046, 6, 8);
   }
 
-  /** Fireball, burning pieces, a ring of dust (blast.ts), sparks and a scorch. */
-  explosion(pos: THREE.Vector3, radius: number) {
+  /** Fireball, burning pieces, a ring of dust (blast.ts), sparks and a scorch. `wet`, 0–1: how much water smothers the fire. */
+  explosion(pos: THREE.Vector3, radius: number, wet = 0) {
     const floor = this.ground.under(pos.x, pos.z, pos.y);
-    this.blasts.fire(pos, radius, this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
+    this.blasts.fire(pos, radius * (1 - 0.86 * wet), this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
     this.shockwaves.fire(pos, radius, this.ground.hollow ? this.ground.ceiling(pos.x, pos.z, 0.1, pos.y) + 0.1 : Infinity);
-    this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), 60, 0xffa040);
+    this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), Math.round(60 * (1 - 0.8 * wet)), 0xffa040);
     // scorch mark (kept, oldest recycled)
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.scorchMat);
     mesh.renderOrder = 1;
@@ -423,7 +481,8 @@ export class Effects {
 
   /** Removes every particle, flash and scorch mark at once. */
   clear() {
-    for (const p of [this.debris, this.sparks, this.fire, this.dust, this.cases, this.mags]) p.clear();
+    for (const p of [this.debris, this.sparks, this.fire, this.dust, this.drops, this.foam, this.cases, this.mags]) p.clear();
+    this.later = [];
     this.blasts.clear();
     this.shockwaves.clear();
     for (const f of this.flashes) f.light.intensity = f.t = 0;
@@ -468,8 +527,16 @@ export class Effects {
     this.blasts.update(dt);
     this.shockwaves.update(dt);
     this.dust.update(dt, this.ground);
-    this.drops.update(dt, this.ground);
-    const g = this.ground, { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;
+    const g = this.ground, pools: Ground = { under: (x, z, y) => {
+      const h = g.under(x, z, y);
+      return Math.max(h, this.water(x, z, h));
+    }, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) };
+    const due = this.later.filter((q) => (q.wait -= dt) <= 0);
+    if (due.length) this.later = this.later.filter((q) => q.wait > 0);
+    for (const q of due) q.run();
+    this.drops.update(dt, pools);
+    this.foam.update(dt, g);
+    const { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;
     this.cases.update(dt, on);
     this.mags.update(dt, on);
     for (const f of this.flashes) f.update(dt);

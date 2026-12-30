@@ -115,9 +115,17 @@ function heard(kind: SoundKind, at: THREE.Vector3, more: Pick<Heard, 'size' | 'l
   if (!sound.audible(kind, far, more.loud)) return;
   sound.play(kind, { far, side: far > 0.1 ? way.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)) / far : 0, place: acoustics.at(far > 3 ? at : me), behind: far > 3 && acoustics.behind(at, me), ...more });
 }
-/** The steps of a character, and when it lands. */
-function tread(ch: Character) {
-  if (ch.footfall) heard(level.footing(ch.root.position), ch.root.position, { loud: ch.footfall, size: ch.footfall > 1.5 ? 1.5 : 1 });
+/** The steps of a character, when it lands, and how it swims. `dips`: it jumped into water, which landing() lets hear. */
+function tread(ch: Character, dips: boolean) {
+  const p = ch.root.position, { footfall: hard, splash } = ch;
+  if (splash) heard(splash.kind, p, { loud: splash.loud, size: splash.size ?? 1 });
+  if (!hard) return;
+  const on = level.footing(p), more = { loud: hard, size: hard > 1.5 ? 1.5 : 1 };
+  // the deeper the water, the less a boot slaps on it, and the more of it the legs have to push aside
+  const deep = on === 'water' ? THREE.MathUtils.clamp(((level.waterAt(p)?.top ?? p.y) - p.y - 0.12) / 0.5, 0, 1) : 0;
+  if (hard > 1.2 && deep > 0.8 && !dips) return heard('plunge', p, { loud: 1.3 * hard, size: 2 });
+  heard(on, p, { ...more, loud: hard * (1 - 0.75 * deep) });
+  if (deep) heard('wade', p, { ...more, loud: hard * (0.3 + 0.9 * deep) });
 }
 /** Empty cases and magazines touch the ground. In water nothing is heard of it. */
 const dropped = (hard: SoundKind, size: number) => (x: number, y: number, z: number) => {
@@ -140,7 +148,11 @@ player.root.position.copy(level.spawnPoint(0));
 let nadeCooldown = 0;
 let nadeCounter = 0;
 
-const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate);
+const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate, (p, dir, color, spec) => {
+  const k = spec === GUNS[1] ? 0.8 : 1;
+  effects.waterHit(p, dir, hexOf(color), k);
+  heard('plip', p, { size: k });
+});
 // The graphics card needs up to a quarter of a second to get ready for a new kind of surface. That would be in the middle
 // of a fight: the first bullet, grenade, scorch mark or broken rock. So there is always one of each, too small to see.
 {
@@ -188,13 +200,12 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
   effects.groundChanged(c, m.r * 1.2);
   if (fx) {
-    const w = level.waterAt(m.k === 'b' ? c : c.clone().setY(c.y - 0.4));
-    if (w) {
-      const top = new THREE.Vector3(c.x, w.top, c.z), big = m.k !== 'b';
-      effects.splash(top, hexOf(w.color), big ? 160 : 7, big ? 9 : 3.5, big ? m.r * 0.6 : 0.06);
-    }
+    // (that of a bullet is where it goes in, see Projectiles.dips)
+    const w = m.k === 'b' ? null : level.waterAt(c.clone().setY(c.y - 0.4));
+    // the deeper, the less of it gets up; shallow water has less to throw
+    if (w) effects.waterBlast(new THREE.Vector3(c.x, w.top, c.z), hexOf(w.color), m.r * THREE.MathUtils.clamp(1.15 - 0.12 * (w.top - c.y), 0.35, 1) * THREE.MathUtils.clamp(0.55 + (w.top - level.floorAt(c.x, c.z, c.y)), 0.55, 1));
     if (m.k === 'g') {
-      effects.explosion(c, m.r * 0.85);
+      effects.explosion(c, m.r * 0.85, w ? THREE.MathUtils.clamp((w.top - level.floorAt(c.x, c.z, c.y)) / 0.7, 0, 1) : 0);
       effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 11, 900);
     } else if (m.k === 'x') {
       effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 10, 800);
@@ -309,6 +320,7 @@ function explodeCraft(t: CraftPiece | CraftPart, fx: boolean, w?: number) {
   if (boom) burst(t.id, c, fx, w);
 }
 
+const wetSpot = new THREE.Vector3();
 const hexOf = (c: string) => parseInt(c.slice(1), 16);
 
 /** Dust where someone lands who was thrown down, and drops where someone jumps into water. */
@@ -378,6 +390,7 @@ function syncEffects() {
   const t = level.terrain;
   effects.ground = { under: (x, z, y) => level.floorAt(x, z, y), ceiling: (x, z, r, y) => t.ceiling(x, z, r, y), get hollow() { return t.hollow; }, drape: (x, y, z, size, lift) => t.drape(x, y, z, size, lift, (a, b, h) => level.floorAt(a, b, h)) };
   effects.voxel = 1 / level.data.objectRes;
+  effects.water = (x, z, y) => level.waterAt(wetSpot.set(x, y, z))?.top ?? -Infinity;
   effects.surface = (x, z, y) => level.groundAt(x, z, 0.02, y - STEP + 0.03);
 }
 syncEffects();
@@ -1527,7 +1540,7 @@ function draw() {
   player.flat = !!inside;
   aimTorch(inTunnel ? mark : aim, dt);
   player.animate(dt, { climbing: up, down, dip, swim, moving, air, sprint: motor.sprinting, fire: hands && (firing || nadeAiming), low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
-  tread(player);
+  tread(player, !!dip);
   player.muzzle(muzzle);
   if (inside) inside.y = muzzle.y;
   // the flashlight stays on this side of a wall right in front
@@ -1637,7 +1650,7 @@ function draw() {
     landing(p, r.ch.yaw, r.down, r.dip);
     if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
     r.ch.animate(dt, { climbing: up, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, air: r.a === 3, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
-    tread(r.ch);
+    tread(r.ch, !!r.dip);
   }
 
   // camera: follow with a slight lead towards the crosshair, plus shake

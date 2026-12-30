@@ -125,7 +125,7 @@ export const SECTIONS: SectionDef[] = [
   { key: 'effects', label: 'Effects', note: 'How things look and feel. Nothing here changes damage.', items: [
     { key: 'sound', label: 'Sound', note: 'Shots, explosions, footsteps, cartridge cases and breaking wood. In co-op this setting stays your own.', fields: [
       num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
-      num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else'),
+      num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else. Also wading and swimming'),
     ] },
     { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
       num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
