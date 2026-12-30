@@ -1,4 +1,5 @@
 import { Blocks, FULL, GLASS, blend, crop, rgbOf, tone, type Model } from './model';
+import { lumps } from './piece';
 import { hash3 } from './voxel';
 
 export const VEHICLE_TYPES = ['sedan', 'limousine', 'coupe', 'pickup', 'suv', 'motorcycle', 'tractor'] as const;
@@ -131,10 +132,10 @@ function carSample(type: keyof typeof CARS, l: VehicleLook): Sample {
         const t = wheelAt(dy, dz, out, w.r, w.rim, metal, type === 'coupe' ? 5 : type === 'limousine' ? 10 : type === 'sedan' ? 5 : 6);
         if (t) return t;
       }
+      if (Math.abs(dy) < 0.05 && Math.abs(dz) < 0.05 && ax < W - 0.2) return tone(DARK); // axle, as far as the wheels: they hang on it
       if (d < w.r + 0.07 && ax > W - 0.32) return 0;
       if (d < w.r + 0.12 && ax > W - 0.32 - v * 1.2 && lower(x, y, z) && (ax < W - 0.32 || type === 'pickup' || type === 'suv')) return tone(DARK, 1.3);
     }
-    if (Math.abs(y - w.r) < 0.05 && ax < W - 0.2 && (Math.abs(z - w.back) < 0.05 || Math.abs(z - w.front) < 0.05)) return tone(DARK); // axles
 
     const inLow = lower(x, y, z), inTop = !inLow && cabin(x, y, z);
     if (!inLow && !inTop) return extra(x, y, z, v);
@@ -367,6 +368,28 @@ function tractorSample(l: VehicleLook): Sample {
 export const vehicleReach = (type: VehicleType): [x: number, y: number, z: number] =>
   type === 'motorcycle' ? [0.46, 1.3, 1.12] : type === 'tractor' ? [1.02, 2.72, 1.9] : [CARS[type].wide / 2 + 0.24, along(CARS[type].roof, 0) + 0.14, CARS[type].long / 2 + 0.12];
 
+/** Ties what touches nothing to the largest part, the shortest way: when a vehicle is hit, all that is loose falls off. */
+function tie({ cells, nx, ny, nz }: Blocks) {
+  const { of, sizes } = lumps(cells, nx, ny, nz), best = sizes.indexOf(Math.max(...sizes)), area = nx * nz, tied = new Set([0, best]);
+  if (sizes.length < 3) return;
+  const from = new Int32Array(cells.length).fill(-1), queue: number[] = [];
+  for (let i = 0; i < cells.length; i++) if (of[i] === best) {
+    from[i] = i;
+    queue.push(i);
+  }
+  for (let q = 0; q < queue.length && tied.size < sizes.length; q++) {
+    const i = queue[q], x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / area);
+    for (const j of [x ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, z ? i - nx : -1, z < nz - 1 ? i + nx : -1, y ? i - area : -1, y < ny - 1 ? i + area : -1]) {
+      if (j < 0 || from[j] >= 0) continue;
+      from[j] = i;
+      queue.push(j);
+      if (tied.has(of[j])) continue;
+      tied.add(of[j]);
+      for (let k = i; !cells[k]; k = from[k]) cells[k] = cells[j] & ~GLASS;
+    }
+  }
+}
+
 /** Builds a vehicle, turned to any side. */
 export function vehicleModel(l: VehicleLook): Model {
   const v = l.voxel, [rx, ry, rz] = vehicleReach(l.type), a = (l.turn * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
@@ -378,5 +401,6 @@ export function vehicleModel(l: VehicleLook): Model {
     const c = at(lx, (y + 0.5) * v, lz, v);
     if (c) b.set(x, y, z, c | FULL);
   }
+  tie(b);
   return crop({ cells: b.cells, nx: b.nx, ny, nz: b.nz, voxel: v, x: hx * v, y: 0, z: hz * v });
 }
