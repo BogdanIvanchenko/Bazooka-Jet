@@ -186,6 +186,14 @@ export class Fires {
     });
   }
 
+  /** The burning ones whose flames are less than `r` metres away from a body that stands at `p`. */
+  near(p: THREE.Vector3, r: number): { id: number; fire: PlacedFire; far: number; burn: number }[] {
+    return this.list.flatMap((fire, id) => {
+      const aside = Math.max(0, Math.hypot(p.x - fire.x, p.z - fire.z) - fire.w / 2), up = Math.max(0, fire.y - p.y - 1.7, p.y - fire.y - fire.h), far = Math.hypot(aside, up), burn = this.burn[id];
+      return burn > 0 && far < r ? [{ id, fire, far, burn }] : [];
+    });
+  }
+
   /** Do the flames touch a body that stands at `p` and is `tall` metres high? */
   touch(p: THREE.Vector3, tall: number): boolean {
     return this.list.some((f, i) => this.burn[i] > 0.4 && Math.hypot(p.x - f.x, p.z - f.z) < f.w * 0.45 + 0.2 && p.y < f.y + f.h * 0.75 && p.y + tall > f.y);

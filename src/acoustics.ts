@@ -33,6 +33,12 @@ export class Acoustics {
     return place;
   }
 
+  /** Is a body with its feet at `p` inside a building? Tunnels don't count. */
+  indoors(p: THREE.Vector3): boolean {
+    const { inside, room } = this.at(p);
+    return inside > 0.5 && room === 'room';
+  }
+
   /** Is there no straight way for the sound from `p` to the ears of someone at `to`, not even a little higher? */
   behind(p: THREE.Vector3, to: THREE.Vector3): boolean {
     for (const up of [0.6, 2.2]) {

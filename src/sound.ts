@@ -5,9 +5,9 @@ import { KINDS, RATE, ROOMS, type Room, type SoundKind, type Wave } from './synt
 
 export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
-const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'water', 'wade', 'stroke', 'paddle', 'under']);
+const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the thunder, the steps on snow and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the thunder, fires, the steps on snow, on hard ground and in water, magazines that land and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 }, // it is recorded very quietly
@@ -26,12 +26,31 @@ const SNOW = {
   file: new URL('./sounds/snowsteps.mp3', import.meta.url).href,
   cuts: [[0.42, 0.78], [1.4, 1.71], [2.23, 2.53], [3.13, 3.46], [3.9, 4.2], [4.76, 5.13], [5.53, 5.79], [6.38, 6.71], [7.08, 7.37], [7.9, 8.22], [8.69, 9.01], [10.41, 10.72], [11.41, 11.7]],
 };
+/** Someone walks through water. `cuts`: when each step begins, in seconds, and how much louder it is made, so that all are nearly equal. Those without a splash are left out. */
+const WATER = {
+  file: new URL('./sounds/watersteps.webm', import.meta.url).href, long: 0.59, fade: 0.08, level: 5.9, // as loud as the other steps
+  cuts: [[0.854, 1.28], [2.055, 1.25], [2.638, 1.88], [3.254, 1.51], [3.889, 0.94], [4.535, 1.33], [5.165, 1.04], [5.806, 1.50], [6.466, 1.05], [7.115, 1.24], [8.410, 1.18], [9.030, 0.93]],
+};
+/** Someone walks on concrete: ten steps, one after the other. */
+const HARD = {
+  file: new URL('./sounds/hardsteps.wav', import.meta.url).href, long: 0.3, fade: 0.2, level: 3.9,
+  cuts: [[0, 1.16], [0.3, 1.61], [0.6, 0.95], [0.9, 2.01], [1.2, 1.04], [1.5, 1.72], [1.8, 1.07], [2.1, 0.74], [2.4, 1.36], [2.7, 1.03]],
+};
+/** The same in a room. */
+const FLOOR = {
+  file: new URL('./sounds/floorsteps.wav', import.meta.url).href, long: 0.42, fade: 0.2, level: 10, // it is recorded very quietly
+  cuts: [[0, 0.55], [0.42, 1.13], [0.84, 0.99], [1.26, 1.06], [1.68, 1.25], [2.1, 1.14], [2.52, 1.32], [2.94, 1.02], [3.36, 1.16], [3.78, 0.94], [4.2, 0.64]],
+};
+/** An empty magazine falls on something hard: the whole fall, then, from `clack` on, another one that doesn't jump. `jumps`: when the first one comes down again. */
+const MAGAZINE = { file: new URL('./sounds/magazine.wav', import.meta.url).href, clack: 0.94, jumps: 0.255, louder: 2.2 };
 const CLICK = new URL('./sounds/flashlight.wav', import.meta.url).href;
 /** Lightning that strikes nearby. `from`: the seconds before the crack are left out, so that it comes with the flash. */
 const THUNDER = [
   { file: new URL('./sounds/thunder1.mp3', import.meta.url).href, level: 1.2, from: 0 },
   { file: new URL('./sounds/thunder2.mp3', import.meta.url).href, level: 1.7, from: 0.36 },
 ];
+export const FIRE_HEARD = 5; // metres from its flames up to which one hears a fire
+const FIRE = { file: new URL('./sounds/fire.webm', import.meta.url).href, level: 1.3, most: 4 };
 const JOIN = 1.5; // seconds in which the end of one fades into its beginning
 const SMALL = 0.12, MOST = [24, 44]; // sounds at the same time: of quiet ones, and of all
 
@@ -51,6 +70,14 @@ export interface Heard {
   behind?: boolean; // there is a wall in between
 }
 
+export interface HeardFire {
+  id: number;
+  far: number; // metres to its flames
+  side: number; // −1 left to 1 right
+  loud: number; // 1 is normal
+  behind: boolean; // there is a wall in between
+}
+
 /** Plays the sounds of synth.ts. They are made once, when the game starts. */
 export class Sound {
   private ctx: AudioContext | null = null;
@@ -63,6 +90,9 @@ export class Sound {
   private playing = 0;
   private readonly backgrounds = new Map<string, { gain: GainNode; dull: BiquadFilterNode; level: number; inside: number } | null>(); // null: not loaded yet
   private readonly thunders: (AudioBuffer | null)[] = [];
+  private fire: AudioBuffer | null = null;
+  private fireAsked = false;
+  private readonly burning = new Map<number, { src: AudioBufferSourceNode; gain: GainNode; dull: BiquadFilterNode; pan: StereoPannerNode }>(); // the fires one hears
   private struck = 0; // which thunder was heard last
   on = true;
 
@@ -74,7 +104,11 @@ export class Sound {
     // browsers allow sound only after a click or a key
     for (const e of ['pointerdown', 'keydown'] as const) addEventListener(e, () => this.wake(), { capture: true });
     // no frames are drawn while the page is out of sight, so nothing else would end it
-    addEventListener('visibilitychange', () => document.hidden && this.background(null));
+    addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      this.background(null);
+      this.fires([]);
+    });
   }
 
   /** Another processor core makes them one at a time, first one of each. */
@@ -85,13 +119,42 @@ export class Sound {
     }
     await Promise.all([
       this.snowSteps().then((w) => (this.waves.snow = w)),
+      this.steps(WATER).then((w) => (this.waves.water = w)),
+      this.steps(HARD).then((w) => (this.waves.hard = w)),
+      this.steps(FLOOR).then((w) => (this.waves.floor = w)),
+      this.magazines().then((w) => (this.waves.mag = w)),
       this.recording(CLICK).then((w) => this.waves.click.push([w])),
     ]);
   }
 
+  private async decoded(file: string): Promise<AudioBuffer> {
+    return new OfflineAudioContext(1, 1, RATE).decodeAudioData(await (await fetch(file)).arrayBuffer());
+  }
   /** The left side of a recording. */
   private async recording(file: string): Promise<Wave> {
-    return (await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await (await fetch(file)).arrayBuffer())).getChannelData(0);
+    return (await this.decoded(file)).getChannelData(0);
+  }
+  /** Two falls: as it was recorded, and the other landing with the jumps of the first. */
+  private async magazines(): Promise<Wave[][]> {
+    const from = await this.decoded(MAGAZINE.file), clack = Math.round(MAGAZINE.clack * RATE), jumps = Math.round(MAGAZINE.jumps * RATE), blend = 0.01 * RATE;
+    const sides = Array.from({ length: from.numberOfChannels }, (_, c) => from.getChannelData(c));
+    const end = (w: Wave) => w.map((v, i) => v * min(1, (w.length - i) / (0.05 * RATE)));
+    return [
+      sides.map((s) => end(s.slice(0, clack))),
+      sides.map((s) => end(s.slice(0, clack).map((v, i) => {
+        const k = max(0, min(1, (i - jumps + blend) / blend));
+        return k * v + (1 - k) * MAGAZINE.louder * (s[clack + i] ?? 0);
+      }))),
+    ];
+  }
+  /** Cuts a recording of steps into single ones, with both of its sides. */
+  private async steps({ file, long, fade, level, cuts }: typeof WATER): Promise<Wave[][]> {
+    const from = await this.decoded(file);
+    return cuts.map(([at, loud]) => Array.from({ length: from.numberOfChannels }, (_, c) => {
+      const step = from.getChannelData(c).slice(Math.round(at * RATE), Math.round((at + long) * RATE)), n = step.length;
+      for (let i = 0; i < n; i++) step[i] *= level * loud * min(1, i / (0.003 * RATE)) * min(1, (n - i) / (fade * RATE));
+      return step;
+    }));
   }
   /**
    * Cuts the recording of steps on snow into single ones. There a foot sinks in slowly, and each step gets louder until its end; in the game the foot is
@@ -167,6 +230,44 @@ export class Sound {
     }
     if (now) master.gain.value = this.volume;
   }
+  /** For every frame: the fires around. Those further away than FIRE_HEARD are silent, but the first one makes the recording load. */
+  fires(around: HeardFire[]) {
+    const { ctx, master, burning } = this;
+    if (!ctx || !master || ctx.state !== 'running') return;
+    if (around.length && !this.fireAsked) {
+      this.fireAsked = true; // and if it can't be read, it isn't tried again
+      this.loop(FIRE.file, ctx).then((b) => (this.fire = b), (e) => console.warn('The sound of fire is missing:', e));
+    }
+    if (!this.fire) return;
+    const near = around.filter((f) => f.far < FIRE_HEARD && f.loud > 0).sort((a, b) => a.far - b.far).slice(0, FIRE.most), now = ctx.currentTime;
+    for (const [id, b] of burning) if (!near.some((f) => f.id === id)) {
+      b.gain.gain.setTargetAtTime(0, now, 0.15);
+      b.src.stop(now + 1);
+      burning.delete(id);
+    }
+    for (const f of near) {
+      let b = burning.get(f.id);
+      if (!b) {
+        b = { src: ctx.createBufferSource(), gain: ctx.createGain(), dull: ctx.createBiquadFilter(), pan: ctx.createStereoPanner() };
+        const { src, gain, dull, pan } = b;
+        src.buffer = this.fire;
+        src.loop = true;
+        dull.type = 'lowpass';
+        dull.Q.value = 0.3;
+        dull.frequency.value = f.behind ? 1600 : 20000;
+        gain.gain.value = 0;
+        src.connect(dull).connect(gain).connect(pan).connect(master);
+        src.onended = () => pan.disconnect();
+        src.start(now, random() * this.fire.duration); // so that two fires don't crackle together
+        burning.set(f.id, b);
+      }
+      // it is heard clearly from the first step into its reach on
+      b.gain.gain.setTargetAtTime(FIRE.level * f.loud * (0.3 + 0.7 * (1 - f.far / FIRE_HEARD)) * (f.behind ? 0.5 : 1), now, 0.12);
+      b.dull.frequency.setTargetAtTime(f.behind ? 1600 : 20000, now, 0.15);
+      b.pan.pan.setTargetAtTime(max(-0.7, min(0.7, f.side * min(1, f.far / 2))), now, 0.08);
+    }
+    if (near.length) master.gain.value = this.volume;
+  }
   private async loadThunder(ctx: AudioContext) {
     this.thunders.push(...THUNDER.map(() => null));
     await Promise.all(THUNDER.map(async ({ file }, i) => {
@@ -196,17 +297,21 @@ export class Sound {
     src.onended = () => pan.disconnect();
     src.start(0, from);
   }
+  /** A recording that can be repeated: its end fades into its beginning, so that one doesn't hear it start over. */
+  private async loop(file: string, ctx: AudioContext): Promise<AudioBuffer> {
+    const from = await ctx.decodeAudioData(await (await fetch(file)).arrayBuffer()), join = Math.round(JOIN * ctx.sampleRate), n = from.length - join;
+    const loop = ctx.createBuffer(from.numberOfChannels, n, ctx.sampleRate);
+    for (let c = 0; c < from.numberOfChannels; c++) {
+      const a = from.getChannelData(c), b = loop.getChannelData(c);
+      b.set(a.subarray(0, n));
+      for (let i = 0; i < join; i++) b[i] = a[i] * Math.sin((Math.PI / 2) * (i / join)) + a[n + i] * Math.cos((Math.PI / 2) * (i / join));
+    }
+    return loop;
+  }
   private async load(file: string, ctx: AudioContext, master: AudioNode) {
     this.backgrounds.set(file, null); // and if it can't be read, it isn't tried again
     try {
-      const from = await ctx.decodeAudioData(await (await fetch(file)).arrayBuffer()), join = Math.round(JOIN * ctx.sampleRate), n = from.length - join;
-      const loop = ctx.createBuffer(from.numberOfChannels, n, ctx.sampleRate), src = ctx.createBufferSource(), gain = ctx.createGain(), dull = ctx.createBiquadFilter();
-      for (let c = 0; c < from.numberOfChannels; c++) {
-        // its end fades into its beginning, so that one doesn't hear it start over
-        const a = from.getChannelData(c), b = loop.getChannelData(c);
-        b.set(a.subarray(0, n));
-        for (let i = 0; i < join; i++) b[i] = a[i] * Math.sin((Math.PI / 2) * (i / join)) + a[n + i] * Math.cos((Math.PI / 2) * (i / join));
-      }
+      const loop = await this.loop(file, ctx), src = ctx.createBufferSource(), gain = ctx.createGain(), dull = ctx.createBiquadFilter();
       src.buffer = loop;
       src.loop = true;
       dull.type = 'lowpass';

@@ -33,7 +33,7 @@ import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type Bull
 import { FOLLOW, Follow } from './follow';
 import { SHARP_MARK } from './motion';
 import { Harm } from './harm';
-import { Sound, type Heard, type SoundKind } from './sound';
+import { FIRE_HEARD, Sound, type Heard, type SoundKind } from './sound';
 import type { Dip, Swim, Thrown } from './stunts';
 import { Motor, MOVE } from './motor';
 import { LOOK, Quality } from './quality';
@@ -117,6 +117,17 @@ const motor = new Motor(level);
 const sound = new Sound();
 const acoustics = new Acoustics(level);
 /** A sound from a place in the level, as this player hears it. */
+const walled = new Map<number, { behind: boolean; time: number }>(); // the fires behind a wall
+/** Lets the fires around be heard. */
+function hearFires() {
+  const me = player.root.position, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), now = performance.now() / 1000;
+  sound.fires(fires.near(me, FIRE_HEARD * 3).map(({ id, fire: f, far, burn }) => {
+    const at = new THREE.Vector3(f.x, f.y, f.z);
+    let w = walled.get(id);
+    if (far < FIRE_HEARD && (!w || now - w.time > 0.3)) walled.set(id, (w = { behind: acoustics.behind(at, me), time: now }));
+    return { id, far, side: at.sub(me).setY(0).normalize().dot(right), loud: burn * THREE.MathUtils.clamp(Math.sqrt((f.w * f.h) / 1.5), 0.6, 1.3), behind: !!w?.behind };
+  }));
+}
 function heard(kind: SoundKind, at: THREE.Vector3, more: Pick<Heard, 'size' | 'loud' | 'who' | 'wait'> = {}) {
   const me = player.root.position, way = at.clone().sub(me), far = way.length();
   if (!sound.audible(kind, far, more.loud)) return;
@@ -127,12 +138,11 @@ function tread(ch: Character, dips: boolean) {
   const p = ch.root.position, { footfall: hard, splash } = ch;
   if (splash) heard(splash.kind, p, { loud: splash.loud, size: splash.size ?? 1 });
   if (!hard) return;
-  const on = level.footing(p), more = { loud: hard, size: hard > 1.5 ? 1.5 : 1 };
-  // the deeper the water, the less a boot slaps on it, and the more of it the legs have to push aside
+  const on = level.footing(p);
+  // the deeper the water, the more of it the legs have to push aside: louder and lower
   const deep = on === 'water' ? THREE.MathUtils.clamp(((level.waterAt(p)?.top ?? p.y) - p.y - 0.12) / 0.5, 0, 1) : 0;
   if (hard > 1.2 && deep > 0.8 && !dips) return heard('plunge', p, { loud: 1.3 * hard, size: 2 });
-  heard(on, p, { ...more, loud: hard * (1 - 0.75 * deep) });
-  if (deep) heard('wade', p, { ...more, loud: hard * (0.3 + 0.9 * deep) });
+  heard(on === 'hard' && acoustics.indoors(p) ? 'floor' : on, p, { loud: hard * (1 + 0.25 * deep), size: (hard > 1.5 ? 1.5 : 1) * (1 + 0.3 * deep) });
 }
 /** Empty cases and magazines touch the ground. In water nothing is heard of it. */
 const dropped = (hard: SoundKind, size: number) => (x: number, y: number, z: number) => {
@@ -1479,6 +1489,7 @@ const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
 function drawEditor(dt: number) {
   sound.background(null);
+  sound.fires([]);
   editor.update(dt);
   level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
   leaves.update(dt, editor.shedding(), leafFloor);
@@ -1696,6 +1707,7 @@ function draw() {
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const lit = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6), light = demo?.tune(lit) ?? lit, lamps = demo?.street(level.scenery.lamps, dt) ?? level.scenery.lamps;
   sound.background(level.weather, acoustics.at(pos).inside);
+  hearFires();
   // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   sunOnGrass(light);

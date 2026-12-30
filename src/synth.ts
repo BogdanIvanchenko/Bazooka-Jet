@@ -273,16 +273,6 @@ function slosh(out: Wave, press: Curve, foam: number) {
 /** Swells up and dies away around `at`. */
 const swell = (at: number, up: number, down: number): Curve => (t) => exp(-(((t - at) / (t < at ? up : down)) ** 2));
 
-/** A leg pushes through water that reaches above the knee: no slap, it is shoved aside, closes behind the leg and runs off. */
-function wadeStep(): Wave[] {
-  const out = wave(0.95), at = rnd(0.12, 0.17), back = at + rnd(0.2, 0.28), much = rnd(0.35, 0.6), one = swell(at, 0.06, 0.13), two = swell(back, 0.08, 0.16);
-  const press = (t: number) => one(t) + much * two(t);
-  slosh(out, press, rnd(0.7, 1.1));
-  bubbles(out, round(rnd(60, 90)), () => at + 0.02 + 0.45 * random() ** 1.4, 0.075, 330, 5);
-  for (let n = 90; n > 0; n--) blade(out, max(0.002, at + 0.14 * (random() + random() - 0.8)), 0.03 + 0.16 * random() ** 3, 1100 * 7 ** random());
-  drips(out, round(rnd(22, 36)), at + 0.08, 0.6, 0.09);
-  return finish([out], 1.6, 0.2);
-}
 /** A stroke of the front crawl: the hand cuts into the water, pulls it along, and the other arm drips as it comes over. */
 function swimStroke(): Wave[] {
   const out = wave(1.05), hand = rnd(0.02, 0.035), pull = hand + rnd(0.17, 0.23), burst = rough(0.2, 420, 0.9), fade = rnd(0.02, 0.03), drag = swell(pull, 0.11, 0.18), dip = swell(hand + 0.02, 0.02, 0.06);
@@ -387,51 +377,6 @@ function casing(soft: boolean): Wave[] {
   // it rolls out
   for (let n = floor(rnd(5, 10)); n > 0 && at < 0.8; n--, at += rnd(0.018, 0.055), level *= rnd(0.75, 1)) clack(at, level * rnd(0.4, 1), 0.3);
   return finish([out], 1.3);
-}
-
-/** Where the walls of a plastic box swing, and how loud. Uneven, so that no single tone stands out. */
-const SHELL = [[215, 0.11], [345, 0.2], [530, 0.4], [790, 0.75], [1130, 1.15], [1610, 1.55], [2300, 1.8], [3300, 1.7], [4600, 1.2]];
-/**
- * Plastic knocks on something hard. Unlike metal it swallows its own sound: each wall swings only a few times, so what is higher is over sooner,
- * and nothing rings. It gives a little as it hits, which takes the sharpness away. `weight`: how much of it is felt as a dull push.
- */
-function plastic(out: Wave, at: number, level: number, weight: number) {
-  const one = wave(0.1), size = rnd(0.94, 1.06), push = rnd(0.0004, 0.0006) * RATE;
-  // the push of the hit: rough, and as short as the plastic is soft
-  const hit = Array.from({ length: Math.ceil(push) }, (_, i) => sin((PI * i) / push) * (0.3 + 1.6 * (random() - 0.5)));
-  for (const [pitch, much] of SHELL) {
-    const f = pitch * size * rnd(0.97, 1.03), w = (2 * PI * f) / RATE, k = exp(-w / (2 * rnd(5, 7.5))), c = 2 * k * Math.cos(w), d = k * k, loud = much * rnd(0.55, 1.35) * sin(w);
-    for (let i = 0, a = 0, b = 0; i < 0.06 * RATE; i++) {
-      const v = (hit[i] ?? 0) * loud + c * a - d * b;
-      b = a;
-      a = v;
-      one[i] += v;
-    }
-  }
-  noise(one, (t) => 0.3 * min(1, t / 0.0003) * exp(-t / 0.0016), () => 5200, 900, 0, 0.015); // the ground it hits
-  noise(one, (t) => 0.2 * min(1, t / 0.001) * exp(-t / 0.009), () => 1500, 380, 0, 0.07); // it is hollow
-  noise(one, (t) => 0.24 * weight * min(1, t / 0.002) * exp(-t / 0.013), () => 260, 80);
-  // squeezed one by one, so that a soft knock stays softer than a hard one
-  for (let i = 0, from = round(at * RATE); i < one.length && from + i < out.length; i++) out[from + i] += level * tanh(0.25 * one[i]) * min(1, (one.length - i) / 480);
-}
-/**
- * An empty magazine lands on something hard. It comes down on an edge and claps over, jumps once, as is seen (Effects.mags), and falls flat.
- * The spring and the plate in it shake along, dully.
- */
-function magLands(): Wave[] {
-  const out = wave(0.5), again = rnd(0.205, 0.23);
-  const shake = (at: number, level: number) => {
-    const rattle = rough(0.09, 170, 1);
-    noise(out, (t) => level * rattle(t) ** 2 * min(1, t / 0.005) * exp(-t / 0.018), () => 2600, 650, at, 0.09);
-  };
-  plastic(out, 0.001, 1, 1);
-  plastic(out, 0.001 + rnd(0.014, 0.03), rnd(0.4, 0.65), 0.7);
-  shake(0.008, 0.075);
-  plastic(out, again, rnd(0.36, 0.48), 0.8);
-  plastic(out, again + rnd(0.022, 0.036), rnd(0.2, 0.32), 0.6);
-  if (random() < 0.6) plastic(out, again + rnd(0.05, 0.068), rnd(0.07, 0.13), 0.4);
-  shake(again + 0.006, 0.035);
-  return finish([out], 0.8);
 }
 
 /** Edges (hertz) of the ten bands in which the parts of a weapon ring. */
@@ -806,16 +751,16 @@ export const KINDS = {
   snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
   click: { n: 0, make: () => [], level: 0.35, near: 3, out: 0.02, in: 0.25 }, // the switch of a flashlight: a recording, see sound.ts
   rock: { n: 8, make: STEP.rock, level: 0.2, near: 6, out: 0.07, in: 0.45 },
-  hard: { n: 8, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 },
-  water: { n: 8, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 },
-  wade: { n: 8, make: wadeStep, level: 0.2, near: 6, out: 0.05, in: 0.4 },
+  hard: { n: 1, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 }, // only until its recording is there, see sound.ts
+  floor: { n: 1, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.3 }, // the same inside a building
+  water: { n: 1, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 }, // only until its recording is there, see sound.ts
   stroke: { n: 8, make: swimStroke, level: 0.22, near: 7, out: 0.05, in: 0.4 },
   paddle: { n: 5, make: paddle, level: 0.1, near: 5, out: 0.04, in: 0.4 },
   under: { n: 5, make: underStroke, level: 0.15, near: 4, out: 0, in: 0.25 },
   plip: { n: 8, make: bulletSplash, level: 0.17, near: 9, out: 0.06, in: 0.4 },
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
-  mag: { n: 6, make: magLands, level: 0.32, near: 5, out: 0.05, in: 0.45 },
+  mag: { n: 0, make: () => [], level: 0.32, near: 5, out: 0.05, in: 0.45 }, // an empty magazine on something hard: a recording, see sound.ts
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },
   loose: { n: 4, make: magLoose, level: 0.27, near: 5, out: 0.05, in: 0.4 },
   touch: { n: 4, make: magTouch, level: 0.15, near: 4, out: 0.04, in: 0.4 },
