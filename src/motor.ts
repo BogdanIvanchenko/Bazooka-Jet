@@ -20,6 +20,7 @@ export const MOVE = {
   stride: 0.3, // m at most between two looks for walls
   jump: 1.55, // m high, unless the role says otherwise: enough to land on 1.4 m cover
   gravity: 24,
+  hill: { ahead: 8, behind: 6, step: 0.125, from: 5, full: 45, least: 0.15, ease: 8 }, // looks this many steps of 0.125 m around, less than a voxel, for a slope; from 5° on it slows down, at 45° by what the role says, but never below 15% of the speed; per second, how quickly that changes
   shoveEnd: 6, // per second, how quickly the push of a shockwave ends
   crouchMul: 0.3, // of the running speed
   crawlMul: 0.18,
@@ -74,6 +75,9 @@ export class Motor {
   private water = 0; // metres to water that Space jumps into
   /** Metres its feet get up in a jump. At 0 it doesn't jump. */
   jumpHeight = MOVE.jump;
+  /** Share of its speed it loses up a slope of 45°. */
+  hill = 0.5;
+  private uphill = 0; // degrees the ground rises where it goes
   private gather = 0; // s until the jump
   /** Metres the last update moved the player straight up or down by walking over steps. */
   stepped = 0;
@@ -121,7 +125,7 @@ export class Motor {
   /** Forgets all motion and cooldowns (new level, respawn). */
   reset() {
     this.vy = this.sprintLeft = this.sprintCd = 0;
-    this.gather = this.tapped = this.fell = 0;
+    this.gather = this.tapped = this.fell = this.uphill = 0;
     this.peak = -Infinity;
     this.climbing = this.down = this.dip = this.next = this.swimming = null;
     this.rising = this.dived = false;
@@ -139,6 +143,25 @@ export class Motor {
   get running() {
     return !this.sprinting && !this.swimming && !this.low && (this.run || this.tapped > MOVE.again - MOVE.runsOn);
   }
+  /** Degrees the ground rises in direction `dir`, 0 if it falls. What is too high to walk up doesn't count: walls and cliffs are no hills. */
+  private riseAt(pos: THREE.Vector3, dir: THREE.Vector2): number {
+    const { ahead, behind, step } = MOVE.hill;
+    const go = (n: number, way: number) => {
+      let y = pos.y;
+      for (let i = 1; i <= n; i++) {
+        const g = this.level.groundAt(pos.x + dir.x * step * i * way, pos.z + dir.y * step * i * way, 0.01, y, CLIMB);
+        if (Math.abs(g - y) > CLIMB) break;
+        y = g;
+      }
+      return y;
+    };
+    return Math.max(0, THREE.MathUtils.radToDeg(Math.atan2(go(ahead, 1) - go(behind, -1), (ahead + behind) * step)));
+  }
+  /** Share of the speed that is left uphill: the steeper, the less. */
+  private get effort() {
+    const { from, full, least } = MOVE.hill;
+    return Math.max(least, 1 - this.hill * Math.max(0, (this.uphill - from) / (full - from)));
+  }
   /** As fast as it wants to go, metres per second. */
   private get pace() {
     const { speed } = this;
@@ -147,8 +170,9 @@ export class Motor {
   }
 
   /** Another role, or other settings. A sprint or rest that is going on doesn't get longer than the new ones. */
-  setRole(walk: number, speed: number, mul: number, time: number, reload: number, climbs = this.climbs, water = this.water, jump = this.jumpHeight) {
+  setRole(walk: number, speed: number, mul: number, time: number, reload: number, climbs = this.climbs, water = this.water, jump = this.jumpHeight, hill = this.hill) {
     this.jumpHeight = jump;
+    this.hill = hill;
     this.climbs = climbs;
     this.water = water;
     this.walk = walk;
@@ -375,7 +399,12 @@ export class Motor {
     else if (this.dip) {
       const { speed } = this.dipping, { s, dive } = this.dip;
       this.vel.copy(this.dip.dir).multiplyScalar(s < 1 ? speed : (dive ? Math.max(speed, 2.5) : speed * 0.5) * (2 - s) ** 2);
-    } else this.push(this.want.copy(move).multiplyScalar(this.pace), dt);
+    } else {
+      // in the air it stays as it was, so that jumping up a hill is no faster
+      if (this.swimming) this.uphill = 0;
+      else if (this.grounded) this.uphill = THREE.MathUtils.damp(this.uphill, this.hill && move.lengthSq() > 0 ? this.riseAt(pos, move) : 0, MOVE.hill.ease, dt);
+      this.push(this.want.copy(move).multiplyScalar(this.pace * this.effort), dt);
+    }
     const { x: vx, y: vz } = this.vel;
 
     // water slows down, the deeper the more

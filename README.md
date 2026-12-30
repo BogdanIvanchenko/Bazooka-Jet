@@ -29,7 +29,7 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 
 | Input | Action |
 |---|---|
-| WASD / arrows | Walk (2.5 m/s). Characters have weight: 0.6 s to running speed, 1.5 s from standing to a full sprint, 0.3 s to stop from running |
+| WASD / arrows | Walk (2.5 m/s). Characters have weight: 0.6 s to running speed, 1.5 s from standing to a full sprint, 0.3 s to stop from running. Uphill they are slower, the steeper the more |
 | WASD + Shift (hold) | Run (6 m/s) |
 | Shift once more while running (let go, and press again within half a second) | Sprint for 2 s (×1.75 running speed), then 3 s until the next one. The configurator changes all speeds and times for each role |
 | Mouse | Look around and aim (the small dot; the thin line to it fades with the distance). Click into the game first: then the mouse belongs to it until Esc |
@@ -77,7 +77,7 @@ These are the defaults; the configurator changes them.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
 - **Characters**: name, health, armor, walking and running speed of the three roles, and how fast their sprint is, how long it lasts and how long it takes to reload. *Idle countdown*: after standing still this long (5 s) a character looks around, takes aim and
-  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Jump height*: how high Space jumps, 0–10 m (1.55 m); 0 turns it off, except out of holes shot into the ground. From 3 m on, landing hurts unless *Falls hurt from* is raised too. *Jump into water from*: how close water has to be, 3 m; 0 turns it off. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%), running (55%) and sprinting (65%). Armor is only shown for now.
+  checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Slower uphill*: how much speed a slope of 45° takes, 0–90% (50%); gentler ones take less, steeper ones more, and downhill none. *Jump height*: how high Space jumps, 0–10 m (1.55 m); 0 turns it off, except out of holes shot into the ground. From 3 m on, landing hurts unless *Falls hurt from* is raised too. *Jump into water from*: how close water has to be, 3 m; 0 turns it off. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%), running (55%) and sprinting (65%). Armor is only shown for now.
 - **Damage to players**: *Falling*: from which height it hurts (3 m), how much there (15 HP) and for each further metre (12 HP); water at least 1 m deep softens it completely. *Fire*: damage in the fires of a level (20 HP a second), how long he burns on after
   leaving one (3 s) and how much that hurts (8 HP a second); water puts him out. Without health he falls down, and is back at the spawn after 3 s.
 - **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.

@@ -874,7 +874,7 @@ function selectRole(i: number) {
 }
 function showRole() {
   const c = CONFIG.characters[ROLES[role]];
-  motor.setRole(c.walk, c.speed, c.sprint, c.sprintTime, c.sprintReload, { start: c.climb, over: c.over / 100, up: c.up / 100 }, c.water, c.jump);
+  motor.setRole(c.walk, c.speed, c.sprint, c.sprintTime, c.sprintReload, { start: c.climb, over: c.over / 100, up: c.up / 100 }, c.water, c.jump, c.hill / 100);
   hud.role.textContent = c.name;
 }
 let torch = false;
