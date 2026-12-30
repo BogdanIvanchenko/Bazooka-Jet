@@ -120,14 +120,15 @@ function tread(ch: Character) {
   if (ch.footfall) heard(level.footing(ch.root.position), ch.root.position, { loud: ch.footfall, size: ch.footfall > 1.5 ? 1.5 : 1 });
 }
 /** Empty cases and magazines touch the ground. In water nothing is heard of it. */
-const dropped = (size: number) => (x: number, y: number, z: number) => {
+const dropped = (hard: SoundKind, size: number) => (x: number, y: number, z: number) => {
   const p = new THREE.Vector3(x, y, z);
   if (p.distanceTo(player.root.position) > 15) return;
   const on = level.footing(p, 0.03);
-  if (on !== 'water') heard(on === 'grass' || on === 'sand' ? 'tick' : 'brass', p, { size });
+  if (on === 'grass' || on === 'sand') heard('tick', p, { size });
+  else if (on !== 'water') heard(hard, p);
 };
-effects.cases.onLand = dropped(1);
-effects.mags.onLand = dropped(5);
+effects.cases.onLand = dropped('brass', 1);
+effects.mags.onLand = dropped('mag', 5);
 const harm: Harm = new Harm(() => CONFIG.characters[ROLES[role]].hp);
 const net = new Net(DEMO);
 const follow = new Follow(level);
@@ -823,6 +824,7 @@ addEventListener('keydown', (e) => {
 const keys = new Set<string>();
 const mouse = new THREE.Vector2(0, 0);
 let firing = false;
+let lastShot = -Infinity; // ms
 let jumpRequest = false;
 let crawlRequest = false;
 let shiftRequest = false;
@@ -896,10 +898,16 @@ qualityBtn.addEventListener('click', () => {
   setPicture({ quality: all[(all.indexOf(MINE.quality) + 1) % all.length] });
   qualityBtn.textContent = `Quality: ${QUALITIES[MINE.quality]}`; // and soon what Auto chose
 });
-const soundBtn = document.getElementById('sound') as HTMLButtonElement, showSound = () => (soundBtn.textContent = sound.on ? 'Sound on' : 'Sound off');
+const soundBtn = document.getElementById('sound') as HTMLButtonElement;
+function showSound() {
+  soundBtn.textContent = sound.on ? 'Sound on' : 'Sound off';
+  soundBtn.classList.toggle('off', !sound.on);
+}
 showSound();
 soundBtn.addEventListener('click', () => {
   soundBtn.blur();
+  // seen from above, the mouse aims: a shot at something behind the button must not turn the sound off
+  if (mode !== 'edit' && (keys.size || performance.now() - lastShot < 1000)) return;
   sound.turn(!sound.on);
   showSound();
 });
@@ -1543,6 +1551,7 @@ function draw() {
     sound.play(slot === 1 ? 'pistol' : 'rifle', { wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
   }
   if (shots) {
+    lastShot = performance.now();
     effects.muzzle(muzzle, mark.clone().sub(muzzle).normalize());
     muzzleLight.position.copy(muzzle);
     muzzleLight.intensity = 6;

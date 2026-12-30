@@ -313,6 +313,51 @@ function casing(soft: boolean): Wave[] {
   return finish([out], 1.3);
 }
 
+/** Where the walls of a plastic box swing, and how loud. Uneven, so that no single tone stands out. */
+const SHELL = [[215, 0.11], [345, 0.2], [530, 0.4], [790, 0.75], [1130, 1.15], [1610, 1.55], [2300, 1.8], [3300, 1.7], [4600, 1.2]];
+/**
+ * Plastic knocks on something hard. Unlike metal it swallows its own sound: each wall swings only a few times, so what is higher is over sooner,
+ * and nothing rings. It gives a little as it hits, which takes the sharpness away. `weight`: how much of it is felt as a dull push.
+ */
+function plastic(out: Wave, at: number, level: number, weight: number) {
+  const one = wave(0.1), size = rnd(0.94, 1.06), push = rnd(0.0004, 0.0006) * RATE;
+  // the push of the hit: rough, and as short as the plastic is soft
+  const hit = Array.from({ length: Math.ceil(push) }, (_, i) => sin((PI * i) / push) * (0.3 + 1.6 * (random() - 0.5)));
+  for (const [pitch, much] of SHELL) {
+    const f = pitch * size * rnd(0.97, 1.03), w = (2 * PI * f) / RATE, k = exp(-w / (2 * rnd(5, 7.5))), c = 2 * k * Math.cos(w), d = k * k, loud = much * rnd(0.55, 1.35) * sin(w);
+    for (let i = 0, a = 0, b = 0; i < 0.06 * RATE; i++) {
+      const v = (hit[i] ?? 0) * loud + c * a - d * b;
+      b = a;
+      a = v;
+      one[i] += v;
+    }
+  }
+  noise(one, (t) => 0.3 * min(1, t / 0.0003) * exp(-t / 0.0016), () => 5200, 900, 0, 0.015); // the ground it hits
+  noise(one, (t) => 0.2 * min(1, t / 0.001) * exp(-t / 0.009), () => 1500, 380, 0, 0.07); // it is hollow
+  noise(one, (t) => 0.24 * weight * min(1, t / 0.002) * exp(-t / 0.013), () => 260, 80);
+  // squeezed one by one, so that a soft knock stays softer than a hard one
+  for (let i = 0, from = round(at * RATE); i < one.length && from + i < out.length; i++) out[from + i] += level * tanh(0.25 * one[i]) * min(1, (one.length - i) / 480);
+}
+/**
+ * An empty magazine lands on something hard. It comes down on an edge and claps over, jumps once, as is seen (Effects.mags), and falls flat.
+ * The spring and the plate in it shake along, dully.
+ */
+function magLands(): Wave[] {
+  const out = wave(0.5), again = rnd(0.205, 0.23);
+  const shake = (at: number, level: number) => {
+    const rattle = rough(0.09, 170, 1);
+    noise(out, (t) => level * rattle(t) ** 2 * min(1, t / 0.005) * exp(-t / 0.018), () => 2600, 650, at, 0.09);
+  };
+  plastic(out, 0.001, 1, 1);
+  plastic(out, 0.001 + rnd(0.014, 0.03), rnd(0.4, 0.65), 0.7);
+  shake(0.008, 0.075);
+  plastic(out, again, rnd(0.36, 0.48), 0.8);
+  plastic(out, again + rnd(0.022, 0.036), rnd(0.2, 0.32), 0.6);
+  if (random() < 0.6) plastic(out, again + rnd(0.05, 0.068), rnd(0.07, 0.13), 0.4);
+  shake(again + 0.006, 0.035);
+  return finish([out], 0.8);
+}
+
 /** Edges (hertz) of the ten bands in which the parts of a weapon ring. */
 const BANDS = [40, 150, 300, 600, 1000, 1600, 2500, 4000, 6500, 10000, 18000];
 /**
@@ -617,6 +662,7 @@ export const KINDS = {
   water: { n: 8, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 },
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
+  mag: { n: 6, make: magLands, level: 0.32, near: 5, out: 0.05, in: 0.45 },
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },
   loose: { n: 4, make: magLoose, level: 0.27, near: 5, out: 0.05, in: 0.4 },
   touch: { n: 4, make: magTouch, level: 0.15, near: 4, out: 0.04, in: 0.4 },

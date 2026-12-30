@@ -15,6 +15,8 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 4px;
 }
 #quality:hover, #sound:hover { border-color: rgba(255, 255, 255, 0.4); }
+#sound.off { color: #ffb27a; border-color: #ff9a3c; background: rgba(255, 154, 60, 0.18); }
+#fps { min-width: 130px; text-align: right; } /* else the buttons beside it move while one aims at them */
 #bottom-left { bottom: 14px; left: 14px; width: 250px; }
 #bottom-right { bottom: 14px; right: 14px; color: #b8bec8; }
 .title { font-weight: 700; letter-spacing: 0.12em; font-size: 11px; color: #ff9a3c; margin-bottom: 4px; }
