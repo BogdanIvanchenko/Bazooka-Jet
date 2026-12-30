@@ -726,6 +726,76 @@ function log(): Wave[] {
   return finish([out], 1.2, 0.1);
 }
 
+/**
+ * A bullet goes into wood: a hard, dry crack, and the plank or trunk behind it knocks, short and dull. Splinters are torn out for a moment longer,
+ * and a few of them fall.
+ */
+function woodHit(): Wave[] {
+  const out = wave(0.42), rag = uneven(0.42, 0.7), shake = uneven(0.42, 0.45), long = rnd(0.8, 1.25);
+  split(out, 0.001, 1.15, rnd(0.65, 0.95));
+  band(out, 1, (t) => 0.3 * shake(t) * min(1, t / 0.0012) * exp(-t / (0.016 * long)), 0.001, 0.12);
+  band(out, 2, (t) => 0.34 * shake(t) * min(1, t / 0.0008) * exp(-t / (0.011 * long)), 0.001, 0.1);
+  band(out, 3, (t) => 0.15 * rag(t) * min(1, t / 0.0006) * exp(-t / (0.014 * long)), 0.001, 0.12);
+  for (const [at, level, deep] of breaks(rnd(4, 8), () => 0.01 + 0.09 * random() ** 1.5, () => rnd(0.12, 0.42), () => rnd(1, 1.6))) split(out, at, level, deep);
+  for (const [at, level, deep] of breaks(rnd(2, 5), () => 0.13 + 0.2 * random(), () => rnd(0.03, 0.09), () => rnd(1.3, 1.8))) split(out, at, level, deep);
+  return finish([out], 1.3, 0.1);
+}
+/**
+ * A bullet goes through sheet metal: it punches a hole with a hard, bright bang, the sheet booms and shivers for some hundredths of a second, and what is
+ * loose behind it rattles once. No tone is left alone at the end, else it would chime.
+ */
+function metalHit(): Wave[] {
+  const out = wave(0.45), size = rnd(0.88, 1.14), tilt = () => rnd(-3, 3), l = [-34, -21, -17, -18, -19, -17, -18, -19, -21, -23].map((d) => d + tilt());
+  clank(out, 0.001, l, rnd(0.0065, 0.0095), 0.3, rnd(0.045, 0.07), size);
+  noise(out, (t) => 0.5 * exp(-t / 0.0011), () => 13000, 1800, 0.001, 0.012);
+  const again = rnd(0.018, 0.045);
+  clank(out, again, [-60, -44, -34, -30, -29, -27, -27, -28, -29, -31].map((d) => d + tilt()), 0.005, 0.22, 0.035, size * 1.08);
+  if (random() < 0.6) clank(out, again + rnd(0.03, 0.08), [-70, -56, -46, -41, -37, -35, -34, -35, -36, -38].map((d) => d + tilt()), 0.004, 0.15, 0.025, size * 1.15);
+  return finish([out], 1.4, 0.12);
+}
+/** One piece of glass rings: a few high tones that don't fit each other. Small pieces are higher and over sooner. */
+function shard(out: Wave, at: number, level: number, pitch: number) {
+  const from = round(at * RATE), long = rnd(0.5, 1.4) * 0.03 * (3000 / pitch) ** 0.7;
+  for (const [f, much, k] of [[1, 1, 1], [rnd(1.45, 1.95), rnd(0.4, 0.9), 0.7], [rnd(2.3, 3.2), rnd(0.2, 0.6), 0.45]]) {
+    if (pitch * f > 19000) continue;
+    const w = (2 * PI * pitch * f) / RATE, fade = long * k * RATE, turn = random() * 6.3;
+    for (let i = 0; i < fade * 6 && from + i < out.length; i++) out[from + i] += level * much * sin(w * i + turn) * exp(-i / fade) * min(1, i / 8);
+  }
+  noise(out, (t) => 0.8 * level * exp(-t / 0.0006), () => 15000, 4000, at, 0.005);
+}
+/** A pane breaks: it cracks at once, bursts into pieces, and they rain down and break again on the ground. Each ear hears its own pieces. */
+function paneBreaks(): Wave[] {
+  const ears = [wave(1.25), wave(1.25)], floor0 = rnd(0.24, 0.34);
+  const crack = wave(0.2);
+  for (let n = 0, t = 0.001, l = 1; n < 4; n++, t += rnd(0.002, 0.011), l *= rnd(0.5, 0.95)) {
+    noise(crack, (s) => 0.8 * l * exp(-s / 0.0016), () => 16000, 2200, t, 0.016);
+    noise(crack, (s) => 0.3 * l * min(1, s / 0.0006) * exp(-s / 0.006), () => 2600, 500, t, 0.05);
+  }
+  for (const out of ears) {
+    crack.forEach((v, i) => (out[i] += v));
+    // the many smallest pieces, too many to hear one
+    const rustle = rough(1.25, 330, 0.95);
+    noise(out, (t) => rustle(t) ** 2 * (0.16 * exp(-t / 0.05) + 0.055 * exp(-(((t - floor0 - 0.05) / 0.11) ** 2))), () => 17000, 4800);
+  }
+  const drop = (at: number, level: number, pitch: number) => {
+    const side = random();
+    shard(ears[0], at, level * (0.4 + 0.8 * (1 - side)), pitch);
+    shard(ears[1], at + 0.0003, level * (0.4 + 0.8 * side), pitch);
+  };
+  for (let n = round(rnd(38, 54)); n > 0; n--) drop(0.002 - 0.06 * Math.log(1 - 0.97 * random()), 0.03 + 0.17 * random() ** 3, 2300 * 4.2 ** random());
+  for (let n = round(rnd(40, 60)); n > 0; n--) drop(max(0.1, about(floor0 + 0.06, 0.2)) + 0.3 * random() ** 4, 0.02 + 0.13 * random() ** 3, 2700 * 4 ** random());
+  return finish(ears, 1.2, 0.3);
+}
+/** A bullet knocks a small piece out of thick glass, or out of what is left of a pane: a hard tick, and a few splinters. */
+function glassChip(): Wave[] {
+  const out = wave(0.55);
+  noise(out, (t) => 0.9 * exp(-t / 0.0013), () => 16000, 2400, 0.001, 0.014);
+  noise(out, (t) => 0.4 * min(1, t / 0.0005) * exp(-t / 0.005), () => 2400, 450, 0.001, 0.04);
+  for (let n = round(rnd(9, 15)); n > 0; n--) shard(out, 0.001 - 0.025 * Math.log(1 - 0.97 * random()), 0.05 + 0.2 * random() ** 2, 2600 * 3.6 ** random());
+  for (let n = round(rnd(6, 12)); n > 0; n--) shard(out, 0.16 + 0.25 * random() ** 1.5, 0.02 + 0.06 * random() ** 2, 3400 * 3 ** random());
+  return finish([out], 1.2, 0.15);
+}
+
 /** Of each sound: how many versions, so that it never repeats exactly; how it is made; its loudness; metres until it is half as loud; and how much of it comes back outdoors and indoors. */
 export const KINDS = {
   rifle: { n: 6, make: rifle, level: 0.55, near: 14, out: 0.27, in: 0.7 },
@@ -755,6 +825,10 @@ export const KINDS = {
   clipIn: { n: 4, make: clipIn, level: 0.22, near: 5, out: 0.05, in: 0.4 },
   slideBack: { n: 4, make: slideBack, level: 0.2, near: 5, out: 0.05, in: 0.45 },
   slideHome: { n: 4, make: slideHome, level: 0.25, near: 5, out: 0.06, in: 0.45 },
+  wood: { n: 8, make: woodHit, level: 0.34, near: 10, out: 0.1, in: 0.4 },
+  metal: { n: 8, make: metalHit, level: 0.42, near: 11, out: 0.12, in: 0.45 },
+  pane: { n: 6, make: paneBreaks, level: 0.34, near: 11, out: 0.1, in: 0.4 },
+  chip: { n: 6, make: glassChip, level: 0.26, near: 9, out: 0.08, in: 0.4 },
   twig: { n: 5, make: twigSnap, level: 0.15, near: 9, out: 0.15, in: 0.4 },
   crack: { n: 4, make: trunkBreak, level: 0.4, near: 15, out: 0.25, in: 0.5 },
   crash: { n: 4, make: crash, level: 0.56, near: 16, out: 0.24, in: 0.5 },

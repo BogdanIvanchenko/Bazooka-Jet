@@ -16,6 +16,7 @@ import { RulePlay } from './ruleplay';
 import { Gallery } from './gallery';
 import { cardOf } from './card';
 import { DEMO, Demo } from './demo';
+import { stuffAt, type Stuff } from './stuff';
 import { SUBURB_LEVEL, sampleOf } from './suburb';
 import { warmUp } from './warm';
 import { ahead } from './ahead';
@@ -186,10 +187,16 @@ function blast(c: THREE.Vector3, r: number, damage: (d: number) => number): Pick
 const nadeReach = () => GRENADE.ranges[2].r;
 const nadeDamage = (d: number) => GRENADE.ranges.find((q) => d < q.r)?.damage ?? 0;
 
+/** A bullet hit wood, metal or glass, and took away so many voxels. A pane of glass breaks as a whole. */
+function struck(on: Stuff, at: THREE.Vector3, gone: number) {
+  heard(on === 'glass' ? (gone > 10 ? 'pane' : 'chip') : on, at);
+}
 /** Applies an impact to everything it reaches. Same result on every client. */
 function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   const c = new THREE.Vector3(...m.p);
   const removed: RemovedVoxel[] = [];
+  let stuff: ReturnType<typeof stuffAt> = null;
+  if (fx && m.k === 'b') level.scenery.at(m.w, () => level.withDoors(m.m, () => (stuff = stuffAt(level, c))));
   if (m.h?.length) level.scenery.at(m.w, () => {
     for (const t of [...level.targets, ...level.scenery.fragile]) {
       const hit = m.h!.find(([id]) => id === t.id);
@@ -199,6 +206,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   let broke = m.k === 'x' || !!m.h?.length;
   level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
   effects.groundChanged(c, m.r * 1.2);
+  if (stuff) struck(stuff, c, removed.length);
   if (fx) {
     // (that of a bullet is where it goes in, see Projectiles.dips)
     const w = m.k === 'b' ? null : level.waterAt(c.clone().setY(c.y - 0.4));

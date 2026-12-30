@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Shape } from './scatter';
-import { CLEAR, GLOWS, glowOf } from './model';
+import { CLEAR, GLASS, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
 import type { Fine } from './simpler';
 import { VoxelGrid, type RemovedVoxel } from './voxel';
@@ -86,6 +86,10 @@ export class VoxelPiece extends VoxelGrid {
   }
   get glows(): boolean {
     return !!this.shine;
+  }
+  /** Is it glass, one sees through or not? */
+  isGlass(x: number, y: number, z: number): boolean {
+    return (this.cells[this.idx(x, y, z)] & (GLASS | CLEAR)) !== 0;
   }
   protected clear(x: number, y: number, z: number): boolean {
     return (this.cells[this.idx(x, y, z)] & CLEAR) !== 0;
