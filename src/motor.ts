@@ -18,7 +18,7 @@ export const MOVE = {
   lean: 1.5, // m/s someone keeps pushing against a wall, to get over it at once when there is room
   gather: 0.08, // s the knees bend before a jump
   stride: 0.3, // m at most between two looks for walls
-  jumpSpeed: 8.6, // m/s up: ~1.55 m apex, enough to land on 1.4 m cover
+  jump: 1.55, // m high, unless the role says otherwise: enough to land on 1.4 m cover
   gravity: 24,
   shoveEnd: 6, // per second, how quickly the push of a shockwave ends
   crouchMul: 0.3, // of the running speed
@@ -72,6 +72,8 @@ export class Motor {
   private next: Plunge | null = null; // the knees bend for it
   private climbs = { start: 'key' as ClimbKey, over: 1, up: 1 };
   private water = 0; // metres to water that Space jumps into
+  /** Metres its feet get up in a jump. At 0 it doesn't jump. */
+  jumpHeight = MOVE.jump;
   private gather = 0; // s until the jump
   /** Metres the last update moved the player straight up or down by walking over steps. */
   stepped = 0;
@@ -145,7 +147,8 @@ export class Motor {
   }
 
   /** Another role, or other settings. A sprint or rest that is going on doesn't get longer than the new ones. */
-  setRole(walk: number, speed: number, mul: number, time: number, reload: number, climbs = this.climbs, water = this.water) {
+  setRole(walk: number, speed: number, mul: number, time: number, reload: number, climbs = this.climbs, water = this.water, jump = this.jumpHeight) {
+    this.jumpHeight = jump;
     this.climbs = climbs;
     this.water = water;
     this.walk = walk;
@@ -273,6 +276,7 @@ export class Motor {
     if (!this.standUp(pos) || lay || (this.climbs.start !== 'off' && this.grab(pos, dir, MOVE.climbReach))) return;
     if (this.swims(pos)) return;
     this.next = findPlunge(this.level, pos, dir, this.water);
+    if (!this.next && !this.height(pos)) return;
     this.gather = MOVE.gather * (this.next ? 1.6 : 1);
   }
 
@@ -300,8 +304,12 @@ export class Motor {
     if (this.level.blocked(pos.x, pos.z, PLAYER_RADIUS * 0.6, pos.y, BODY)) this.low = 1;
   }
 
-  /** From a hole that was shot into the ground, as high as its rim if need be. */
-  private leap(pos: THREE.Vector3) {
+  /** Metres a jump from here goes up: from a hole that was shot into the ground, as high as its rim if need be. */
+  private height(pos: THREE.Vector3): number {
+    const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
+    return Math.max(this.jumpHeight, deep ? deep + 0.45 : 0);
+  }
+  private leap(pos: THREE.Vector3, dt: number) {
     const to = this.next;
     this.next = null;
     if (!this.grounded) return;
@@ -316,8 +324,8 @@ export class Motor {
       this.grounded = false;
       return;
     }
-    const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
-    this.vy = Math.max(MOVE.jumpSpeed, deep ? Math.sqrt(2 * MOVE.gravity * (deep + 0.45)) : 0);
+    // the second part makes up for the steps of update(): so it gets as high at any frame rate
+    this.vy = Math.sqrt(2 * MOVE.gravity * this.height(pos)) + (MOVE.gravity * dt) / 2;
     this.grounded = false;
   }
 
@@ -360,7 +368,7 @@ export class Motor {
       this.peak = -Infinity;
       return this.climb(dt, pos, move);
     }
-    if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos);
+    if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos, dt);
 
     // horizontal velocity
     if (this.down) this.vel.copy(this.down.away).multiplyScalar(dt > 0 ? (this.thrown(this.fall.t + dt) - this.thrown(this.fall.t)) / dt : 0);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PLAYER_RADIUS } from '../character';
-import { BODY, DEEP, STEP } from '../level';
+import { CONFIG, ROLES } from '../config';
+import { BODY, CLIMB, DEEP, STEP } from '../level';
 import type { WaterDef } from '../leveldata';
 import { MOVE } from '../motor';
 import { HOUSE } from '../houses';
@@ -31,8 +32,11 @@ export interface CheckResult {
 export type Strip = [number, number, number, number];
 
 const CELL = 0.25;
-/** Highest wall a player gets onto from the surface below it (jump apex + step, minus frame-rate loss). */
-export const MAX_CLIMB = MOVE.jumpSpeed ** 2 / (2 * MOVE.gravity) + STEP - 0.15;
+/** Highest walls the roles get onto from the surface below, by jumping (and a step, with a little to spare). Who can climb gets at least as high as with a normal jump. */
+const reaches = () => ROLES.map((r) => {
+  const { jump, climb } = CONFIG.characters[r];
+  return Math.max(CLIMB, Math.max(jump, climb === 'off' ? 0 : MOVE.jump) + STEP - 0.15);
+});
 
 const EPS = 0.01;
 const overlap = (a: THREE.Box3, b: THREE.Box3) =>
@@ -165,6 +169,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   }
   /** Everything connected to the first spawn: going there, or (back) able to return to it. */
   const flood = (back: boolean): Uint8Array => {
+    const high = back ? Math.min(...reaches()) : Math.max(...reaches()); // somebody gets there, but everybody has to get back
     // places are the cells (standing on h), then the tunnel floors
     const seen = new Uint8Array(n * n + tunnels.y.length);
     const queue = [first];
@@ -178,7 +183,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
       const cell = c < n * n ? c : tunnels.cell[c - n * n];
       const x = cell % n, z = (cell - x) / n;
       const go = (d: number) => {
-        if (seen[d] || (back ? deep(c) && !deep(d) && c !== first : deep(d) && !deep(c)) || (back ? y(c) - y(d) : y(d) - y(c)) > MAX_CLIMB) return;
+        if (seen[d] || (back ? deep(c) && !deep(d) && c !== first : deep(d) && !deep(c)) || (back ? y(c) - y(d) : y(d) - y(c)) > high) return;
         if (Math.min(roof(c), roof(d)) - Math.max(y(c), y(d)) < BODY - EPS) return;
         seen[d] = 1;
         queue.push(d);

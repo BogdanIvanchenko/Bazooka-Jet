@@ -14,7 +14,7 @@ export interface ItemDef { key: string; label: string; note?: string; fields: Fi
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number }
-export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; water: number; climb: ClimbKey; over: number; up: number }
+export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; jump: number; water: number; climb: ClimbKey; over: number; up: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
   weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number } };
@@ -45,7 +45,7 @@ const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
 ] });
 const hp = (key: ObjectType, label: string, start = 300, unit = 'HP', note = '', more: Field[] = []): ItemDef => ({ key, label, note, fields: [num('hp', 'Health', start, 10, unit === 'HP' ? 5000 : 1000, 5, unit), ...more] });
-const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, runSway: 55, sprintSway: 65, water: 3, climb: 'key' as const };
+const SAME = { sprint: 1.75, sprintTime: 2, sprintReload: 3, idle: 5, sway: 50, runSway: 55, sprintSway: 65, jump: 1.55, water: 3, climb: 'key' as const };
 const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, label: c.name, note, fields: [
   { key: 'name', label: 'Name', kind: 'text', start: c.name },
   num('hp', 'Health', c.hp, 5, 1000, 5, 'HP'),
@@ -59,6 +59,7 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
   num('sway', 'Camera sway, walking', c.sway, 0, 100, 1, '%', 'How much the camera moves with the steps. At 0 it stays still'),
   num('runSway', 'Camera sway, running', c.runSway, 0, 100, 1, '%', 'The same while running'),
   num('sprintSway', 'Camera sway, sprinting', c.sprintSway, 0, 100, 1, '%', 'The same in a sprint'),
+  num('jump', 'Jump height', c.jump, 0, 10, 0.05, 'm', 'How high the feet get, also onto things. Out of a hole shot into the ground he always gets. A jump higher than Falls hurt from, under Damage to players, hurts on landing. At 0 he doesn’t jump'),
   num('water', 'Jump into water from', c.water, 0, 6, 0.5, 'm', 'Space this close to water in the open, looking or going there, jumps into it: head first where it is deep. At 0 Space always jumps as usual'),
   { key: 'climb', label: 'Climbing', kind: 'choice', start: c.climb, options: CLIMBS, hint: 'Space right in front of an obstacle climbs it, elsewhere it jumps. What is higher than about 2 m can’t be climbed. Never: Space always jumps' },
   num('over', 'Speed, climbing over', c.over, 25, 300, 5, '%', 'Things about half as high as a character, 0.4 to 1.3 m: walls, sills, cover'),
@@ -108,7 +109,7 @@ export const SECTIONS: SectionDef[] = [
   ] },
   { key: 'harm', label: 'Damage to players', note: 'What takes health from characters. How much they have is set under Characters.', items: [
     { key: 'fall', label: 'Falling', note: 'Counted from the highest point of a jump or fall to where the character lands. Water softens it: from 1 m deep it doesn’t hurt at all.', fields: [
-      num('from', 'Falls hurt from', 3, 0.5, 50, 0.5, 'm', 'Shorter falls are harmless. A normal jump on level ground is a fall of 1.5 m'),
+      num('from', 'Falls hurt from', 3, 0.5, 50, 0.5, 'm', 'Shorter falls are harmless. A jump on level ground is a fall from its Jump height, set under Characters: 1.55 m at first'),
       num('damage', 'Damage at this height', 15, 0, 500, 1, 'HP'),
       num('more', 'More for each further metre', 12, 0, 500, 1, 'HP', 'With 15 HP from 3 m and 12 HP a metre, a fall of 5 m takes 39 HP. At 0 all falls hurt the same'),
     ] },
