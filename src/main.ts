@@ -31,6 +31,7 @@ import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Pt } from './curve';
 import { Gun, GUNS, Projectiles, GRENADE, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
+import { SHARP_MARK } from './motion';
 import { Harm } from './harm';
 import { Sound, type Heard, type SoundKind } from './sound';
 import type { Dip, Swim, Thrown } from './stunts';
@@ -1017,7 +1018,7 @@ function dotTexture(): THREE.Texture {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const crossMat = new THREE.SpriteMaterial({ map: dotTexture(), depthTest: false, depthWrite: false, transparent: true });
+const crossMat = new THREE.SpriteMaterial({ map: dotTexture(), depthTest: false, depthWrite: false, transparent: true, ...SHARP_MARK });
 const cross = new THREE.Sprite(crossMat);
 cross.scale.setScalar(DOT * (64 / 40));
 cross.renderOrder = 1000;
@@ -1030,7 +1031,7 @@ const reloadCanvas = document.createElement('canvas');
 reloadCanvas.width = reloadCanvas.height = 128;
 const reloadTex = new THREE.CanvasTexture(reloadCanvas);
 reloadTex.colorSpace = THREE.SRGBColorSpace;
-const reloadMat = new THREE.SpriteMaterial({ map: reloadTex, depthTest: false, depthWrite: false, transparent: true, color: 0xffa030 });
+const reloadMat = new THREE.SpriteMaterial({ map: reloadTex, depthTest: false, depthWrite: false, transparent: true, color: 0xffa030, ...SHARP_MARK });
 const reloadRing = new THREE.Sprite(reloadMat);
 reloadRing.scale.setScalar(0.6);
 reloadRing.renderOrder = 1000;
@@ -1664,6 +1665,7 @@ function draw() {
   // camera: follow with a slight lead towards the crosshair, plus shake
   const shake = effects.trauma * effects.trauma * 0.45;
   if (follow.on) {
+    post.motion.hold(camera);
     // the light is worked out around a place in view
     camFocus.copy(pos).addScaledVector(follow.ahead(), FOLLOW.ahead);
     if (shake > 0) camera.position.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 0.4));
@@ -1677,6 +1679,7 @@ function draw() {
     fog.far = fog.near + 30;
     camera.lookAt(camFocus);
     sway(moving, dt);
+    post.motion.hold(camera);
     if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake, 0, (Math.random() - 0.5) * shake));
   }
   camera.updateMatrixWorld();
@@ -1715,7 +1718,7 @@ function draw() {
 
   updateHud(dt);
   level.scenery.simplify(camera, renderer.domElement.height);
-  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim }, true);
+  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim }, { dt, movers: [{ id: -1, at: pos, yaw: player.yaw }, ...[...remotes].map(([id, r]) => ({ id, at: r.ch.root.position, yaw: r.ch.yaw }))] });
   recoil.undo();
 }
 {

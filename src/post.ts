@@ -7,6 +7,7 @@ import { Blur, type Sharp } from './blur';
 import { Bounce } from './bounce';
 import { DepthFirst } from './depthfirst';
 import { Film } from './film';
+import { Motion, WET, type Mover } from './motion';
 import { DEPTH, NOISE, NORMAL, pass } from './pass';
 import { LOOK } from './quality';
 import { Water } from './water';
@@ -29,7 +30,7 @@ const AIR = /* glsl */ `
 /**
  * Draws the scene with ambient occlusion (corners and gaps get darker) and glow (anything brighter
  * than white bleeds into its surroundings), mist
- * over the ground and haze around lights, bounced light, distance blur, and grades the picture.
+ * over the ground and haze around lights, bounced light, distance and motion blur, and grades the picture.
  */
 export class Post {
   private readonly quad = new FullScreenQuad();
@@ -46,6 +47,7 @@ export class Post {
   private readonly water = new Water();
   private readonly bounce = new Bounce();
   private readonly blur = new Blur();
+  readonly motion = new Motion();
   private readonly film = new Film();
   /** How far the wind has carried the mist. */
   readonly drift = new THREE.Vector3();
@@ -217,7 +219,7 @@ export class Post {
     void main() {
       vec4 seen = textureLod(tMap, vUv, 0.0);
       vec3 c = seen.rgb;
-      if (uAo > 0.0 && !(uWet && seen.a < 0.5)) { // not on water
+      if (uAo > 0.0 && !(uWet && seen.a > ${(WET / 2).toFixed(1)})) { // not on water
         // the occlusion is half as fine: mix only pixels at the same distance
         float z = away(vUv);
         vec2 p = vUv / uAoPx - 0.5, b = floor(p), f = p - b;
@@ -268,7 +270,7 @@ export class Post {
     tFog: { value: null }, uAir: { value: false }, uWet: { value: false }, uFogPx: { value: new THREE.Vector2() },
   });
 
-  /** Only the first part of it: occlusion and mist. For the blur, which comes in between. */
+  /** Only the first part of it: occlusion and mist. For the blurs, which come in between. */
   private readonly mixMat = Object.assign(pass(this.outMat.fragmentShader, this.outMat.uniforms), { defines: { MIX: '' } });
   /** The same as `outMat`, for the film look, which comes after it. */
   private readonly gradeMat = Object.assign(pass(this.outMat.fragmentShader, this.outMat.uniforms), { defines: { FILM: '' } });
@@ -306,6 +308,7 @@ export class Post {
     this.bounce.resize(s.x / LOOK.fine, s.y / LOOK.fine);
     this.mixed.setSize(s.x, s.y);
     this.blur.resize(s.x, s.y);
+    this.motion.resize(s.x, s.y);
     this.down.forEach((t, i) => at(t, 2 ** (i + 1)));
     this.upward.forEach((t, i) => at(t, 2 ** (i + 1)));
   }
@@ -324,15 +327,16 @@ export class Post {
     });
   }
 
-  /** `half` is half the width of the arena, which the water fills. Without `sharp` there is no distance blur, without `film` no film look. */
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef | null, half: number, sharp: Sharp | null, film = false) {
+  /** `half` is half the width of the arena, which the water fills. Without `sharp` there is no distance blur, without `play` no film look and no motion blur. */
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, def: LightingDef, water: WaterDef | null, half: number, sharp: Sharp | null, play: { movers: Mover[]; dt: number } | null = null) {
     const r = this.renderer;
     camera.layers.enableAll();
     r.toneMappingExposure = def.exposure;
     (scene.background as THREE.Color).set(def.background);
     scene.fog?.color.set(def.background);
     const air = def.fog > 0 || (def.haze > 0 && hazeLamps() > 0);
-    const blur = sharp && def.blur > 0;
+    const blur = sharp && def.blur > 0, moved = !!play && this.motion.prepare(camera, play.movers, play.dt);
+    if (!play) this.motion.forget();
     if (!def.bounce) this.bounce.off();
     this.resize();
     if (water) {
@@ -424,11 +428,19 @@ export class Post {
     out.uFar.value = camera.far;
     out.tDepth.value = depth;
     out.tGlow.value = null;
-    if (blur) {
+    if (blur || moved) {
+      const run = (m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget) => this.run(m, to), marks = picture;
       out.tMap.value = picture.texture;
       this.run(this.mixMat, this.mixed);
-      this.blur.update((m, to) => this.run(m, to), this.mixed, depth, camera, def.blur, def.blurNear, sharp);
-      picture = this.blur.out;
+      picture = this.mixed;
+      if (blur) {
+        this.blur.update(run, picture, depth, camera, def.blur, def.blurNear, sharp);
+        picture = this.blur.out;
+      }
+      if (moved) {
+        this.motion.update(run, picture, marks, depth, camera);
+        picture = this.motion.out;
+      }
       out.uAo.value = 0; // these are in it now
       out.uAir.value = false;
     }
@@ -459,7 +471,7 @@ export class Post {
     out.uContrast.value = def.contrast;
     out.uSaturation.value = def.saturation;
     out.uVignette.value = def.vignette;
-    if (film && this.film.on) {
+    if (play && this.film.on) {
       this.film.prepare(this.scene.width, this.scene.height, performance.now());
       this.run(this.gradeMat, this.film.from);
       this.run(this.film.mat, null);

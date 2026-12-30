@@ -9,7 +9,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 
 type Values = Record<string, Record<string, Record<string, number | string>>>;
 
-/** Page with the settings of weapons, inventory, objects, characters and effects. */
+/** Page with the settings of config.ts. */
 export class Configurator {
   private readonly root = el('div', { id: 'config', hidden: true });
   private readonly tabs = el('nav');

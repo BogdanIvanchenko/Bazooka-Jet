@@ -80,13 +80,16 @@ These are the defaults; the configurator changes them.
   checks the magazine, over and over, until the player moves, shoots, reloads or switches weapons. Moving the mouse doesn't count. *Climbing*: with Space, or never; *Speed, climbing over* and *climbing up*, 25–300% (Heavy is slower, Scout faster). *Jump height*: how high Space jumps, 0–10 m (1.55 m); 0 turns it off, except out of holes shot into the ground. From 3 m on, landing hurts unless *Falls hurt from* is raised too. *Jump into water from*: how close water has to be, 3 m; 0 turns it off. *Camera sway*: how much the camera moves with the steps, 0–100%, for walking (50%), running (55%) and sprinting (65%). Armor is only shown for now.
 - **Damage to players**: *Falling*: from which height it hurts (3 m), how much there (15 HP) and for each further metre (12 HP); water at least 1 m deep softens it completely. *Fire*: damage in the fires of a level (20 HP a second), how long he burns on after
   leaving one (3 s) and how much that hurts (8 HP a second); water puts him out. Without health he falls down, and is back at the spawn after 3 s.
-- **Effects**: the volume of all sounds, and how loud footsteps are compared with the others (the button at the top right of the game turns the sound off). The wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
+- **Effects**: the wave of light of explosions: brightness, colour, reach, speed, duration, edge softness and afterglow. Brightness 0 turns it off.
   *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
   reaction can be set. Closer than 3 m an explosion knocks characters down: they are thrown 5 m, lie there for 0.7 s and get up. All three can be set; at a distance of 0 nobody is knocked down. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
-  how many leaves fall. *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
+  how many leaves fall.
+- **Picture**: *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
   edges, coarser mist and mirror images, and on Low 75% of the sharpness. Auto aims at *Frames per second* (90): if there are fewer it goes down within a second or two, and
-  after 15 s with time to spare it tries to go up again. It never gets less sharp than *Lowest sharpness* (60%). In co-op these settings stay everybody's own.
-  *Film look*: softens the hard edges of voxels (40%) and adds moving grain (30%), of a size to choose, so the picture looks more like a movie. The editor shows the picture without it. In co-op it stays everybody's own too.
+  after 15 s with time to spare it tries to go up again. It never gets less sharp than *Lowest sharpness* (60%).
+  *Motion blur*: what rushes past while one moves or looks around is smeared a little; one's own character and the crosshair stay sharp, and shots and explosions blur nothing. *Strength* (30%; 100% is as in a movie) and *Longest trail* (3% of the height of the picture).
+  *Film look*: softens the hard edges of voxels (40%) and adds moving grain (30%), of a size to choose, so the picture looks more like a movie. The editor shows the picture without these two. In co-op all these settings stay everybody's own.
+- **Sound**: the volume of all sounds, and how loud footsteps are compared with the others. The button at the top right of the game turns the sound off. In co-op these settings stay everybody's own.
 
 The settings are the same for all levels and are saved in the browser, not in the level. *Export* and *Import* take them to another one. In
 co-op everyone gets those of the player who brought the level or came first, until they open the editor.
@@ -426,6 +429,7 @@ exported level to change it.
   what moved, changed or broke (matrix, geometry), so new objects need nothing for it; one whose own shader moves its shadow needs a
   `customDepthMaterial`. Trees move 30 times a second in it. `game.stillShadows.on = false` in the console draws all anew, to compare.
 - **Distance blur**: `src/blur.ts` works on the picture after occlusion and mist, before glow and grading.
+- **Motion blur**: `src/motion.ts` works out from the depth how far everything moved over the screen since the last frame, and smears it along that way, before glow and grading. Characters count as cylinders that move by themselves. Marks like the crosshair are drawn with `SHARP_MARK` and stay sharp. Other moving things, like grenades or parts of models, are only blurred by the camera.
 - **Film look**: `src/film.ts` softens the finished picture and adds grain, as the last step. Both go by the height of the picture, so they look the same on every display.
 - **Bounced light**: `src/bounce.ts` sends rays through the finished picture and averages them over many frames; the
   Lambert materials add the result in the next frame, more than natural on dark surfaces (`src/light.ts`).

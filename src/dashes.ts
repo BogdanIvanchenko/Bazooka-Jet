@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SHARP_MARK } from './motion';
 
 /**
  * Short dashes laid along a polyline, drawn as thin quads (WebGL lines are
@@ -34,7 +35,7 @@ export class Dashes {
     const idx: number[] = [];
     for (let i = 0; i < max; i++) idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3);
     this.geo.setIndex(idx);
-    this.material = new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+    this.material = new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide, ...SHARP_MARK });
     this.mesh = new THREE.Mesh(this.geo, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 998;

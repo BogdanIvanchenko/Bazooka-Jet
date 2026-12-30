@@ -3,6 +3,7 @@ import type { LightingDef, WaterDef } from './leveldata';
 import { lampUniforms } from './lampmap';
 import { LAMPS, sunWay } from './light';
 import { FOAM, shoreMap } from './foam';
+import { WET } from './motion';
 import { DEPTH, NOISE, pass } from './pass';
 
 /**
@@ -101,7 +102,7 @@ export class Water {
       c = mix(c, image, mirror);
 
       c = mix(c, uFoamColor * light * (side ? 1.9 : 2.7) * (0.88 + 0.12 * own), foam * 0.92);
-      gl_FragColor = vec4(c, 0.0);
+      gl_FragColor = vec4(c, ${WET.toFixed(1)});
     }`, {
     tMap: { value: null }, tDepth: { value: null }, uInv: { value: null }, tMirror: { value: null }, tMirrorDepth: { value: null },
     uWorld: { value: null }, uMirror: { value: new THREE.Matrix4() }, uEye: { value: null }, uTint: { value: new THREE.Color() }, uSky: { value: new THREE.Color() },

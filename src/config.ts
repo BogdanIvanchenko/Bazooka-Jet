@@ -22,8 +22,12 @@ export interface Config {
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { sound: { volume: number; steps: number }; wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; picture: { quality: QualityKey; fps: number; sharp: number }; film: FilmConfig };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number } };
+  picture: { quality: { quality: QualityKey; fps: number; sharp: number }; motion: MotionConfig; film: FilmConfig };
+  sound: { loud: { volume: number; steps: number } };
 }
+/** Motion blur, see motion.ts. */
+export interface MotionConfig { on: 'on' | 'off'; power: number; longest: number }
 /** The film look, see film.ts. */
 export interface FilmConfig { on: 'on' | 'off'; soft: number; grain: number; size: number }
 /** What makes characters climb. */
@@ -123,10 +127,6 @@ export const SECTIONS: SectionDef[] = [
     ] },
   ] },
   { key: 'effects', label: 'Effects', note: 'How things look and feel. Nothing here changes damage.', items: [
-    { key: 'sound', label: 'Sound', note: 'Shots, hits on wood, metal and glass, explosions, footsteps, cartridge cases and breaking wood. In co-op this setting stays your own.', fields: [
-      num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
-      num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else. Also wading and swimming'),
-    ] },
     { key: 'wave', label: 'Explosion light wave', note: 'Light that runs out from every explosion over the ground, trees and walls, and fades.', fields: [
       num('power', 'Brightness', 100, 0, 400, 5, '%', 'At 0 there is no wave'),
       { key: 'color', label: 'Colour', kind: 'color', start: '#ffc581' },
@@ -150,16 +150,29 @@ export const SECTIONS: SectionDef[] = [
       num('time', 'Swinging', 2.2, 0.3, 8, 0.1, 's', 'Until they are calm again'),
       num('leaves', 'Leaves shaken off', 100, 0, 400, 10, '%', 'How many leaves fall from the trees around. At 0 none do'),
     ] },
-    { key: 'picture', label: 'Picture quality', note: 'In co-op these settings stay your own.', fields: [
+  ] },
+  { key: 'picture', label: 'Picture', note: 'How the picture is drawn. In co-op these settings stay your own.', items: [
+    { key: 'quality', label: 'Picture quality', fields: [
       { key: 'quality', label: 'Quality', kind: 'choice', start: 'auto', options: QUALITIES, hint: 'Lower: rougher shadows and edges, coarser mist and mirror images, and on Low a less sharp picture. Auto changes it while you play, and never by more than the frames per second need' },
       num('fps', 'Frames per second', 90, 30, 240, 5, 'fps', 'For Auto: it lowers the quality if there are fewer, and raises it when there is time. A display with 60 Hz never shows more than 60'),
       num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'For Auto: how much of its sharpness the picture may lose, as a last resort. Displays with very fine pixels, like those of MacBooks, lose some of it first, as it hardly shows there'),
     ] },
-    { key: 'film', label: 'Film look', note: 'Makes the picture less razor-sharp, like a movie. In co-op these settings stay your own.', fields: [
+    { key: 'motion', label: 'Motion blur', note: 'What rushes past while you move or look around is smeared a little, as a film camera would do it. Your character and the crosshair stay sharp, and shots and explosions don’t blur anything.', fields: [
+      { key: 'on', label: 'Motion blur', kind: 'choice', start: 'on', options: { on: 'On', off: 'Off' } },
+      num('power', 'Strength', 30, 0, 100, 5, '%', 'How long the trails get. At 100 they are as long as in a movie. It looks the same at any number of frames per second. At 0 there are none'),
+      num('longest', 'Longest trail', 3, 0.5, 10, 0.5, '%', 'Of the height of the picture. No trail gets longer, however fast you turn'),
+    ] },
+    { key: 'film', label: 'Film look', note: 'Makes the picture less razor-sharp, like a movie.', fields: [
       { key: 'on', label: 'Film look', kind: 'choice', start: 'on', options: { on: 'On', off: 'Off' } },
       num('soft', 'Soft edges', 40, 0, 100, 5, '%', 'How much the hard edges of voxels run into each other. At 0 the picture stays as sharp as it is drawn'),
       num('grain', 'Grain', 30, 0, 100, 5, '%', 'How strong the grain is. Black and white areas get the least. At 0 there is none'),
       num('size', 'Grain size', 100, 50, 300, 10, '%', 'Fine like modern film, or coarse like old film'),
+    ] },
+  ] },
+  { key: 'sound', label: 'Sound', note: 'In co-op these settings stay your own.', items: [
+    { key: 'loud', label: 'Loudness', note: 'Shots, hits on wood, metal and glass, explosions, footsteps, cartridge cases and breaking wood.', fields: [
+      num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
+      num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else. Also wading and swimming'),
     ] },
   ] },
 ];
@@ -174,11 +187,14 @@ export function fitValue(f: Field, v: unknown): number | string {
   return (typeof v === 'string' && v.trim().slice(0, 16)) || f.start;
 }
 
+/** Settings that used to be among the effects: section and item now, and their name there. */
+const MOVED: Record<string, string> = { 'picture.quality': 'picture', 'picture.film': 'film', 'sound.loud': 'sound' };
 /** Settings from a file, the browser or another player. What is missing or wrong gets its default. */
 export function parseConfig(raw: unknown): Config {
   const get = (o: unknown, k: string) => (isObj(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+  const item = (s: string, i: string) => get(get(raw, s), i) ?? get(get(raw, 'effects'), MOVED[`${s}.${i}`] ?? '');
   return Object.fromEntries(SECTIONS.map((s) => [s.key, Object.fromEntries(s.items.map((i) => [i.key, Object.fromEntries(
-    i.fields.map((f) => [f.key, fitValue(f, get(get(get(raw, s.key), i.key), f.key))]))]))])) as unknown as Config;
+    i.fields.map((f) => [f.key, fitValue(f, get(item(s.key, i.key), f.key))]))]))])) as unknown as Config;
 }
 
 const STORE = 'voxel-shooter.config';
@@ -196,29 +212,33 @@ export function useConfig(raw: unknown) {
   for (const f of heard) f();
 }
 
-/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at how sharp it stays at least (0–1), and the film look. */
-export const MINE = { film: { on: 'on', soft: 40, grain: 30, size: 100 } as FilmConfig, grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Loudness of footsteps. */ steps: 1, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
+/** What stays this player's own in co-op, as it depends on the computer: how much of the grass casts shadows (0–1), the quality of the picture, and for Auto the frames per second it aims at how sharp it stays at least (0–1), the film look and the motion blur. */
+export const MINE = { motion: { on: 'on', power: 30, longest: 3 } as MotionConfig, film: { on: 'on', soft: 40, grain: 30, size: 100 } as FilmConfig, grass: 0.5, quality: 'auto' as QualityKey, fps: 90, sharp: 0.6, /** Of the sound, 0–1. */ volume: 0.8, /** Loudness of footsteps. */ steps: 1, /** Share of the display's pixels on Low, Medium and High. */ res: 1 };
 let own = CONFIG; // this player's settings, also while others are in use
 function keepMine() {
   own = structuredClone(CONFIG);
-  const { picture } = own.effects;
-  Object.assign(MINE, { film: { ...own.effects.film }, grass: own.inventory.flashlight.grass / 100, quality: picture.quality, fps: picture.fps, sharp: picture.sharp / 100, volume: own.effects.sound.volume / 100, steps: own.effects.sound.steps / 100 });
+  const { quality, motion, film } = own.picture, { loud } = own.sound;
+  Object.assign(MINE, { film: { ...film }, motion: { ...motion }, grass: own.inventory.flashlight.grass / 100, quality: quality.quality, fps: quality.fps, sharp: quality.sharp / 100, volume: loud.volume / 100, steps: loud.steps / 100 });
 }
 const store = () => localStorage.setItem(STORE, JSON.stringify(own));
 
 /** The button in the game, and the settings of the demo. */
 export function setPicture(p: Partial<Pick<typeof MINE, 'quality' | 'fps' | 'sharp' | 'res'>>) {
   Object.assign(MINE, p);
-  for (const c of [own, CONFIG]) Object.assign(c.effects.picture, { quality: MINE.quality, fps: MINE.fps, sharp: Math.round(MINE.sharp * 100) });
+  for (const c of [own, CONFIG]) Object.assign(c.picture.quality, { quality: MINE.quality, fps: MINE.fps, sharp: Math.round(MINE.sharp * 100) });
   try {
     store();
   } catch { /* blocked: until the page is closed */ }
 }
 
-/** The film look, set in the demo. */
-export function setFilm(p: Partial<FilmConfig>) {
-  Object.assign(MINE.film, p);
-  for (const c of [own, CONFIG]) Object.assign(c.effects.film, MINE.film);
+/** The film look and the motion blur, set in the demo. */
+export function setLook(p: { film?: Partial<FilmConfig>; motion?: Partial<MotionConfig> }) {
+  Object.assign(MINE.film, p.film);
+  Object.assign(MINE.motion, p.motion);
+  for (const c of [own, CONFIG]) {
+    Object.assign(c.picture.film, MINE.film);
+    Object.assign(c.picture.motion, MINE.motion);
+  }
   try {
     store();
   } catch { /* blocked: until the page is closed */ }

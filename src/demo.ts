@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import './demo.css';
 import type { Card } from './card';
-import { MINE, QUALITIES, setFilm, setPicture, type QualityKey } from './config';
+import { MINE, QUALITIES, setLook, setPicture, type QualityKey } from './config';
 import { FOLLOW } from './follow';
 import { WEATHERS, type LightingDef, type WeatherDef } from './leveldata';
 import type { ActMsg } from './net';
@@ -211,7 +211,9 @@ export class Demo {
       return row(label, i, hint);
     };
     const film = el('input', { type: 'checkbox', checked: MINE.film.on === 'on' });
-    film.onchange = () => setFilm({ on: film.checked ? 'on' : 'off' });
+    film.onchange = () => setLook({ film: { on: film.checked ? 'on' : 'off' } });
+    const motion = el('input', { type: 'checkbox', checked: MINE.motion.on === 'on' });
+    motion.onchange = () => setLook({ motion: { on: motion.checked ? 'on' : 'off' } });
     const focus = [...p.querySelectorAll('select, input, button')].indexOf(document.activeElement!);
     p.replaceChildren(
       el('div', { className: 'title' }, 'GRAPHICS'),
@@ -234,10 +236,11 @@ export class Demo {
       check('Glow around lights', 'glow', 'Bloom'),
       check('Blur in the distance', 'blur', 'Costs a little speed'),
       row('Film look', film, 'Softer edges and a little grain'),
+      row('Motion blur', motion, 'What rushes past while you move or look around is smeared a little'),
       el('div', { className: 'row' },
         el('button', { type: 'button', onclick: () => {
           setPicture(PICTURE);
-          setFilm({ on: 'on' });
+          setLook({ film: { on: 'on' }, motion: { on: 'on' } });
           this.change({ ...START });
         } }, 'Defaults'),
         el('button', { type: 'button', className: 'primary', onclick: () => this.toggle() }, 'Close')),
