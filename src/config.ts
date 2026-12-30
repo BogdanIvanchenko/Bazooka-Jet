@@ -170,7 +170,7 @@ export const SECTIONS: SectionDef[] = [
     ] },
   ] },
   { key: 'sound', label: 'Sound', note: 'In co-op these settings stay your own.', items: [
-    { key: 'loud', label: 'Loudness', note: 'Shots, hits on wood, metal and glass, explosions, footsteps, cartridge cases and breaking wood.', fields: [
+    { key: 'loud', label: 'Loudness', note: 'Shots, hits on wood, metal and glass, explosions, footsteps, cartridge cases, breaking wood and thunder, and the background of clear weather, rain and sandstorms.', fields: [
       num('volume', 'Volume', 80, 0, 100, 5, '%', 'The button at the top right of the game turns the sound off and on'),
       num('steps', 'Footsteps', 100, 0, 300, 10, '%', 'How loud they are, compared with everything else. Also wading and swimming'),
     ] },

@@ -82,7 +82,12 @@ const felling = new Felling(scene, level, effects, (kind, at, size) => heard(kin
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 const sky = new Sky(scene);
-weather.onStrike = (p) => effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), 40, 0xcfe0ff);
+weather.onStrike = (p) => {
+  effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), 40, 0xcfe0ff);
+  if (mode === 'edit') return;
+  const me = player.root.position, way = p.clone().sub(me).setY(0).normalize();
+  sound.thunder(way.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)), acoustics.at(me).inside);
+};
 const fires = new Fires(scene);
 fires.onOut = (f) => effects.dustBurst(new THREE.Vector3(f.x, f.y + 0.2, f.z), new THREE.Vector3(0, 1.2, 0), 40, 3, 0xc8ccd0, 0.12);
 /** Weather for this frame. Returns the light with what it does to it. */
@@ -134,7 +139,7 @@ const dropped = (hard: SoundKind, size: number) => (x: number, y: number, z: num
   const p = new THREE.Vector3(x, y, z);
   if (p.distanceTo(player.root.position) > 15) return;
   const on = level.footing(p, 0.03);
-  if (on === 'grass' || on === 'sand') heard('tick', p, { size });
+  if (on === 'grass' || on === 'sand' || on === 'snow') heard('tick', p, { size });
   else if (on !== 'water') heard(hard, p);
 };
 effects.cases.onLand = dropped('brass', 1);
@@ -1471,6 +1476,7 @@ const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
 function drawEditor(dt: number) {
   editor.update(dt);
+  sound.background(null);
   level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
   leaves.update(dt, editor.shedding(), leafFloor);
   const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
@@ -1687,6 +1693,7 @@ function draw() {
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const lit = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6), light = demo?.tune(lit) ?? lit, lamps = demo?.street(level.scenery.lamps, dt) ?? level.scenery.lamps;
   // one's own is always there, so that nothing has to be prepared when it is turned on
+  sound.background(level.weather, acoustics.at(pos).inside);
   const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   sunOnGrass(light);
   lighting.update(dt, light, [...torches, ...(demo ? softBoxes : softBoxes.filter((b) => b.power > 0)), ...lamps, ...fires.lights], level.panels, camFocus, shadowReach);

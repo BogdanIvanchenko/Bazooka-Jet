@@ -694,6 +694,8 @@ export class Level {
   footing(p: THREE.Vector3, r = PLAYER_RADIUS * 0.6): Footing {
     const { x, y, z } = p, w = this.waterAt(p), up = y + 0.12, off = (h: number) => Math.abs(h - y);
     if (w && w.top - y > 0.005) return 'water';
+    // snow that falls lies on everything under the open sky, see covered() in light.ts: here on more than half of it
+    if (this.weather?.kind === 'snow' && this.weather.cover > 0.48 && Math.abs(this.sky.at(x, z) - y) < 0.35) return 'snow';
     // the ground is uneven, and a body rests on the highest voxel below it, not on the one in its middle
     const soil = this.terrain.highest(x, z, r, up);
     let thing = -Infinity, on: Footing = 'hard';

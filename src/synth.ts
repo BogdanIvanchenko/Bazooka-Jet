@@ -129,7 +129,7 @@ function explosion(): Wave[] {
   }), 2.3, 0.6);
 }
 
-export type Footing = 'grass' | 'sand' | 'rock' | 'hard' | 'water';
+export type Footing = 'grass' | 'sand' | 'snow' | 'rock' | 'hard' | 'water';
 /** Something heavy and soft comes down on something that doesn't ring: only dull noise, no tone. */
 function thud(out: Wave, level: number, high: number, fade: number, from = 0) {
   noise(out, (t) => level * min(1, t / 0.0015) * exp(-t / fade), (t) => high * exp(-t / (fade * 1.5)) + 90, 45, from, fade * 8);
@@ -333,7 +333,7 @@ function plunge(): Wave[] {
   return finish([out], 1.4);
 }
 
-/** A boot on sand or snow: the heel, then it rolls over to the toes. */
+/** A boot on sand: the heel, then it rolls over to the toes. */
 function sandStep(): Wave[] {
   const out = wave(0.34);
   thud(out, 1.1, 420, 0.04);
@@ -346,7 +346,7 @@ function sandStep(): Wave[] {
   return finish([out], 1.4);
 }
 
-const STEP: Record<Footing, () => Wave[]> = { grass: grassStep, sand: sandStep, rock: gravelStep, hard: floorStep, water: waterStep };
+const STEP: Record<Footing, () => Wave[]> = { grass: grassStep, sand: sandStep, snow: sandStep, rock: gravelStep, hard: floorStep, water: waterStep };
 
 /**
  * The tones of a small brass tube: how high, how loud, how long, and how loud and long what stays of it afterwards. The knock below is short,
@@ -803,6 +803,7 @@ export const KINDS = {
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
   grass: { n: 8, make: STEP.grass, level: 0.17, near: 5, out: 0.03, in: 0.3 },
   sand: { n: 5, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 },
+  snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
   rock: { n: 8, make: STEP.rock, level: 0.2, near: 6, out: 0.07, in: 0.45 },
   hard: { n: 8, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 },
   water: { n: 8, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 },
