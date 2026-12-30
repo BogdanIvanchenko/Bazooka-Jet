@@ -598,6 +598,7 @@ net.onMessage = (m: NetMsg) => {
       if (typeof m.l !== 'number') r.ch.reload = null;
       else if (r.ch.reload === null || m.l < r.ch.reload - 0.5) r.ch.reload = m.l;
       r.ch.raise = THREE.MathUtils.clamp((Number(m.p) || 0) / 100, -1.5, 1.5);
+      if ((typeof m.f === 'number') !== (r.ch.torch !== null)) heard('click', r.ch.root.position);
       r.ch.torch = typeof m.f === 'number' ? m.f : null;
       break;
     }
@@ -880,6 +881,7 @@ let torch = false;
 let torchReach = 1; // how far in front of the body the lamp may be, metres
 function toggleTorch() {
   torch = !torch;
+  heard('click', player.root.position);
   hud.torch.classList.toggle('active', torch);
   hud.torch.ariaPressed = String(torch);
 }
@@ -1475,8 +1477,8 @@ let aim = new THREE.Vector3(0, 0, -10);
 const sharpAim = aim.clone(); // follows it smoothly, for the distance blur
 
 function drawEditor(dt: number) {
-  editor.update(dt);
   sound.background(null);
+  editor.update(dt);
   level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
   leaves.update(dt, editor.shedding(), leafFloor);
   const light = updateWeather(dt, editor.weather, editor.sky, editor.lighting, editor.cameraFocus, 34, editor.water?.level ?? -1e6);
@@ -1692,8 +1694,8 @@ function draw() {
   recoil.apply(dt, flat);
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const lit = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6), light = demo?.tune(lit) ?? lit, lamps = demo?.street(level.scenery.lamps, dt) ?? level.scenery.lamps;
-  // one's own is always there, so that nothing has to be prepared when it is turned on
   sound.background(level.weather, acoustics.at(pos).inside);
+  // one's own is always there, so that nothing has to be prepared when it is turned on
   const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
   sunOnGrass(light);
   lighting.update(dt, light, [...torches, ...(demo ? softBoxes : softBoxes.filter((b) => b.power > 0)), ...lamps, ...fires.lights], level.panels, camFocus, shadowReach);

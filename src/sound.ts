@@ -7,7 +7,7 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'water', 'wade', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the thunder and the steps on snow are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the thunder, the steps on snow and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.mp3', import.meta.url).href, level: 6 }, // this one and the light rain are recorded very quietly
   rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 },
@@ -26,6 +26,7 @@ const SNOW = {
   file: new URL('./sounds/snowsteps.mp3', import.meta.url).href,
   cuts: [[0.42, 0.78], [1.4, 1.71], [2.23, 2.53], [3.13, 3.46], [3.9, 4.2], [4.76, 5.13], [5.53, 5.79], [6.38, 6.71], [7.08, 7.37], [7.9, 8.22], [8.69, 9.01], [10.41, 10.72], [11.41, 11.7]],
 };
+const CLICK = new URL('./sounds/flashlight.wav', import.meta.url).href;
 /** Lightning that strikes nearby. `from`: the seconds before the crack are left out, so that it comes with the flash. */
 const THUNDER = [
   { file: new URL('./sounds/thunder1.mp3', import.meta.url).href, level: 1.2, from: 0 },
@@ -82,15 +83,22 @@ export class Sound {
       for (const k of Object.keys(KINDS) as SoundKind[]) if (i < KINDS[k].n) this.waves[k].push(await crew.run({ do: 'sound', what: k }));
       if (!i) for (const r of Object.keys(ROOMS) as Room[]) this.echoes.set(r, await crew.run({ do: 'sound', what: r }));
     }
-    this.waves.snow = await this.snowSteps();
+    await Promise.all([
+      this.snowSteps().then((w) => (this.waves.snow = w)),
+      this.recording(CLICK).then((w) => this.waves.click.push([w])),
+    ]);
   }
 
+  /** The left side of a recording. */
+  private async recording(file: string): Promise<Wave> {
+    return (await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await (await fetch(file)).arrayBuffer())).getChannelData(0);
+  }
   /**
    * Cuts the recording of steps on snow into single ones. There a foot sinks in slowly, and each step gets louder until its end; in the game the foot is
    * down at once, so its beginning is raised. All of them are made equally loud.
    */
   private async snowSteps(): Promise<Wave[][]> {
-    const all = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await (await fetch(SNOW.file)).arrayBuffer()), from = all.getChannelData(0);
+    const from = await this.recording(SNOW.file);
     return SNOW.cuts.map(([a, b]) => {
       const step = from.slice(Math.round(a * RATE), Math.round(b * RATE)), n = step.length;
       let sum = 0;

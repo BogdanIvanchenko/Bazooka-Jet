@@ -804,6 +804,7 @@ export const KINDS = {
   grass: { n: 8, make: STEP.grass, level: 0.17, near: 5, out: 0.03, in: 0.3 },
   sand: { n: 5, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 },
   snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
+  click: { n: 0, make: () => [], level: 0.35, near: 3, out: 0.02, in: 0.25 }, // the switch of a flashlight: a recording, see sound.ts
   rock: { n: 8, make: STEP.rock, level: 0.2, near: 6, out: 0.07, in: 0.45 },
   hard: { n: 8, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 },
   water: { n: 8, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 },
