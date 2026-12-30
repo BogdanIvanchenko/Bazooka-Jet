@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BARE, GrassMotion, type Tuft, type Walker } from './grass';
+import { AIR, BARE, GrassMotion, type Tuft, type Walker } from './grass';
 import { BLADES, lookOf } from './tufts';
 import { CONFIG } from './config';
 import { CRAFT } from './craft';
@@ -39,6 +39,7 @@ const ROCKS = 10; // different rocks per patch and size
 const MESH_TIME = 3.5; // milliseconds per frame for meshes of what broke
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
+const STILL = 0.03; // a wind that bends plants less than this doesn't turn a falling tree
 const BLOW = 0.6; // metres: hits on a trunk this close to each other add up
 /** A tree. Only its trunk stops players. */
 export class TreePiece extends VoxelPiece {
@@ -140,7 +141,7 @@ export class TreePiece extends VoxelPiece {
     this.fell((i) => side[i] === 2, y, seed);
   }
 
-  /** Takes a part out of the tree and lets it fall away from the last hit. */
+  /** Takes a part out of the tree and lets it fall the way the wind blows, or away from the last hit if there is none. */
   private fell(goes: (i: number) => boolean, y: number, seed: number) {
     const { nx, nz, shape, origin: o } = this, v = this.cell.x, cells = new Uint32Array(this.cells.length);
     let mx = 0, mz = 0, n = 0;
@@ -154,12 +155,17 @@ export class TreePiece extends VoxelPiece {
     }
     if (!n) return;
     const m = trunkOf(shape), at = new THREE.Vector3(o.x + ((Number.isNaN(m[y * 2]) ? mx / n : m[y * 2]) + 0.5) * v, o.y + (y + 0.5) * v, o.z + ((Number.isNaN(m[y * 2 + 1]) ? mz / n : m[y * 2 + 1]) + 0.5) * v);
-    const dir = at.clone().sub(this.struck).setY(0), a = hash3(1, 2, 3, seed) * 2 * Math.PI;
-    if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
-    dir.normalize();
-    // and to the side where its crown is heavier
-    dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
-    if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
+    const dir = new THREE.Vector3(), wind = AIR.wind.value;
+    if (wind.z > STILL) dir.set(wind.x, 0, wind.y);
+    else {
+      const a = hash3(1, 2, 3, seed) * 2 * Math.PI;
+      dir.copy(at).sub(this.struck).setY(0);
+      if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
+      dir.normalize();
+      // and to the side where its crown is heavier
+      dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
+      if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
+    }
     this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => {
       if (--this.falling) return;
       this.wait = 0;
