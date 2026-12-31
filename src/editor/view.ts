@@ -17,6 +17,7 @@ import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
+import { ladderGeometry } from '../ladders';
 import { library } from './library';
 import { itemBox, type Item, type Prop, type ZoneItem } from './items';
 
@@ -152,7 +153,10 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
   else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, null);
   else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
-  else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
+  else if (i.kind === 'ladder') {
+    add(ladderGeometry(i), voxelMat);
+    g.userData.ladder = JSON.stringify({ ...i, x: 0, z: 0, y: 0 });
+  } else if (i.kind === 'light') g.add(makeBoxBody(i.lantern), new THREE.Line(cordGeo, cordMat)); // the line shows what it hangs over
   else {
     add(spawnGeo, spawnMat, false);
     add(spawnRing, spawnMat, false);
@@ -220,6 +224,14 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
     m.scale.set(i.sx, i.h, i.sz);
     m.position.y = i.up;
   }
+  else if (i.kind === 'ladder') {
+    const m = g.children[0] as THREE.Mesh, key = JSON.stringify({ ...i, x: 0, z: 0, y: 0 });
+    m.position.y = i.up;
+    if (key === g.userData.ladder) return;
+    g.userData.ladder = key;
+    m.geometry.dispose();
+    m.geometry = ladderGeometry(i);
+  }
   else if (i.kind === 'light') {
     const [body, cord] = g.children;
     body.position.y = i.up;
@@ -270,6 +282,7 @@ export function disposeObject(g: THREE.Group) {
   const own = texOf.get(g);
   own?.rough?.dispose();
   if (own?.built && !own.rough) (g.children[0] as THREE.Mesh).geometry.dispose();
+  if (g.userData.ladder) (g.children[0] as THREE.Mesh).geometry.dispose();
   if (g.userData.fire) {
     disposeFireBody(g.children[0]);
     return;

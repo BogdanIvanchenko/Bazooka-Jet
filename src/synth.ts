@@ -820,7 +820,7 @@ export const KINDS = {
   pistol: { n: 1, make: pistol, level: 0.62, near: 13, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
   grenade: { n: 1, make: explosion, level: 1.3, near: 22, out: 0.18, in: 0.5 }, // only until its recording is there, see sound.ts
-  shotgun: { n: 5, make: shotgun, level: 0.8, near: 17, out: 0.26, in: 0.65 },
+  shotgun: { n: 1, make: shotgun, level: 0.9, near: 17, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   shell: { n: 5, make: shellIn, level: 0.2, near: 4, out: 0.04, in: 0.4 },
   bow: { n: 5, make: bowShot, level: 0.3, near: 7, out: 0.06, in: 0.4 },
   string: { n: 0, make: () => [], level: 1.3, near: 4, out: 0.02, in: 0.25 }, // it is drawn: a recording, see sound.ts
@@ -842,6 +842,8 @@ export const KINDS = {
   plip: { n: 8, make: bulletSplash, level: 0.17, near: 9, out: 0.06, in: 0.4 },
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
+  drip: { n: 0, make: () => [], level: 0.3, near: 5, out: 0.04, in: 0.4 }, // an empty case falls into water: a recording, see sound.ts
+  hull: { n: 0, make: () => [], level: 0.22, near: 5, out: 0.05, in: 0.45 }, // an empty shell of the shotgun on something hard: recordings, see sound.ts
   mag: { n: 0, make: () => [], level: 0.32, near: 5, out: 0.05, in: 0.45 }, // an empty magazine on something hard: a recording, see sound.ts
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },
   loose: { n: 4, make: magLoose, level: 0.27, near: 5, out: 0.05, in: 0.4 },
@@ -850,6 +852,7 @@ export const KINDS = {
   pull: { n: 4, make: boltBack, level: 0.29, near: 5, out: 0.06, in: 0.45 },
   shut: { n: 4, make: boltHome, level: 0.28, near: 6, out: 0.06, in: 0.45 },
   collapse: { n: 0, make: () => [], level: 1.1, near: 28, out: 0.16, in: 0.35 }, // a building comes down: a recording, see sound.ts
+  cylinder: { n: 0, make: () => [], level: 0.34, near: 6, out: 0.05, in: 0.45 }, // an empty one of the flamethrower on something hard: a recording, see sound.ts
   tank: { n: 0, make: () => [], level: 0.36, near: 6, out: 0.05, in: 0.4 }, // a full one clicks into the flamethrower: a recording, see sound.ts
   clipLoose: { n: 4, make: clipLoose, level: 0.19, near: 4, out: 0.04, in: 0.4 },
   clipTouch: { n: 4, make: clipTouch, level: 0.1, near: 4, out: 0.03, in: 0.4 },

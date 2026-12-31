@@ -21,16 +21,18 @@ export interface RoleConfig { name: string; hp: number; armor: number; walk: num
 export interface FlameConfig { damage: number; range: number; width: number; fuel: number; reload: number; after: number; burn: number; holes: number; color1: string; color2: string; at2: number; color3: string; at3: number; color4: string; bright: number; size: number; amount: number; speed: number; light: number; smoke: number; sparks: number; hot: number; cool: number }
 /** Of the bow and its ordinary arrows. */
 export interface BowConfig { damage: number; draw: number; nock: number; speed: number; drop: number; accuracy: number; hole: number; quiver: number; reload: number; stay: number; color: string }
+/** Of the Molotov cocktail and the incendiary grenade. `crack` is for the first one, `fuse` for the other. */
+export interface FirebombConfig { splash: number; reach: number; duration: number; damage: number; hurt: number; wood: number; range: number; cooldown: number; crack: number; fuse: number; bounce: number; color1: string; color2: string; at2: number; color3: string; at3: number; color4: string; bright: number; size: number; amount: number; light: number; smoke: number; sparks: number }
 /** Of the shotgun: `damage` is that of one pellet, `reload` is for one shell. */
 export interface ShotgunConfig extends GunConfig { pellets: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
+  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; molotov: FirebombConfig; incendiary: FirebombConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number; breath: number; breathFar: number } };
   picture: { quality: { quality: QualityKey; fps: number; sharp: number }; motion: MotionConfig; film: FilmConfig };
   sound: { loud: { volume: number; steps: number } };
 }
@@ -80,6 +82,38 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
   num('up', 'Speed, climbing up', c.up, 25, 300, 5, '%', 'Things about as high as a character, 1.3 to 2 m. He hangs the weapon on his back and pulls himself up'),
 ] });
 
+/** Of a flame with four colours, for its strip. */
+const gradient: ItemDef['strip'] = (v) => {
+  const near = Number(v.at2) / 100;
+  return [[0, String(v.color1)], [near, String(v.color2)], [Math.max(near, Number(v.at3) / 100), String(v.color3)], [1, String(v.color4)]];
+};
+type FirebombStart = Pick<FirebombConfig, 'splash' | 'reach' | 'duration' | 'damage' | 'hurt' | 'range' | 'cooldown' | 'bounce' | 'color1' | 'color2' | 'color3' | 'color4' | 'smoke' | 'sparks'>;
+const firebomb = (key: 'molotov' | 'incendiary', label: string, note: string, c: FirebombStart): ItemDef => ({ key, label, note: `${note} The strip shows its flames from their foot on the left to their tips on the right.`, strip: gradient, fields: [
+  num('splash', 'Splash zone', c.splash, 0.5, 8, 0.1, 'm', 'So far the burning liquid gets from where it bursts. The harder it was thrown, the more of it goes on in that direction. Big ones need a faster computer'),
+  num('reach', 'Damage range', c.reach, 0.2, 6, 0.1, 'm', 'So far from the flames things and characters lose health: all of the damage up to 0.3 m, then less and less'),
+  num('duration', 'Duration', c.duration, 1, 60, 0.5, 's', 'The first flames go out a little earlier, the last ones then'),
+  num('damage', 'Damage to objects', c.damage, 0, 2000, 5, 'HP per second'),
+  num('hurt', 'Damage to characters', c.hurt, 0, 500, 1, 'HP per second', 'Also to the one who threw it. Who touches the flames burns on for a while, see Damage to players → Fire. At 0 it hurts nobody'),
+  num('wood', 'Burns wood away', 100, 0, 300, 10, '%', 'How quickly leaves, trunks and wooden walls burn away. Stone, metal and the ground never do'),
+  num('range', 'Throwing range', c.range, 3, 40, 1, 'm'),
+  num('cooldown', 'Cooldown', c.cooldown, 0, 120, 1, 's', 'Until the next one can be thrown'),
+  key === 'molotov' ? num('crack', 'Breaks from', 3, 0, 20, 0.5, 'm/s', 'Speed straight into what it hits. If it is slower, or only grazes a wall, the bottle bounces off, and catches fire where it comes to lie. At 0 it always breaks')
+    : num('fuse', 'Fuse', 2, 0.2, 10, 0.1, 's', 'From the throw on, then it starts to burn'),
+  num('bounce', 'Bounce', c.bounce, 0, 90, 5, '%', 'How much of its speed it keeps when it bounces off something'),
+  { key: 'color1', label: 'Colour 1, at the foot', kind: 'color', start: c.color1 },
+  { key: 'color2', label: 'Colour 2', kind: 'color', start: c.color2 },
+  num('at2', 'Colour 2: where', 18, 0, 100, 1, '%'),
+  { key: 'color3', label: 'Colour 3', kind: 'color', start: c.color3 },
+  num('at3', 'Colour 3: where', 55, 0, 100, 1, '%', 'Never before colour 2'),
+  { key: 'color4', label: 'Colour 4, at the tip', kind: 'color', start: c.color4 },
+  num('bright', 'Flame brightness', 100, 10, 300, 5, '%'),
+  num('size', 'Size of the flames', 100, 30, 300, 5, '%'),
+  num('amount', 'Density', 100, 20, 200, 5, '%', 'How many flames there are. Less is faster on weak computers'),
+  num('light', 'Light', 100, 0, 300, 5, '%', 'How strongly it lights up what is around'),
+  num('smoke', 'Smoke', c.smoke, 0, 200, 5, '%'),
+  num('sparks', 'Sparks', c.sparks, 0, 200, 5, '%'),
+] });
+
 export const SECTIONS: SectionDef[] = [
   { key: 'weapons', label: 'Weapons', note: 'Damage counts against the health of objects.', items: [
     gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 60, recoil: 40, magazine: 30, reload: 1 }),
@@ -88,10 +122,7 @@ export const SECTIONS: SectionDef[] = [
     gun('ak74m', 'AK-74M', { damage: 13, rpm: 650, range: 65, accuracy: 65, recoil: 45, magazine: 30, reload: 1.4 }),
     gun('ar15', 'AR-15', { damage: 20, rpm: 400, range: 80, accuracy: 92, recoil: 35, magazine: 30, reload: 1.3 }, 'Slower, but accurate.'),
     gun('aug', 'AUG A4', { damage: 11, rpm: 720, range: 70, accuracy: 80, recoil: 25, magazine: 30, reload: 1.6 }, 'Its flash suppressor leaves little of the flash at the muzzle.'),
-    { key: 'flamethrower', label: 'Flamethrower', note: 'It burns as long as the mouse button is held. The strip shows the flame from the nozzle on the left to its tip on the right.', strip: (v) => {
-      const near = Number(v.at2) / 100;
-      return [[0, String(v.color1)], [near, String(v.color2)], [Math.max(near, Number(v.at3) / 100), String(v.color3)], [1, String(v.color4)]];
-    }, fields: [
+    { key: 'flamethrower', label: 'Flamethrower', note: 'It burns as long as the mouse button is held. The strip shows the flame from the nozzle on the left to its tip on the right.', strip: gradient, fields: [
       { key: 'color1', label: 'Colour 1, at the nozzle', kind: 'color', start: '#fff0b0' },
       { key: 'color2', label: 'Colour 2', kind: 'color', start: '#ffae2b' },
       num('at2', 'Colour 2: where', 18, 0, 100, 1, '%', 'Along the flame: 0 is the nozzle, 100 the tip'),
@@ -158,6 +189,8 @@ export const SECTIONS: SectionDef[] = [
       num('range', 'Throwing range', 18, 3, 40, 1, 'm'),
       num('cooldown', 'Cooldown', 40, 0, 120, 1, 's', 'Until the next one can be thrown'),
     ] },
+    firebomb('molotov', 'Molotov cocktail', 'Select it like a weapon, or choose with H what G throws. The bottle breaks where it hits, and the burning petrol splashes: it spreads over floors, runs down walls, falls off edges and drips from ceilings.', { splash: 3, reach: 1, duration: 8, damage: 50, hurt: 20, range: 18, cooldown: 20, bounce: 35, color1: '#fff0b0', color2: '#ffae2b', color3: '#ff5512', color4: '#7a1408', smoke: 60, sparks: 30 }),
+    firebomb('incendiary', 'Incendiary grenade', 'Select it like a weapon, or choose with H what G throws. It bounces off things and rolls until its fuse has burned down. Smaller, but much hotter than a Molotov cocktail.', { splash: 2, reach: 1.2, duration: 10, damage: 110, hurt: 30, range: 20, cooldown: 30, bounce: 40, color1: '#ffffff', color2: '#fff0c0', color3: '#ff9a30', color4: '#8a2408', smoke: 40, sparks: 120 }),
     { key: 'sights', label: 'Aiming down the sights', note: 'While the right mouse button is held, with any weapon. A weapon that is more accurate by itself stays so.', fields: [
       num('zoom', 'Zoom', 30, 0, 200, 5, '%', 'How much bigger everything looks. At 0 the camera stays as it is'),
       num('accuracy', 'Accuracy', 80, 0, 100, 1, '%', '100: every bullet goes to the crosshair'),
@@ -233,6 +266,8 @@ export const SECTIONS: SectionDef[] = [
       num('after', 'After firing', 100, 0, 200, 5, '%', 'How well one sees the thin smoke that rises from a rifle or the machine gun when it stops. At 0 there is none'),
       num('time', 'It rises for', 3, 0.5, 15, 0.5, 's', 'After a long burst. After a single shot it is less than half of that'),
       num('ball', 'Pistol fireball', 100, 0, 250, 5, '%', 'Size of the fire that bursts out of the pistol with each shot. At 0 there is only the small flash'),
+      num('breath', 'Shotgun dragon’s breath', 100, 0, 250, 5, '%', 'Size of the cloud of glowing bits that flies out of the shotgun with each shot. It is only for the eye. At 0 there is none'),
+      num('breathFar', 'Dragon’s breath flies', 8, 2, 25, 0.5, 'm', 'The further it gets, the bigger it is. Then it burns out'),
     ] },
   ] },
   { key: 'picture', label: 'Picture', note: 'How the picture is drawn. In co-op these settings stay your own.', items: [

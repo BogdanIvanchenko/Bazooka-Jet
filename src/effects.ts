@@ -4,6 +4,11 @@ import { Debris } from './debris';
 import { Shockwaves } from './shockwave';
 import type { RemovedVoxel } from './voxel';
 
+/** Metres. An empty shell of the shotgun is bigger than the brass of the other guns. */
+export const HULL_SIZE = Math.fround(0.05);
+/** The same of an empty gas cylinder of the flamethrower. */
+export const CYLINDER_SIZE = Math.fround(0.062);
+
 /** Ground height, shared by all particles. */
 interface Ground {
   /** Ground below a point (the floor of a tunnel, if it is in one). */
@@ -101,9 +106,13 @@ class CubeParticles {
   }
 
   /** Called when one touches down for the first time. */
-  onLand: ((x: number, y: number, z: number) => void) | null = null;
+  onLand: ((x: number, y: number, z: number, size: number) => void) | null = null;
 
-  update(dt: number, ground: Ground) {
+  /** Called when one falls through the surface of water. */
+  onWater: ((x: number, y: number, z: number) => void) | null = null;
+
+  /** `water`: height of its surface above a point, -Infinity if there is none. */
+  update(dt: number, ground: Ground, water?: (x: number, z: number, y: number) => number) {
     if (!this.n && !this.mesh.count) return;
     const { p, v, r, life, o } = this;
     const damp = Math.exp(-o.drag * dt);
@@ -138,12 +147,13 @@ class CubeParticles {
           v[i * 3 + 1] *= -0.3;
         }
       }
+      const falls = life[i * 3 + 1] > 0 && v[i * 3 + 1] < 0;
       if (p[i * 3 + 1] < floor) {
         p[i * 3 + 1] = floor;
         if (o.rest && life[i * 3 + 1] > 0) {
           life[i * 3] = o.rest;
           life[i * 3 + 1] = -o.rest;
-          this.onLand?.(p[i * 3], floor - size * 0.5, p[i * 3 + 2]);
+          this.onLand?.(p[i * 3], floor - size * 0.5, p[i * 3 + 2], size);
         }
         if (o.shape && v[i * 3 + 1] > -1) { // lies down
           r[i * 4] += (Math.round(r[i * 4] / Math.PI) * Math.PI - r[i * 4]) * Math.min(1, dt * 25);
@@ -161,6 +171,10 @@ class CubeParticles {
         } else {
           v[i * 3 + 1] = Math.max(0, v[i * 3 + 1]);
         }
+      }
+      if (falls && water && this.onWater) {
+        const top = water(p[i * 3], p[i * 3 + 2], p[i * 3 + 1]);
+        if (top > p[i * 3 + 1] && top <= from) this.onWater(p[i * 3], top, p[i * 3 + 2]);
       }
       r[i * 4] += r[i * 4 + 2] * dt;
       r[i * 4 + 1] += r[i * 4 + 3] * dt;
@@ -238,11 +252,18 @@ class FlashLight {
   t = 0;
   dur = 1;
   peak = 0;
+  swells = false;
+  turn = 0; // so often it was used
+  held = false; // by a fire
   constructor(scene: THREE.Scene, color: number) {
     this.light = new THREE.PointLight(color, 0, 14, 1.6);
     scene.add(this.light);
   }
-  fire(pos: THREE.Vector3, peak: number, dur: number) {
+  /** `swells`: it isn't bright at once. */
+  fire(pos: THREE.Vector3, peak: number, dur: number, swells = false) {
+    this.swells = swells;
+    this.held = false;
+    this.turn++;
     this.light.position.copy(pos);
     this.peak = peak;
     this.dur = dur;
@@ -251,7 +272,7 @@ class FlashLight {
   update(dt: number) {
     this.t = Math.max(0, this.t - dt);
     const k = this.t / this.dur;
-    this.light.intensity = this.peak * k * k;
+    this.light.intensity = this.peak * k * k * (this.swells ? Math.min(1, 0.1 + (1 - k) * 5) : 1);
   }
 }
 
@@ -486,12 +507,12 @@ export class Effects {
   /** The empty case of a shot: thrown out to the right of someone who looks along `yaw` and moves at vx, vz. */
   cartridge(at: THREE.Vector3, yaw: number, vx = 0, vz = 0, big = false, shell = false) {
     const s = Math.sin(yaw), c = Math.cos(yaw), right = rnd(1.4, 2.4), back = rnd(0, 0.8);
-    this.cases.spawn(at.x, at.y, at.z, vx - c * right - s * back, rnd(1.6, 2.6), vz + s * right - c * back, shell ? 0xb5301f : big ? 0xe0b04e : 0xd29a3c, shell ? 0.05 : big ? 0.042 : 0.036, 6, 40);
+    this.cases.spawn(at.x, at.y, at.z, vx - c * right - s * back, rnd(1.6, 2.6), vz + s * right - c * back, shell ? 0xb5301f : big ? 0xe0b04e : 0xd29a3c, shell ? HULL_SIZE : big ? 0.042 : 0.036, 6, 40);
   }
 
   /** An empty magazine that falls out of a weapon. */
   magazine(at: THREE.Vector3, vx = 0, vz = 0, tank = false, box = false) {
-    if (tank) return this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x8f8c82, 0.062, 6, 5); // of a flamethrower
+    if (tank) return this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x8f8c82, CYLINDER_SIZE, 6, 5); // of a flamethrower
     this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), box ? 0x59603c : 0x6b7480, box ? 0.075 : 0.046, 6, 8); // `box`: of a machine gun
   }
 
@@ -506,6 +527,24 @@ export class Effects {
     f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.9);
     this.trauma = Math.min(1, this.trauma + 0.35 + radius * 0.1);
     this.onBlast?.(pos, radius, grenade);
+  }
+
+  /** Light of a fire, for this frame, unless explosions need it. `was` is what this gave back for the same fire before. */
+  glow(at: THREE.Vector3, power: number, was: number): number {
+    const mine = this.flashes[was]?.held ? was : this.flashes.findIndex((q) => q.t <= 0), f = this.flashes[mine];
+    if (!f) return -1;
+    f.fire(at, power, 0.25);
+    f.held = true;
+    return mine;
+  }
+
+  /** Light of something that glows and flies. Returns what moves it, as long as nothing else needs the light. */
+  glide(at: THREE.Vector3, peak: number, dur: number): (to: THREE.Vector3) => void {
+    const f = this.flashes.find((q) => q.t <= 0 || q.swells);
+    if (!f) return () => {};
+    f.fire(at, peak, dur, true);
+    const { turn } = f;
+    return (to) => void (f.turn === turn && f.light.position.copy(to));
   }
 
   /** A burnt place on the ground. It stays, but the oldest ones go. */
@@ -577,7 +616,7 @@ export class Effects {
     this.drops.update(dt, pools);
     this.foam.update(dt, g);
     const { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;
-    this.cases.update(dt, on);
+    this.cases.update(dt, on, this.water);
     this.mags.update(dt, on);
     for (const f of this.flashes) f.update(dt);
     this.trauma = Math.max(0, this.trauma - dt * 1.4);

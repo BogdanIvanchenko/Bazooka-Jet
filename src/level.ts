@@ -10,6 +10,7 @@ import { Flow } from './flow';
 import { Banks, Spray } from './foam';
 import type { VoxelPiece } from './piece';
 import { Fragile, MoverPiece, VehiclePiece } from './placed';
+import { Ladders } from './ladders';
 import { Scenery } from './scenery';
 import { Skyline } from './skyline';
 import { WALL_COLOR, type LevelData, type LightingDef, type SpawnDef, type WeatherDef, type TerrainDef, type WallDef } from './leveldata';
@@ -91,6 +92,7 @@ export class Level {
   readonly walls: VoxelWall[] = [];
   /** Painted rocks and grass, and drawn walls. */
   readonly scenery: Scenery;
+  readonly ladders: Ladders;
   /** The same in the order of the level file; null where one was removed as a whole. */
   private placed: (VoxelWall | null)[] = [];
   private doors: (Door | null)[] = []; // in the same order
@@ -137,6 +139,7 @@ export class Level {
     this.flow = new Flow(scene, spray);
     this.banks = new Banks(spray);
     this.scenery = new Scenery(scene, this.targetMat);
+    this.ladders = new Ladders(scene, this.targetMat);
     scene.add(this.ground.group, this.outer, this.group);
     this.load(data);
   }
@@ -163,6 +166,10 @@ export class Level {
     this.buildWalls();
     this.spawnTargets();
     this.runWater();
+    this.putLadders();
+  }
+  private putLadders() {
+    this.ladders.build(this.data.ladders, (d) => this.terrain.floorOf(d), this);
   }
 
   /** Lets the water blocks flow until all of it is where it ends up. */
@@ -191,6 +198,7 @@ export class Level {
   touched(c: THREE.Vector3, r: number) {
     this.flow.invalidate(c, r);
     this.banks.invalidate(c, r);
+    this.ladders.shake(c, r);
     const s = this.skyArea ?? [Infinity, -Infinity, Infinity, -Infinity];
     this.skyArea = [Math.min(s[0], c.x - r), Math.max(s[1], c.x + r), Math.min(s[2], c.z - r), Math.max(s[3], c.z + r)];
   }
@@ -497,6 +505,7 @@ export class Level {
     this.buildWalls();
     this.spawnTargets();
     this.runWater();
+    this.putLadders();
   }
 
   /**
@@ -529,6 +538,7 @@ export class Level {
     for (const w of walls) w.carve(c, r * w.soft, seed, out);
     const dug = this.terrain.dig(c, r, seed, out, drill);
     if (dug) this.terrainHit = true;
+    this.ladders.damage(c, r);
     this.scenery.damage(c, r, r * softness('rock'), r * softness('tree'), r * softness('road'), seed, dug, out);
     return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
   }
@@ -587,6 +597,7 @@ export class Level {
       for (const v of fallen) b.expandByPoint(new THREE.Vector3(v.x, v.y, v.z));
       this.touched(b.getCenter(new THREE.Vector3()), Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2 + 0.5);
     }
+    this.ladders.settle(fallen);
     return fallen;
   }
 

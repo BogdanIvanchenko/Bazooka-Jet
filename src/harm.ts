@@ -45,9 +45,9 @@ export class Harm {
     return points;
   }
 
-  /** `hot`: it touches a fire. `wet`: water puts it out. Returns true once when it is time to come back. */
-  update(dt: number, hot: boolean, wet: boolean): boolean {
-    const { damage, after, burn } = CONFIG.harm.fire;
+  /** `hot`: it touches a fire. `wet`: water puts it out. `damage`: of that fire, per second. Returns true once when it is time to come back. */
+  update(dt: number, hot: boolean, wet: boolean, damage = CONFIG.harm.fire.damage): boolean {
+    const { after, burn } = CONFIG.harm.fire;
     this.hot = hot && !wet && this.dead === null;
     if (this.dead !== null) {
       this.flash = Math.max(this.flash - dt, 0.6);

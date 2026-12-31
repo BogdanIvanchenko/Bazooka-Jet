@@ -5,6 +5,7 @@ import { SPAS, foreEndGeometry, shellGeometry } from './spas';
 import { ARM_WAY, BONES, GEAR, LENGTH, MAGAZINES, REST, SIDE_GRIP, WEAPONS, bodyGeometry, emberGeometry, lampGeometry, pipeGeometry, type BoneName } from './body';
 import { CONFIG, ROLES } from './config';
 import { climbPose, type Climb, type ClimbPose } from './climb';
+import { RUNG, ladderPose, type Ladder, type LadderPose } from './ladders';
 import type { PlacedBox } from './light';
 import type { SoundKind } from './synth';
 import { dipPose, mixStunt, swimPose, thrownPose, type Dip, type Stunt, type Swim, type Thrown } from './stunts';
@@ -20,6 +21,7 @@ export interface Pose {
   fire?: boolean; // wants to shoot
   sights?: boolean; // looks down the sights
   climbing?: { climb: Climb; k: number } | null; // over or up something, and how far that is, 0–1
+  ladder?: Ladder | null; // it is on this one
   down?: Thrown | null; // by an explosion
   dip?: Dip | null; // it jumps into water
   swim?: Swim | null; // its feet don't reach the bottom
@@ -102,7 +104,11 @@ const HOLD = [
   // the bow is the other way round: the left hand holds it, the right one draws the string. This is how it is fully drawn
   { at: new THREE.Vector3(-0.085, 0.44, 0.07), left: new THREE.Vector3(0.005, -0.06, BOW.grip - 0.06), tip: 0.74, turn: 1 },
   { at: new THREE.Vector3(-0.115, 0.3, 0.23), left: new THREE.Vector3(0.012, -0.055, 0.335), tip: SPAS.tip, turn: 0.45 }, // the left hand is on the pump
+  // what is thrown: this is only where it aims from, the hand itself is at TOSS
+  ...[0, 1, 2].map(() => ({ at: new THREE.Vector3(-0.035, 0.33, 0.41), left: new THREE.Vector3(0.035, -0.05, 0), tip: 0.2, turn: 0.1 })),
 ];
+/** Something to throw is in the right hand: where that is while it waits, drawn back, and when it lets go; and the left hand, waiting and pointing there. Seen from the chest. */
+const TOSS = { wait: new THREE.Vector3(-0.23, 0.1, 0.3), back: new THREE.Vector3(-0.34, 0.5, -0.1), front: new THREE.Vector3(-0.08, 0.42, 0.5), left: new THREE.Vector3(0.24, -0.06, 0.2), point: new THREE.Vector3(0.14, 0.36, 0.46), time: 0.42 };
 /** Working the pump, as shares of the time between two shots (at most `most` seconds): it starts, is back, stays, and is in front again. */
 const RACK = { start: 0.24, back: 0.42, stay: 0.5, shut: 0.7, most: 0.8 };
 /** The bow: how the left shoulder comes forward and where it is held before it is drawn; carried in the left hand in a sprint: where, seen from the chest, and how it is turned; and where the arrows are, seen from the hips. */
@@ -130,7 +136,8 @@ const GRIP = new THREE.Vector3(0, -0.05, 0);
 const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, snap: 8, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
 /** Looking down the sights, the weapon comes up to the eye: how far to the left, up and ahead. The head comes down to it, radians. */
 const SIGHTS = [{ aside: 0.03, up: 0.225, ahead: 0.09, nod: 0.28 }, { aside: 0.01, up: 0.29, ahead: 0.03, nod: 0.1 }, { aside: 0.03, up: 0.2, ahead: 0.09, nod: 0.28 },
-  { aside: 0.035, up: 0.23, ahead: 0.06, nod: 0.28 }, { aside: 0.03, up: 0.225, ahead: 0.08, nod: 0.28 }, { aside: 0.03, up: 0.215, ahead: 0.08, nod: 0.26 }, { aside: 0.03, up: 0.16, ahead: 0.05, nod: 0.26 }, { aside: 0.015, up: 0.045, ahead: 0, nod: 0.12 }, { aside: 0.03, up: 0.19, ahead: 0.06, nod: 0.26 }];
+  { aside: 0.035, up: 0.23, ahead: 0.06, nod: 0.28 }, { aside: 0.03, up: 0.225, ahead: 0.08, nod: 0.28 }, { aside: 0.03, up: 0.215, ahead: 0.08, nod: 0.26 }, { aside: 0.03, up: 0.16, ahead: 0.05, nod: 0.26 }, { aside: 0.015, up: 0.045, ahead: 0, nod: 0.12 }, { aside: 0.03, up: 0.19, ahead: 0.06, nod: 0.26 },
+  ...[0, 1, 2].map(() => ({ aside: 0, up: 0, ahead: 0, nod: 0 }))]; // nothing to look along on what is thrown
 /** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
 const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
@@ -142,6 +149,7 @@ const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.14, -0.17), bolt: [new THREE.Vector3(0.055, 0.07, 0.12), new THREE.Vector3(0.055, 0.07, 0.01)] },
   { mag: new THREE.Vector3(), bolt: [new THREE.Vector3(), new THREE.Vector3()] }, // the bow has none of that
   { mag: new THREE.Vector3(), bolt: [new THREE.Vector3(), new THREE.Vector3()] }, // nor has the shotgun: shell by shell
+  ...[0, 1, 2].map(() => ({ mag: new THREE.Vector3(), bolt: [new THREE.Vector3(), new THREE.Vector3()] })),
 ];
 /** When, as a share of the reload: hand at the magazine, it is out, a new one is in hand, at the weapon, it clicks in, hand at the bolt, bolt pulled, let go. */
 export const BEAT = { grab: 0.13, out: 0.24, belt: 0.42, back: 0.6, click: 0.68, bolt: 0.79, pull: 0.88 };
@@ -158,11 +166,12 @@ const SLUNG = [
   { at: new THREE.Vector3(-0.06, 0.22, -0.21), turn: new THREE.Euler(-1.15, 0.0, 0.5, 'ZXY') },
   { at: new THREE.Vector3(-0.44, -0.12, -0.23), turn: new THREE.Euler(0, Math.PI / 2, 0.5, 'ZXY') }, // flat on the back
   { at: new THREE.Vector3(-0.1, 0.12, -0.23), turn: new THREE.Euler(-1.15, 0.0, 0.5, 'ZXY') },
+  ...[0, 1, 2].map(() => ({ at: new THREE.Vector3(-0.22, -0.02, 0.0), turn: new THREE.Euler(0, 0, 0) })), // at the hip
 ];
 /** The flashlight on each: how high it is, and how far behind the front end of the barrel. */
-const LAMP = [[-0.01, 0.14], [0, 0.01], [-0.052, 0.2], [-0.034, 0.3], [0.002, 0.16], [0.0, 0.16], [0.0, 0.1], [-0.095, -0.03], [-0.03, 0.13]];
+const LAMP = [[-0.01, 0.14], [0, 0.01], [-0.052, 0.2], [-0.034, 0.3], [0.002, 0.16], [0.0, 0.16], [0.0, 0.1], [-0.095, -0.03], [-0.03, 0.13], [0, 0.01], [0, 0.01], [0, 0.01]];
 /** Where the cartridge cases come out, on the right side. */
-const PORT = [[0.06, 0.04], [0.06, 0.06], [0.06, 0.04], [0.05, 0.04], [0.07, 0.07], [0.06, 0.08], [0.06, -0.15], [0.05, 0.43], [0.055, 0.165]];
+const PORT = [[0.06, 0.04], [0.06, 0.06], [0.06, 0.04], [0.05, 0.04], [0.07, 0.07], [0.06, 0.08], [0.06, -0.15], [0.05, 0.43], [0.055, 0.165], [0, 0], [0, 0], [0, 0]];
 /** What someone who stands around does, one after the other: looks around, takes aim, checks the magazine. Seconds each takes, and the calm after it. */
 const IDLE = { time: [7, 6.5, 6], calm: 1.5 };
 /** Goes smoothly from one [second, value] to the next. */
@@ -236,6 +245,9 @@ export class Character {
   private readonly reel = { at: new THREE.Vector2(), v: new THREE.Vector2() };
   private climb: { at: ClimbPose; edge: number; top: number } | null = null; // edge and height of what it climbs, seen from the character
   private climbK = 0; // how much of that shows
+  private rungs: LadderPose | null = null; // on a ladder …
+  private rungK = 0; // … and how much of that shows
+  private rung = 0; // the last one it stepped on
   private stunt: Stunt | null = null; // thrown down, or into water …
   private stuntK = 0; // … and how much of that shows
   private stuntKind = 0; // which one: thrown, into water, swimming
@@ -341,7 +353,25 @@ export class Character {
 
   /** The pistol: small, and held out in front. */
   private get small() {
-    return this.weapon === 1;
+    return this.weapon === 1 || this.tosser;
+  }
+  /** It has something to throw in its hand, not a weapon. */
+  private get tosser() {
+    return this.weapon >= 9;
+  }
+  /** So many seconds that hand is empty. */
+  bare = 0;
+  private tossed = 1; // how far the arm is after a throw, 0–1
+  /** It throws what it holds. The next one is there after so many seconds. */
+  toss(rest: number) {
+    this.pull = 0;
+    if (!this.tosser) return;
+    this.tossed = 0;
+    this.bare = Math.max(rest, TOSS.time);
+  }
+  /** The burning rag of a Molotov cocktail that is about to be thrown, or null. */
+  rag(): THREE.Vector3 | null {
+    return this.weapon === 10 && this.bare <= 0 && this.drawn > 0.3 ? this.onGun(new THREE.Vector3(0.012, 0.17, 0.02)) : null;
   }
   private get shells() {
     return this.weapon === 8;
@@ -377,6 +407,9 @@ export class Character {
     this.racked = Infinity;
     this.bow.quiver.visible = this.archer;
     this.guns.forEach((g, j) => (g.visible = i === j));
+    this.bare = 0;
+    this.tossed = 1;
+    this.lamp.visible = !this.tosser; // then it shines without being seen in the hand
     this.lamp.position.set(0, LAMP[i][0], HOLD[i].tip - LAMP[i][1]);
   }
 
@@ -520,7 +553,10 @@ export class Character {
     // speed over the ground, from its own point of view
     const at = this.root.position, dx = at.x - this.last.x, dz = at.z - this.last.z, far = Math.hypot(dx, dz);
     this.last.copy(at);
-    const c = p.climbing;
+    const c = p.climbing, on = p.ladder;
+    if (on) this.rungs = ladderPose(on, Math.max(0, (at.y - on.foot.y) / on.rise));
+    this.rungK = ease(this.rungK, on ? 1 : 0, on ? 14 : 11);
+    if (!on && this.rungK < 0.01) this.rungK = 0;
     if (c) this.climb = { at: climbPose(c.climb, c.k), edge: c.climb.edge - Math.hypot(at.x - c.climb.from.x, at.z - c.climb.from.z), top: c.climb.top - at.y };
     const stunt = p.down ?? p.dip ?? p.swim, kind = p.down ? 1 : p.dip ? 2 : p.swim ? 3 : 0;
     if (kind && kind !== this.stuntKind) {
@@ -575,6 +611,11 @@ export class Character {
     }
     const v = this.speed.length(), g = gaitAt(v);
     this.footfall = 0;
+    if (on) {
+      const rung = Math.round(Math.max(0, (at.y - on.foot.y) / on.rise) / RUNG);
+      if (rung !== this.rung && this.rungK > 0.8) this.footfall = 0.35;
+      this.rung = rung;
+    }
     this.moveK = ease(this.moveK, p.moving && v > 0.3 ? 1 : 0, 12);
     this.crouchK = ease(this.crouchK, p.low === 1 ? 1 : 0, 8);
     const flat = !!p.down?.front && p.down.s > 0.6 && p.down.s < 2; // it falls as someone lies who crawls
@@ -603,11 +644,11 @@ export class Character {
     // the hips turn the way it goes, or away from it to walk backwards
     let turn = Math.atan2(this.way.x, this.way.y);
     if (Math.abs(turn) > 1.75) turn -= Math.sign(turn) * Math.PI;
-    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (c || p.swim ? 0 : 1) * (1 - this.crawlK), 10);
+    this.hipTurn = ease(this.hipTurn, clamp(turn, -0.85, 0.85) * this.moveK * (c || on || p.swim ? 0 : 1) * (1 - this.crawlK), 10);
     if (ground) {
       const before = this.phase;
       this.phase = (this.phase + dt / g.time) % 1;
-      if (before < 0.5 !== this.phase < 0.5 && this.moveK > 0.4 && !c && !p.down && !p.dip && !p.swim) this.footfall = Math.max(this.footfall, p.low ? 0.25 : clamp(0.3 + 0.12 * v, 0.4, 1.5));
+      if (before < 0.5 !== this.phase < 0.5 && this.moveK > 0.4 && !c && !on && !p.down && !p.dip && !p.swim) this.footfall = Math.max(this.footfall, p.low ? 0.25 : clamp(0.3 + 0.12 * v, 0.4, 1.5));
     }
 
     const k = this.crouchK, u = this.phase;
@@ -618,7 +659,7 @@ export class Character {
     };
     // to shoot or reload, the weapon comes down at once
     this.shot = this.kick >= 1 ? 0 : this.shot + dt;
-    const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35 && !(this.shells && this.racking[0] < RACK.shut));
+    const carry = !!c || !!on || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35 && !(this.shells && this.racking[0] < RACK.shut));
     this.carryK = ease(this.carryK, carry ? 1 : 0, c ? 16 : carry ? 9 : p.fire || this.shot < 0.35 ? 30 : 11);
     if (this.shells) {
       const [t] = this.racking;
@@ -631,6 +672,12 @@ export class Character {
       this.drawn += (this.pull - this.drawn) * (1 - Math.exp(-(this.pull < this.drawn ? 90 : 30) * dt));
       this.nocking = this.reload === null ? Math.max(0, this.nocking - dt / CONFIG.weapons.bow.nock) : 0;
       this.bow.limbs.color.set(CONFIG.weapons.bow.color);
+    }
+    if (this.tosser) {
+      this.drawn += (this.pull - this.drawn) * (1 - Math.exp(-(this.pull < this.drawn ? 9 : 16) * dt));
+      this.tossed = Math.min(1, this.tossed + dt / TOSS.time);
+      if (this.bare > 0 && (this.bare -= dt) <= 0) this.draw = 1; // the next one comes up
+      this.guns[this.weapon].visible = this.bare <= 0;
     }
     this.sightK = clamp(this.sightK + (p.sights ? dt : -dt) / 0.22, 0, 1);
     // cold metal, dark red, then orange
@@ -648,6 +695,7 @@ export class Character {
     q = blend(q, JUMP, this.airK * (1 - 0.35 * smooth((this.flying - 0.45) / 0.3)));
     q = blend(q, crawl(u, this.moveK), this.crawlK);
     if (this.climb) q = blend(q, { ...this.climb.at, back: 0, wide: 0.03 }, this.climbK);
+    if (this.rungs) q = blend(q, { ...this.rungs, wide: 0.02 }, this.rungK);
     if (this.stunt) q = blend(q, this.stunt, this.stuntK);
     this.stepOffset *= Math.exp(-14 * dt);
     this.kick = Math.max(0, this.kick - dt * 12);
@@ -665,7 +713,7 @@ export class Character {
 
   /** Counts how long nothing happens (looking around with the mouse doesn't matter), and then plays the idle animations in turn. */
   private idle(dt: number, p: Pose) {
-    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || !!p.climbing || !!p.down || !!p.dip || !!p.swim || p.moving || p.air || p.low > 0 || this.draw > 0;
+    const hurry = !!p.fire || this.shot < 0.1 || this.reload !== null, busy = hurry || !!p.climbing || !!p.ladder || !!p.down || !!p.dip || !!p.swim || p.moving || p.air || p.low > 0 || this.draw > 0;
     this.still = busy ? 0 : this.still + dt;
     const on = this.still > CONFIG.characters[ROLES[this.role]].idle;
     if (on && this.idleK < 0.01) this.act = this.actTime = 0; // from the first one
@@ -710,18 +758,18 @@ export class Character {
 
   /** Puts all bones and the weapon where this posture has them. */
   private pose(q: Posture, u = 0, breath = 0, dt = 0) {
-    const b = this.bones, lie = this.crawlK, carry = this.carryK, m = this.moveK * (1 - this.airK) * (1 - lie) * (1 - this.climbK) * (1 - this.stuntK), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
+    const b = this.bones, lie = this.crawlK, carry = this.carryK, m = this.moveK * (1 - this.airK) * (1 - lie) * (1 - this.climbK) * (1 - this.rungK) * (1 - this.stuntK), crawls = this.moveK * lie * Math.sin(TURN * u), hold = HOLD[this.weapon], run = smooth((this.speed.length() - 1) / 5);
     const { x: wx, y: wz } = this.way, side = wx * this.moveK, ahead = mix(1, wz, this.moveK);
     const swing = m * mix(0.08, 0.17, run) * Math.cos(TURN * (u - 0.02)); // hips and shoulders turn against each other
     // standing still, the weight goes slowly from one leg to the other
     const calm = (1 - this.moveK) * (1 - this.airK) * (1 - lie), rock = calm * Math.sin(this.time * 0.75);
     const w = this.idleK, off = this.idleAway, t = this.actTime, act = (n: number, ...keys: [number, number][]) => (w > 0.001 && this.act === n ? w * track(t, ...keys) : 0);
     // looking around: head, weapon lowered; aiming: weapon at the eye, and slowly to both sides; the magazine
-    const archer = this.archer, taut = archer ? smooth(this.drawn) : 0, shoulder = archer ? mix(ARCHER.turn, hold.turn, taut) : hold.turn;
+    const archer = this.archer, taut = archer ? smooth(this.drawn) : 0, tosser = this.tosser, wound = tosser ? smooth(this.drawn) : 0, flung = tosser ? track(this.tossed, [0, 0], [0.28, 1], [0.45, 1], [1, 0]) : 0, shoulder = archer ? mix(ARCHER.turn, hold.turn, taut) : hold.turn + 0.45 * wound * (1 - flung) - 0.4 * flung;
     const see = act(0, [0, 0], [1.1, 0.95], [2.5, 1.05], [3.7, -0.85], [5.6, -1], [7, 0]), nod = act(0, [0, 0], [1.6, -0.12], [3, 0.06], [4.8, -0.12], [7, 0]), rest = act(0, [0, 0], [1, 1], [5.9, 1], [7, 0]);
-    const sight = act(1, [0, 0], [1.1, 1], [5.4, 1], [6.5, 0]), scan = act(1, [0, 0], [1.1, 0], [2.4, 0.16], [4.2, -0.16], [5.6, 0], [6.5, 0]);
+    const sight = tosser ? 0 : act(1, [0, 0], [1.1, 1], [5.4, 1], [6.5, 0]), scan = act(1, [0, 0], [1.1, 0], [2.4, 0.16], [4.2, -0.16], [5.6, 0], [6.5, 0]);
     const eyed = this.sights * (1 - 0.8 * lie), cheek = Math.max(sight, eyed, 0.6 * taut); // on the weapon
-    const shells = this.shells, check = archer || shells ? 0 : act(2, [0, 0], [0.7, 1], [5.2, 1], [6, 0]), eye = archer || shells ? 0 : act(2, [0, 0], [0.7, 0.45], [1.3, 0.5], [1.9, 1], [3.9, 1], [4.6, 0.6], [6, 0]);
+    const shells = this.shells, check = archer || shells || tosser ? 0 : act(2, [0, 0], [0.7, 1], [5.2, 1], [6, 0]), eye = archer || shells || tosser ? 0 : act(2, [0, 0], [0.7, 0.45], [1.3, 0.5], [1.9, 1], [3.9, 1], [4.6, 0.6], [6, 0]);
     // thrown down or diving, all of the body turns, not only its upper half
     const does = this.stunt, much = does ? this.stuntK : 0, straight = does ? does.straight * much * (1 - lie) : 0, pitch = straight * q.lean;
     b.hips.position.set(0.014 * rock, q.hips, q.back);
@@ -791,7 +839,12 @@ export class Character {
       this.gun.position.lerp(from(b.chest, GUARD.at.x, GUARD.at.y, GUARD.at.z), guard);
       this.gun.quaternion.slerp(b.chest.quaternion.clone().multiply(GUARD.turn), guard);
     }
-    const holds = this.climb && this.climbK > 0 ? this.climb : null, slung = Math.max(holds ? holds.at.sling * this.climbK : 0, does ? does.sling * much : 0);
+    if (tosser) { // the arm hangs, swings while it runs, goes back over the shoulder, and forward again
+      const h = PUMP[0].clone().lerp(PUMP[1], 0.5 + 0.5 * beat), at = TOSS.wait.clone().lerp(new THREE.Vector3(-h.x, h.y, h.z), carry).lerp(TOSS.back, wound).lerp(TOSS.front, flung), k = (1 - lie) * (1 - guard);
+      this.gun.position.lerp(from(b.chest, at.x, at.y - 0.25 * up, at.z).sub(GRIP), k);
+      this.gun.quaternion.slerp(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.75 * wound * (1 - flung) + 0.7 * flung, 0, 0)), k);
+    }
+    const holds = this.climb && this.climbK > 0 ? this.climb : null, slung = Math.max(this.rungK, holds ? holds.at.sling * this.climbK : 0, does ? does.sling * much : 0);
     if (slung > 0.001) {
       const s = SLUNG[this.weapon], bone = this.small ? b.hips : b.chest, arc = Math.sin(Math.PI * slung);
       this.gun.position.lerp(from(bone, s.at.x - 0.12 * arc, s.at.y + (this.small ? 0 : 0.18) * arc, s.at.z), slung); // over the shoulder
@@ -819,7 +872,8 @@ export class Character {
         this.shell.visible = this.reload !== null && r > 0.42 && r < 0.97;
         this.shell.position.copy(left).add(new THREE.Vector3(-0.02, 0.055, 0.085));
       }
-    } else if (this.reload !== null && !archer) {
+    } else if (tosser) left.copy(from(b.chest, ...TOSS.left.clone().lerp(TOSS.point, wound).lerp(TOSS.left, flung).toArray())).applyMatrix4(this.gun.matrix.clone().invert());
+    else if (this.reload !== null && !archer) {
       const drawn = mag.clone().add(new THREE.Vector3(0.02, -0.12, 0)), pouch = BELT.clone().applyQuaternion(b.hips.quaternion).add(b.hips.position).applyMatrix4(this.gun.matrix.clone().invert());
       const way: [number, THREE.Vector3][] = [[0, left.clone()], [grab, mag], [out - 0.06, mag], [out, drawn], [belt, pouch], [back, drawn], [click, mag], [bolt, b0], [pull, b1], [1, left.clone()]];
       const n = Math.max(1, way.findIndex(([t]) => t >= r)), [t0, from] = way[n - 1], [t1, to] = way[n];
@@ -874,7 +928,7 @@ export class Character {
       const hand = (i ? right : left).clone().applyMatrix4(this.gun.matrix), pole = new THREE.Vector3(i ? -0.7 - 0.2 * eyed : 0.45 + 0.35 * lie, -1 + 0.6 * lie + (i ? 0.25 * eyed : 0), 0);
       if (archer && i) pole.set(-1, mix(-0.7, 0.12, taut), -0.55 * taut); // drawn, the elbow is behind the arrow
       if (carry > 0.001) {
-        pole.lerp(i ? elbow : new THREE.Vector3(0.4, -0.5, -1), carry);
+        pole.lerp(i ? (tosser ? new THREE.Vector3(-0.4, -0.5, -1) : elbow) : new THREE.Vector3(0.4, -0.5, -1), carry);
         if (archer ? i : !i) {
           const s = 0.5 - (archer ? -0.5 : 0.5) * beat, h = PUMP[0].clone().lerp(PUMP[1], s);
           if (archer) pole.set(-0.4, -0.5, -1);
@@ -905,6 +959,11 @@ export class Character {
         // hanging, the elbows are below; above the edge, they are behind
         const above = smooth((arm.position.y - holds.top) / 0.4);
         pole.lerp(new THREE.Vector3(0.6 * s, mix(-1, -0.1, above), mix(0.1, -1, above)), on);
+      }
+      if (this.rungs && this.rungK > 0) { // on the rungs, the elbows down and a little out
+        const [ahead, up] = this.rungs.hands[i];
+        hand.lerp(new THREE.Vector3(0.17 * s, up, ahead - 0.03), this.rungK);
+        pole.lerp(new THREE.Vector3(0.7 * s, -1, 0), this.rungK);
       }
       const [one, two] = bend(arm.position, hand, LENGTH.arm, LENGTH.fore, pole);
       arm.quaternion.setFromUnitVectors(ARM_WAY[i].arm, one);

@@ -74,8 +74,8 @@ body.free-mouse #app canvas { cursor: default; }
 /* weapon slots (click, number keys or mouse wheel) */
 #slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
 #slots .slot {
-  pointer-events: auto; cursor: pointer; padding: 3px 5px; border-radius: 4px; white-space: nowrap;
-  font-size: 10px; font-weight: 600; letter-spacing: 0.02em; color: #8f97a3;
+  pointer-events: auto; cursor: pointer; padding: 3px 4px; border-radius: 4px; white-space: nowrap;
+  font-size: 9px; font-weight: 600; letter-spacing: 0; color: #8f97a3;
   background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1);
 }
 #slots .slot b { display: block; color: #5d6673; }

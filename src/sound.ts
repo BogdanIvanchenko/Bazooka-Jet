@@ -7,7 +7,7 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines that land, the string of the bow, shots of the pistol, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines, shotgun shells and gas cylinders that land, cases that fall into water, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 }, // it is recorded very quietly
@@ -45,14 +45,26 @@ const FLOOR = {
 };
 /** An empty magazine falls on something hard: the whole fall, then, from `clack` on, another one that doesn't jump. `jumps`: when the first one comes down again. */
 const MAGAZINE = { file: new URL('./sounds/magazine.wav', import.meta.url).href, clack: 0.94, jumps: 0.255, louder: 2.2 };
+/** Empty cases fall into water: three splashes, one after the other. */
+const DRIPS = {
+  file: new URL('./sounds/watercases.wav', import.meta.url).href, long: 0.46, fade: 0.1, level: 1,
+  cuts: [[0, 2.8], [0.46, 1.9], [0.92, 1]],
+};
+/** An empty shell of the shotgun falls on something hard and jumps until it lies still: two falls. `louder` makes them equal. */
+const HULLS = [
+  { file: new URL('./sounds/shell1.wav', import.meta.url).href, louder: 1 },
+  { file: new URL('./sounds/shell2.wav', import.meta.url).href, louder: 1.6 },
+];
 const GRENADE = new URL('./sounds/grenade.wav', import.meta.url).href;
 /** The string of the bow is drawn: it creaks more and more. `last`: when the loudest creak comes, at the end. */
 const STRING = { file: new URL('./sounds/bowstring.wav', import.meta.url).href, last: 1.30 };
 /** So much of it is left out if drawing takes `secs`, so that the last creak comes when the string is fully drawn. */
 export const stringFrom = (secs: number) => max(0, STRING.last - secs);
 const PISTOL = new URL('./sounds/pistol.wav', import.meta.url).href;
+const SHOTGUN = new URL('./sounds/shotgun.wav', import.meta.url).href;
 const COLLAPSE = { file: new URL('./sounds/collapse.webm', import.meta.url).href, from: 0.06 }; // without the silence before it
 const TANK = new URL('./sounds/tank.wav', import.meta.url).href;
+const CYLINDER = new URL('./sounds/cylinder.wav', import.meta.url).href;
 const CLICK = new URL('./sounds/flashlight.wav', import.meta.url).href;
 /** Lightning that strikes nearby. `from`: the seconds before the crack are left out, so that it comes with the flash. */
 const THUNDER = [
@@ -136,13 +148,17 @@ export class Sound {
     await Promise.all([
       this.snowSteps().then((w) => (this.waves.snow = w)),
       this.steps(WATER).then((w) => (this.waves.water = w)),
+      this.steps(DRIPS).then((w) => (this.waves.drip = w)),
       this.steps(HARD).then((w) => (this.waves.hard = w)),
       this.steps(FLOOR).then((w) => (this.waves.floor = w)),
       this.magazines().then((w) => (this.waves.mag = w)),
+      Promise.all(HULLS.map(async ({ file, louder }) => (await this.whole(file)).map((s) => s.map((v) => v * louder)))).then((w) => (this.waves.hull = w)),
       this.whole(STRING.file).then((w) => (this.waves.string = [w])),
       this.whole(PISTOL).then((w) => (this.waves.pistol = [w])),
+      this.whole(SHOTGUN).then((w) => (this.waves.shotgun = [w])),
       this.whole(GRENADE).then((w) => (this.waves.grenade = [w])),
       this.whole(COLLAPSE.file).then((w) => (this.waves.collapse = [w.map((s) => s.slice(COLLAPSE.from * RATE))])),
+      this.whole(CYLINDER).then((w) => (this.waves.cylinder = [w])),
       this.whole(TANK).then((w) => (this.waves.tank = [w])),
       this.recording(CLICK).then((w) => this.waves.click.push([w])),
     ]);

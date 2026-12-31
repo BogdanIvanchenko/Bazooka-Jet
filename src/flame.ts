@@ -16,8 +16,10 @@ interface Spot { at: THREE.Vector3; left: number }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
+/** What the look of a fire depends on. */
+export type FlameLook = Pick<FlameConfig, 'color1' | 'color2' | 'at2' | 'color3' | 'at3' | 'color4' | 'bright'>;
 /** The four colours of the flame from the nozzle to its tip, and where along it the two in the middle are, 0–1. */
-export function gradientOf(f: FlameConfig): [number, string][] {
+export function gradientOf(f: FlameLook): [number, string][] {
   const near = f.at2 / 100, far = Math.max(near, f.at3 / 100);
   return [[0, f.color1], [near, f.color2], [far, f.color3], [1, f.color4]];
 }
@@ -47,7 +49,8 @@ export class Flames {
   /** Is there still something at a fire that can burn? */
   holds: (at: THREE.Vector3) => boolean = () => true;
 
-  constructor(scene: THREE.Scene) {
+  /** `look`: another fire than that of the flamethrower has its own colours. */
+  constructor(scene: THREE.Scene, private readonly look: () => FlameLook = () => CONFIG.weapons.flamethrower) {
     this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), MOST);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MOST * 3), 3);
@@ -59,7 +62,7 @@ export class Flames {
   }
 
   private colors() {
-    const f = CONFIG.weapons.flamethrower, stops = gradientOf(f), key = `${stops.join()},${f.bright}`;
+    const f = this.look(), stops = gradientOf(f), key = `${stops.join()},${f.bright}`;
     if (key === this.rampOf) return;
     this.rampOf = key;
     const c = stops.map(([, hex]) => new THREE.Color(hex)), now = new THREE.Color();
@@ -83,6 +86,11 @@ export class Flames {
     this.p.set([x, y, z], i * 3);
     this.v.set([vx, vy, vz], i * 3);
     this.o.set([age, life, reach, size, rnd(0.82, 1.15), Math.random() * 6], i * 6);
+  }
+
+  /** One cube of a fire that something else looks after, see firebomb.ts. */
+  puff(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, age: number) {
+    this.add(x, y, z, vx, vy, vz, life, Infinity, size, age);
   }
 
   /** One frame of a flame that shoots. */

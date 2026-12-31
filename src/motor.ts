@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BODY, CLIMB, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
 import { climbAt, findClimb, type Climb } from './climb';
+import { RUNG, type Ladder } from './ladders';
 import { findPlunge, type Plunge } from './plunge';
 import type { Dip, Swim, Thrown } from './stunts';
 import type { ClimbKey } from './config';
@@ -26,6 +27,7 @@ export const MOVE = {
   crawlMul: 0.18,
   tall: [BODY, 1.05, 0.55], // m of room a standing, crouching and crawling body needs
   climbReach: 0.6, // m at most to what one climbs
+  ladder: { reach: 0.9, up: 1.7, fast: 2.6, down: 1.25, step: 0.62, body: 0.26, head: 0.12, near: 0.75, aside: 0.3 }, // m to one that Space gets on; m/s, and with Shift; so many times as fast down; m below the edge from which it steps up onto it; m that a body and its head keep from it; m before its top, and beside it, where someone who walks to the edge gets onto it by himself
   knock: { air: 0.56, drop: 0.3, slide: 0.34, rise: 1 }, // s: thrown by an explosion through the air, or only falling over; then until it lies still, and to get up
   swim: { slow: 0.3, fast: 0.5, down: 1.7, up: 2.2, least: 0.5 }, // of the running speed, without and with Shift; m/s when diving and coming up; s that a dive lasts at least
   plunge: { up: 6.8, deep: 1, low: 0.5 }, // into water: m/s up, s in it after a dive, and after a jump
@@ -59,6 +61,8 @@ export class Motor {
   readonly shoved = new THREE.Vector2();
   /** On the way over or up something: how far that is, 0–1. */
   climbing: { climb: Climb; k: number } | null = null;
+  /** On a ladder: how many metres up it the feet are, and how far it has got onto it from where it was, 0–1. */
+  ladder: { on: Ladder; s: number; k: number; from: THREE.Vector3; time: number } | null = null;
   /** An explosion threw it down. `hit` is for the one who draws that: he saw it land. */
   down: (Thrown & { away: THREE.Vector2; hit: boolean }) | null = null;
   private fall = { t: 0, land: -1, far: 0, lie: 1, air: 0, time: 1 };
@@ -94,6 +98,13 @@ export class Motor {
   private free(x: number, z: number, pos: THREE.Vector3): boolean {
     const r = PLAYER_RADIUS, { tall, step } = this;
     if (this.level.offLimits(x, z, pos)) return false;
+    // a ladder is in the way, but whoever is in it already gets out
+    for (const l of this.level.ladders.all) {
+      if (!l.alive || Math.abs(x - l.foot.x) + Math.abs(z - l.foot.z) > l.def.lean * 1.5 + 2) continue;
+      // the head is narrower than the rest: so there is more room to walk under one that leans
+      const { body, head } = MOVE.ladder, gapAt = (x: number, z: number) => Math.min(l.gap(x, z, pos.y + 0.1, pos.y + tall * 0.8), l.gap(x, z, pos.y + 0.1, pos.y + tall) + body - head), gap = gapAt(x, z);
+      if (gap < body && gap < gapAt(pos.x, pos.z) - 1e-6) return false;
+    }
     // into deep water: only for someone who is in it already
     if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
     if (!this.level.blocked(x, z, r, pos.y, tall, step)) return true;
@@ -128,7 +139,7 @@ export class Motor {
     this.vy = this.sprintLeft = this.sprintCd = 0;
     this.gather = this.tapped = this.fell = this.uphill = 0;
     this.peak = -Infinity;
-    this.climbing = this.down = this.dip = this.next = this.swimming = null;
+    this.climbing = this.ladder = this.down = this.dip = this.next = this.swimming = null;
     this.rising = this.dived = false;
     this.sinking = 0;
     this.vel.set(0, 0);
@@ -185,7 +196,7 @@ export class Motor {
 
   /** A shockwave pushes it this many metres. */
   shove(x: number, z: number) {
-    if (this.climbing || this.down) return; // it holds on, or lies there
+    if (this.climbing || this.ladder || this.down) return; // it holds on, or lies there
     this.shoved.x += x * MOVE.shoveEnd;
     this.shoved.y += z * MOVE.shoveEnd;
     this.shoved.clampLength(0, 40);
@@ -198,7 +209,7 @@ export class Motor {
 
   /** An explosion throws it `far` metres `away` from it, and it lies there for `lie` seconds. False if it holds on, or lies there already. */
   knock(away: THREE.Vector2, facing: THREE.Vector2, far: number, lie: number, air = MOVE.knock.air): boolean {
-    if (this.climbing || this.down) return false;
+    if (this.climbing || this.ladder || this.down) return false;
     if (this.sprintLeft > 0) this.sprintCd = this.sprint.reload;
     this.sprintLeft = this.gather = 0;
     this.dip = this.next = null;
@@ -216,7 +227,7 @@ export class Motor {
       this.fall.lie = Infinity;
       return;
     }
-    this.climbing = this.down = null;
+    this.climbing = this.ladder = this.down = null;
     this.knock(way, facing, 0.8, Infinity, MOVE.knock.drop);
   }
   /** Metres it was thrown after `t` seconds: evenly through the air, then it slides to a stop. */
@@ -291,6 +302,7 @@ export class Motor {
 
   /** Space: climbs what is right there in direction `dir`, or jumps into water that is close, else jumps. Under water it comes up. */
   jump(pos: THREE.Vector3, dir: THREE.Vector2) {
+    if (this.ladder) return this.letGo(true);
     if (!this.grounded || this.gathering || this.climbing || this.helpless) return;
     if (this.swimming && this.swimming.under > 0.1) {
       this.rising = true;
@@ -298,7 +310,8 @@ export class Motor {
       return;
     }
     const lay = this.low === 2; // then this only gets it up
-    if (!this.standUp(pos) || lay || (this.climbs.start !== 'off' && this.grab(pos, dir, MOVE.climbReach))) return;
+    if (!this.standUp(pos) || lay || this.mount(pos, dir)) return;
+    if ((this.climbs.start !== 'off' && this.grab(pos, dir, MOVE.climbReach))) return;
     if (this.swims(pos)) return;
     this.next = findPlunge(this.level, pos, dir, this.water);
     if (!this.next && !this.height(pos)) return;
@@ -329,6 +342,113 @@ export class Motor {
     if (this.level.blocked(pos.x, pos.z, PLAYER_RADIUS * 0.6, pos.y, BODY)) this.low = 1;
   }
 
+  /** Gets onto a ladder: at its foot looking at it, or at its top looking away over the edge. */
+  private mount(pos: THREE.Vector3, dir: THREE.Vector2): boolean {
+    const { reach } = MOVE.ladder, p = new THREE.Vector3();
+    let best = Infinity;
+    for (const l of this.level.ladders.all) {
+      if (!l.alive) continue;
+      const ahead = l.way.dot(dir) / dir.length();
+      const s = Math.max(0, (pos.y - l.foot.y) / l.rise);
+      if (s < l.long - 0.9 && l.foot.y - pos.y < 1) { // from below, or from a floor on its way
+        l.stand(s, p);
+        const far = Math.hypot(p.x - pos.x, p.z - pos.z);
+        if (ahead > 0.35 && far < reach && far < best) {
+          best = far;
+          this.ladder = { on: l, s, k: 0, from: pos.clone(), time: 0.12 + 0.3 * far };
+        }
+      }
+      if (ahead > -0.35) continue;
+      const to = l.landing();
+      if (!to || Math.abs(to.y - pos.y) > 0.5) continue;
+      const far = Math.hypot(to.x - pos.x, to.z - pos.z);
+      if (far > reach + 0.2 || far >= best) continue;
+      best = far;
+      this.ladder = this.fromTop(l, to, pos);
+    }
+    return !!this.ladder && this.hold();
+  }
+  private fromTop(on: Ladder, to: THREE.Vector3, pos: THREE.Vector3) {
+    return { on, s: Math.min(on.long - 0.2, Math.max(0, (to.y - MOVE.ladder.step - 0.3 - on.foot.y) / on.rise)), k: 0, from: pos.clone(), time: 0.75 };
+  }
+  /** Walks over the edge where a ladder is: gets onto it instead of falling down. */
+  private descend(pos: THREE.Vector3, move: THREE.Vector2): boolean {
+    if (!this.grounded || this.gathering || this.helpless || this.swimming || !move.lengthSq()) return false;
+    const { near, aside } = MOVE.ladder;
+    for (const l of this.level.ladders.all) {
+      if (!l.alive || l.way.dot(move) > -0.6 * move.length()) continue;
+      const top = l.at(l.long), dx = pos.x - top.x, dz = pos.z - top.z, along = dx * l.way.x + dz * l.way.y;
+      if (Math.abs(top.y - pos.y) > 1.9 || along < -0.3 || along > near + this.vel.length() * 0.05 || Math.abs(dx * l.way.y - dz * l.way.x) > l.def.w / 2 + aside) continue;
+      const to = l.landing();
+      if (!to || Math.abs(to.y - pos.y) > 0.8 || !this.standUp(pos)) continue;
+      this.ladder = this.fromTop(l, to, pos);
+      return this.hold();
+    }
+    return false;
+  }
+  /** It has just got hold of a ladder. */
+  private hold(): boolean {
+    this.sprintLeft = this.gather = this.vy = 0;
+    this.next = this.swimming = null;
+    this.vel.set(0, 0);
+    this.shoved.set(0, 0);
+    return true;
+  }
+  /** Off the ladder, in the air: pushed away from it, or just falling. */
+  private letGo(push: boolean) {
+    const { on } = this.ladder!;
+    this.ladder = null;
+    this.grounded = false;
+    this.vy = push ? 2.5 : 0;
+    if (push) this.vel.copy(on.way).multiplyScalar(-2.2);
+  }
+  /** Up and down it: towards the wall is up. */
+  private rungs(dt: number, pos: THREE.Vector3, move: THREE.Vector2) {
+    const q = this.ladder!, { on } = q, { up, fast, down, step } = MOVE.ladder, before = pos.clone();
+    this.stepped = this.low = 0;
+    this.vel.set(0, 0);
+    if (!on.alive) return this.letGo(false);
+    if (q.k < 1) {
+      q.k = Math.min(1, q.k + dt / q.time);
+      const t = q.k * q.k * (3 - 2 * q.k), high = q.from.y > on.at(q.s).y + 0.3;
+      on.stand(q.s, pos);
+      // from above it first gets over the edge, and then down
+      const side = high ? Math.min(1, t * 1.7) : t, fall = high ? Math.max(0, (t - 0.25) / 0.75) : t;
+      pos.set(q.from.x + (pos.x - q.from.x) * side, q.from.y + (pos.y - q.from.y) * fall, q.from.z + (pos.z - q.from.z) * side);
+      return;
+    }
+    const along = move.dot(on.way), go = Math.abs(along) < 0.25 ? 0 : Math.sign(along) * Math.min(1, Math.abs(along) * 1.4);
+    if (!go) return;
+    const to = go > 0 && q.s > on.long - 2.6 ? on.landing() : null, r = PLAYER_RADIUS * 0.5;
+    const most = Math.max(0, to ? Math.min(on.long - 0.1, (to.y - step - on.foot.y) / on.rise) : on.long - 6 * RUNG);
+    if (go > 0 && to && q.s >= most - 0.02) return this.topOut(pos, to);
+    const s = Math.max(0, go > 0 ? Math.max(q.s, Math.min(most, q.s + (this.run ? fast : up) * go * dt)) : q.s + (this.run ? fast : up) * down * go * dt);
+    on.stand(s, pos);
+    if (go > 0 && this.level.blocked(pos.x, pos.z, r, pos.y, BODY) && !this.level.blocked(before.x, before.z, r, before.y, BODY)) {
+      pos.copy(before); // something is above
+      return;
+    }
+    q.s = s;
+    if (go > 0) return;
+    const ground = this.level.groundAt(pos.x, pos.z, r, before.y);
+    if (pos.y > ground + 0.02 && s > 0) return;
+    this.ladder = null;
+    this.grounded = ground > pos.y - 0.4;
+    if (this.grounded) pos.y = ground;
+    // one that leans leaves room behind the player, an upright one stands close to its wall
+    for (let i = 0; i < 6 && this.level.blocked(pos.x, pos.z, PLAYER_RADIUS, pos.y, BODY, CLIMB); i++) {
+      pos.x -= on.way.x * 0.05;
+      pos.z -= on.way.y * 0.05;
+    }
+  }
+  /** From the ladder onto what it leads to. */
+  private topOut(pos: THREE.Vector3, to: THREE.Vector3) {
+    if (this.level.offLimits(to.x, to.z, pos)) return;
+    const d = new THREE.Vector3(to.x - pos.x, 0, to.z - pos.z), far = d.length(), edge = this.level.raycastStatic(new THREE.Vector3(pos.x, to.y - 0.08, pos.z), d.normalize(), far);
+    this.ladder = null;
+    this.climbing = { climb: { over: true, lands: false, from: pos.clone(), to, edge: THREE.MathUtils.clamp(edge, 0.3, Math.max(0.3, far - 0.1)), top: to.y, time: (0.55 + 0.2 * Math.max(0, to.y - pos.y)) / this.climbs.over }, k: 0 };
+  }
+
   /** Metres a jump from here goes up: from a hole that was shot into the ground, as high as its rim if need be. */
   private height(pos: THREE.Vector3): number {
     const deep = this.level.terrain.holeDepth(pos.x, pos.z, pos.y);
@@ -356,7 +476,7 @@ export class Motor {
 
   /** Shift was pressed: sprint if it was let go only a moment ago, else it only runs. */
   shift(pos: THREE.Vector3) {
-    if (!this.grounded || this.climbing || this.helpless || this.swimming || !this.standUp(pos)) return;
+    if (!this.grounded || this.climbing || this.ladder || this.helpless || this.swimming || !this.standUp(pos)) return;
     if (this.tapped > 0 && !this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
   }
 
@@ -380,7 +500,7 @@ export class Motor {
     const r = PLAYER_RADIUS;
     if (this.down) this.low = this.down.s < 2 ? 2 : this.lowest(pos);
     else if (this.dip || this.swimming) this.low = 0;
-    else if (!this.climbing) this.low = Math.max(this.grounded ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
+    else if (!this.climbing && !this.ladder) this.low = Math.max(this.grounded ? (this.crawl ? 2 : this.crouch ? 1 : 0) : 0, this.lowest(pos));
     if (this.low === 2) this.sprintLeft = 0;
     this.tapped = this.run ? MOVE.again : Math.max(0, this.tapped - dt);
     this.fell = 0;
@@ -389,10 +509,15 @@ export class Motor {
       if (this.sprintLeft === 0) this.sprintCd = this.sprint.reload;
     } else this.sprintCd = Math.max(0, this.sprintCd - dt);
 
+    if (this.ladder) {
+      this.peak = -Infinity;
+      return this.rungs(dt, pos, move);
+    }
     if (this.climbing) {
       this.peak = -Infinity;
       return this.climb(dt, pos, move);
     }
+    if (this.descend(pos, move)) return;
     if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos, dt);
 
     // horizontal velocity

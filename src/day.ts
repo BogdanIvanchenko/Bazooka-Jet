@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MOODS, defaultLighting, moodOf, type DayDef, type LevelData, type LightingDef } from './leveldata';
 import type { Net } from './net';
+import type { PlacedBox } from './light';
+import { onPole } from './scenery';
 import { nightOf } from './sky';
 
 /**
@@ -25,6 +27,9 @@ const MOON: [number, number, number][] = [[SET, 75, 14], [22.5, 40, 48], [25.5, 
 /** Neither is seen to jump as one takes over from the other: there is no light from them then. */
 const FADES: [from: number, to: number][] = [[RISE, RISE + 1], [SET, SET - 0.8], [SET, SET + 1.5], [RISE, RISE - 1.5]];
 const LEVELS_OUT = 2; // hours until the sun is at its usual height, if the level starts with another
+
+/** The lamps on poles burn from dusk till dawn. They don't all go on and off at once: that takes them LAMPS_SPREAD hours, and each one LAMP_FADE. */
+const LAMPS_ON = 19.1, LAMPS_OFF = 6, LAMPS_SPREAD = 0.25, LAMP_FADE = 0.02;
 
 /** Seconds between two moves of the sun: each one draws all of its shadows anew. */
 const TICK = 0.25;
@@ -126,6 +131,18 @@ export class Day {
   /** How much it is the time between sun and moon, 0–1. */
   get twilight(): number {
     return this.runs ? 1 - risen(this.hour) : 0;
+  }
+
+  /** The lamps of a level as they are now. Those that are off stay in the list, without power: the shaders depend on how many there are. */
+  lamps(all: PlacedBox[]): PlacedBox[] {
+    if (!this.runs) return all;
+    const h = this.hour, evening = h > 12, since = h - (evening ? LAMPS_ON : LAMPS_OFF);
+    if (evening ? since >= LAMPS_SPREAD + LAMP_FADE : since <= 0) return all;
+    return all.map((b) => {
+      if (!onPole(b)) return b;
+      const turned = THREE.MathUtils.clamp((since - ((b.id * 0.618034) % 1) * LAMPS_SPREAD) / LAMP_FADE, 0, 1);
+      return { ...b, power: b.power * (evening ? turned : 1 - turned) };
+    });
   }
 
   /** The light at this moment. */

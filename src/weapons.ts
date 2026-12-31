@@ -21,6 +21,8 @@ export interface GunSpec {
   pellets?: number;
   /** A bow: the arrows are in arrows.ts, and `magazine` is what its quiver holds. */
   bow?: boolean;
+  /** It is thrown: 0 a grenade, 1 a Molotov cocktail, 2 an incendiary grenade. `range` is that of the throw. */
+  throws?: 0 | 1 | 2;
   /** Its name on the button, where there is little room. */
   tag: string;
   /** A pistol: another sound, a fireball, and no smoke rises from it afterwards. */
@@ -95,8 +97,19 @@ const spasSpec = () => {
 export const SPAS12: GunSpec = { name: 'SPAS-12', tag: 'SPAS', ...spasSpec(), tracer: 0xffd9a0, tracerWidth: 0.022, size: 1, flash: 1.9 };
 export const SPAS_SLOT = 8;
 
-/** Weapon slots: index i is bound to key i+1. The models in body.ts and arms.ts have the same order. */
-export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0], SPAS12];
+const THROWN = { damage: 0, rpm: 60, magazine: 1, reloadTime: 1, spreadDeg: 0, recoil: 0, craterRadius: 0, tracer: 0xffffff, tracerWidth: 0, size: 1, flash: 0, small: true };
+/** What is thrown, in the order of `throws`. */
+export const THROWS: GunSpec[] = [
+  { name: 'Grenade', tag: 'GRENADE', throws: 0, range: CONFIG.weapons.grenade.range, ...THROWN },
+  { name: 'Molotov cocktail', tag: 'MOLOTOV', throws: 1, range: CONFIG.weapons.molotov.range, ...THROWN },
+  { name: 'Incendiary grenade', tag: 'INCEND.', throws: 2, range: CONFIG.weapons.incendiary.range, ...THROWN },
+];
+export const THROW_SLOT = 9; // of the first of them
+
+/** Weapon slots: the keys are in SLOT_KEYS. The models in body.ts and arms.ts have the same order. */
+export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0], SPAS12, ...THROWS];
+/** Their keys: the row of digits, and the two keys after it. */
+export const SLOT_KEYS = [...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => ({ code: `Digit${n}`, text: String(n) })), { code: 'Minus', text: '-' }, { code: 'Equal', text: '=' }];
 
 export const BULLET_SPEED = 110; // m/s
 
@@ -109,6 +122,7 @@ onConfig(() => {
   Object.assign(FLAMER, flameSpec());
   for (const key of Object.keys(ARMS) as RifleKey[]) Object.assign(ARMS[key], rifleSpec(key));
   Object.assign(SPAS12, spasSpec());
+  [g, CONFIG.weapons.molotov, CONFIG.weapons.incendiary].forEach((c, i) => (THROWS[i].range = c.range));
   bowSpec().forEach((s, i) => Object.assign(ARCHERY[i], s));
   const near = g.near, mid = Math.max(near, g.mid), less = Math.min(g.damage, g.damage2);
   const ranges = [{ r: near, damage: g.damage }, { r: mid, damage: less }, { r: Math.max(mid, g.far), damage: Math.min(less, g.damage3) }];
@@ -370,7 +384,7 @@ export class Projectiles {
 
   /** Everything it draws with. */
   materials(): THREE.Material[] {
-    for (const g of GUNS) if (!g.flame && !g.bow) this.tracer(g);
+    for (const g of GUNS) if (!g.flame && !g.bow && g.throws === undefined) this.tracer(g);
     return [this.nadeMat, ...this.tracerMats.values()];
   }
 

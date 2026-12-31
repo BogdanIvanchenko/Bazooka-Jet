@@ -14,6 +14,7 @@ import { turnDoor } from '../door';
 import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
 import type { EditRule } from './rulecards';
 import type { SkyDef } from '../sky';
+import { ladderBox, type LadderDef } from '../ladders';
 import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type TerrainDef, type WallDef } from '../leveldata';
 
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
@@ -29,12 +30,13 @@ export type LightItem = { id: number; kind: 'light' } & SoftBoxDef;
 export type FireItem = { id: number; kind: 'fire' } & FireDef;
 /** A block of flowing water. */
 export type SpringItem = { id: number; kind: 'spring' } & SpringDef;
+export type LadderItem = { id: number; kind: 'ladder' } & LadderDef;
 /** A trigger zone. */
 export type ZoneItem = { id: number; kind: 'zone' } & ZoneDef;
 /** A selected part of the ground. With h = 0 and no texture it is only a selection and is never saved. */
 export type AreaItem = { id: number; kind: 'area' } & AreaDef;
 /** Things that stand on the ground. */
-export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem | SpawnItem | LightItem | FireItem | SpringItem | ZoneItem;
+export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem | SpawnItem | LightItem | FireItem | SpringItem | LadderItem | ZoneItem;
 export type Item = Prop | AreaItem;
 
 /** Level settings that are not objects. */
@@ -73,6 +75,7 @@ export function itemsOf(d: LevelData): Item[] {
     ...d.softBoxes.map((b): Item => ({ id: newId(), kind: 'light', ...b })),
     ...d.fires.map((f): Item => ({ id: newId(), kind: 'fire', ...f })),
     ...d.springs.map((s): Item => ({ id: newId(), kind: 'spring', ...s })),
+    ...d.ladders.map((l): Item => ({ id: newId(), kind: 'ladder', ...l })),
     ...d.zones.map((z): Item => ({ id: newId(), kind: 'zone', ...z })),
   ];
 }
@@ -115,7 +118,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times, day: s.day,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], ladders: [], zones: [], lighting: s.lighting, time: s.time, times: s.times, day: s.day,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
@@ -143,6 +146,9 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
     } else if (i.kind === 'spring') {
       const { id: _id, kind: _kind, ...def } = i;
       d.springs.push(def);
+    } else if (i.kind === 'ladder') {
+      const { id: _id, kind: _kind, ...def } = i;
+      d.ladders.push(def);
     } else if (i.kind === 'zone') {
       const { id: _id, kind: _kind, ...def } = i;
       d.zones.push(def);
@@ -174,6 +180,7 @@ export function itemSize(i: Item): { x: number; y: number; z: number } {
   if (i.kind === 'spawn') return { x: 0.8, y: 1.8, z: 0.8 };
   if (i.kind === 'fire') return { x: i.w, y: i.h, z: i.w };
   if (i.kind === 'spring') return { x: i.sx, y: i.h, z: i.sz };
+  if (i.kind === 'ladder') return ladderBox(i).getSize(new THREE.Vector3());
   if (i.kind === 'light') {
     const m = new THREE.Matrix4().makeRotationFromEuler(boxRotation(i)).elements, h = boxDepth(i);
     const along = (k: number) => Math.abs(m[k]) * i.w + Math.abs(m[4 + k]) * h + Math.abs(m[8 + k]) * i.d;
@@ -208,6 +215,7 @@ export function itemFoot(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
 
 /** `y` is the height of the ground the item stands on. */
 export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
+  if (i.kind === 'ladder') return ladderBox(i, out).translate(new THREE.Vector3(i.x, y + i.up, i.z)); // its foot isn't in the middle
   const s = itemSize(i);
   if (i.kind === 'light') y += i.up - s.y / 2; // it hangs in the air
   if (i.kind === 'spring' || i.kind === 'craft') y += i.up;
@@ -227,6 +235,7 @@ export function itemName(i: Item): string {
   if (i.kind === 'area') return i.h > 0 ? 'Raised ground' : i.h < 0 ? 'Lowered ground' : i.tex ? 'Painted ground' : 'Selected ground';
   if (i.kind === 'fire') return 'Fire';
   if (i.kind === 'spring') return 'Water block';
+  if (i.kind === 'ladder') return i.leaning ? 'Leaning ladder' : 'Ladder';
   if (i.kind === 'zone') return i.name;
   if (i.kind === 'tree') return TREE_NAMES[i.type];
   if (i.kind === 'house') return HOUSE_NAMES[i.type];
@@ -244,6 +253,6 @@ export function turnItem(i: Item, cx: number, cz: number) {
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
   if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
-  if (i.kind === 'tree' || i.kind === 'vehicle' || i.kind === 'craft') i.turn = (i.turn + 90) % 360;
+  if (i.kind === 'tree' || i.kind === 'vehicle' || i.kind === 'craft' || i.kind === 'ladder') i.turn = (i.turn + 90) % 360;
   if (i.kind === 'target' || i.kind === 'house') i.rot = (i.rot + 1) % 4;
 }

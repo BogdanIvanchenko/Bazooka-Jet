@@ -7,12 +7,13 @@ import { MOVE } from '../motor';
 import { HOUSE } from '../houses';
 import { houseSpot, placeHouse } from '../placed';
 import type { Terrain } from '../terrain';
-import { itemBox, itemFoot, itemName, movesOf, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
+import { itemBox, itemFoot, itemName, movesOf, refFits, type FireItem, type Item, type LadderItem, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
 import { library } from './library';
 import type { KeepOut } from '../keepout';
 import { insideLoop } from './outline';
 import { ruleRefs, type EditRule } from './rulecards';
+import { ladderWay } from '../ladders';
 
 export interface Issue {
   text: string;
@@ -46,8 +47,8 @@ const inside = (a: THREE.Box3, b: THREE.Box3) =>
   a.min.x >= b.min.x - EPS && a.max.x <= b.max.x + EPS && a.min.z >= b.min.z - EPS && a.max.z <= b.max.z + EPS && a.max.y <= b.max.y + EPS;
 
 /** These don't stand in the way. */
-type Airy = LightItem | FireItem | SpringItem | ZoneItem;
-const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring' || i.kind === 'zone';
+type Airy = LightItem | FireItem | SpringItem | LadderItem | ZoneItem;
+const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring' || i.kind === 'ladder' || i.kind === 'zone';
 
 /** Why two items can't stay where they are, or null. Walls may cross each other to form corners. */
 export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name: (i: Prop) => string = itemName): string | null {
@@ -172,6 +173,18 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   }
   const shut = new Uint8Array(keepOut && !keepOut.empty ? n * n : 0); // out of reach zones
   for (let i = 0; i < shut.length; i++) shut[i] = Number(keepOut!.at(pos(i % n), pos(Math.floor(i / n))));
+  // ladders join the places at their ends, up and down
+  const rungs = new Map<number, number[]>();
+  for (const l of all) {
+    if (l.kind !== 'ladder') continue;
+    const w = ladderWay(l.turn), foot = terrain.floorOf(l) + l.up, top = foot + l.h, low: number[] = [], high: number[] = [];
+    for (let q = 0.25; q <= 1.75; q += CELL / 2) {
+      const a = lim(at(l.x - w.x * q)) + n * lim(at(l.z - w.y * q)), b = lim(at(l.x + w.x * (l.lean + q))) + n * lim(at(l.z + w.y * (l.lean + q)));
+      if (q < 1 && Math.abs(h[a] - foot) < 1) low.push(a);
+      if (h[b] > foot + 0.5 && h[b] > top - 1.8 && h[b] < top + 1.05) high.push(b);
+    }
+    for (const a of low) for (const b of high) for (const [p, q] of [[a, b], [b, a]]) rungs.set(p, [...(rungs.get(p) ?? []), q]);
+  }
   /** Everything connected to the first spawn: going there, or (back) able to return to it. `anywhere`: as if there were no out of reach zones. */
   const flood = (back: boolean, anywhere = false): Uint8Array => {
     const high = back ? Math.min(...reaches()) : Math.max(...reaches()); // somebody gets there, but everybody has to get back
@@ -193,6 +206,11 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
         seen[d] = 1;
         queue.push(d);
       };
+      for (const d of rungs.get(c) ?? []) {
+        if (seen[d] || (!anywhere && (back ? shut[cell] && !shut[d] : shut[d] && !shut[cell]))) continue;
+        seen[d] = 1;
+        queue.push(d);
+      }
       for (const [nx, nz] of [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
         if (nx < m || nz < m || nx >= n - m || nz >= n - m) continue;
         const d = nx + n * nz;

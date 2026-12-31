@@ -17,6 +17,7 @@ import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './veh
 import { DESIGN, GRASS_LOOKS, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, type DesignDef, type GrassLook, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
+import { LADDER, type LadderDef } from './ladders';
 import { SKY, defaultSky, type SkyDef } from './sky';
 import { TREE, TREE_TYPES, defaultTree, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
@@ -320,6 +321,7 @@ export interface LevelData {
   vehicles: VehicleDef[];
   models: CraftDef[]; // made in the model editor, those that stand in this level
   crafts: CraftSpot[]; // where they stand
+  ladders: LadderDef[];
   poles: PoleDef[]; // rows of them
   patches: PatchDef[]; // painted rocks and grass, and zones players can't enter
   lines: LineDef[]; // drawn walls
@@ -471,6 +473,7 @@ export function parseLevel(raw: unknown): LevelData {
   few(l.vehicles ?? [], 'vehicles', VEHICLE.most);
   few(l.crafts ?? [], 'crafts', CRAFT.most);
   const models = few(l.models ?? [], 'models', CRAFT.models).map((m, i) => parseCraft(m, `models[${i}]`));
+  few(l.ladders ?? [], 'ladders', LADDER.most);
   few(l.poles ?? [], 'poles', POLE.most);
   few(ground.roads ?? [], 'terrain.roads', ROAD.most);
   const water = l.water ? obj(l.water, 'water') : null;
@@ -674,6 +677,13 @@ export function parseLevel(raw: unknown): LevelData {
     sky: box === null ? null : {
       ...(Object.fromEntries(Object.entries(SKY).map(([k, [lo, hi]]) => [k, num(box[k], `sky.${k}`, lo, hi)])) as Record<keyof typeof SKY, number>), color: hex(box.color, 'sky.color'),
     },
+    ladders: list(l.ladders ?? [], 'ladders', (d, at): LadderDef => {
+      if (d.look !== 'metal' && d.look !== 'wood') throw new Error(`${at}.look “${String(d.look)}” is unknown`);
+      return {
+        x: num(d.x, `${at}.x`, -C, C), z: num(d.z, `${at}.z`, -C, C), up: num(d.up ?? 0, `${at}.up`, -LIMITS.boxUp, LIMITS.boxUp), h: num(d.h, `${at}.h`, ...LADDER.h), lean: num(d.lean ?? 0, `${at}.lean`, ...LADDER.lean),
+        turn: num(d.turn, `${at}.turn`, 0, 360), w: num(d.w, `${at}.w`, ...LADDER.w), leaning: d.leaning === true, look: d.look, color: hex(d.color, `${at}.color`), ...height(d.y, at),
+      };
+    }),
     fires: list(l.fires ?? [], 'fires', (f, at) => ({
       x: num(f.x, `${at}.x`, -C, C), z: num(f.z, `${at}.z`, -C, C), w: num(f.w, `${at}.w`, LIMITS.fireMin, LIMITS.fireMax), h: num(f.h, `${at}.h`, LIMITS.fireMin, LIMITS.fireMax),
       power: num(f.power, `${at}.power`, 0, 3), color: hex(f.color, `${at}.color`), light: num(f.light, `${at}.light`, 0, 3),
@@ -719,5 +729,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], ladders: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes };
 }

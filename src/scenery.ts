@@ -266,6 +266,8 @@ function rockModel(p: PatchDef, s: Spot, res: number) {
   return { key, ...m };
 }
 const LAMP_ID = 30000, CRAFT_LIGHT = 40000; // numbers of their lights, and of those in models
+/** Whether it is the lamp of a pole, not one in a model. */
+export const onPole = (b: PlacedBox) => b.id >= LAMP_ID && b.id < CRAFT_LIGHT;
 
 const wallGeos = new WeakMap<Uint32Array, THREE.BufferGeometry>();
 

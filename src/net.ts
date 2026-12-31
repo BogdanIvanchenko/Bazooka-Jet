@@ -21,7 +21,7 @@ export type NetMsg =
   | ({ t: 'state'; from: number } & PlayerState)
   // of a bow, e is how fast the arrow flies which way, and a says which kind it is and how far the string was drawn
   | { t: 'shot'; from: number; o: Vec3; e: Vec3; x?: number; w?: number; id?: string; a?: [kind: number, pull: number] }
-  | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number }
+  | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number; i?: 1 | 2 } // i: a Molotov cocktail or an incendiary grenade; then e is how fast it flies which way
   | ImpactMsg;
 
 /** Something a rule did. It comes back to the one who runs the rules too, and counts only then. */
@@ -40,9 +40,9 @@ export interface PlayerState {
   yaw: number;
   moving: boolean;
   w: number; // weapon slot
-  /** pose: 0 normal, 1 sprint, 3 airborne, 4 climbs, 5 thrown down by an explosion, 6 jumps into water, 7 swims */
+  /** pose: 0 normal, 1 sprint, 3 airborne, 4 climbs, 5 thrown down by an explosion, 6 jumps into water, 7 swims, 8 on a ladder */
   a: number;
-  v?: number[]; // what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
+  v?: number[]; // the number of its ladder; what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
   k?: 1 | 2; // crouching, crawling
   s?: 1; // aims down the sights
   l?: number; // how far a reload is, 0–1
@@ -50,13 +50,13 @@ export interface PlayerState {
   p?: number; // how far up the weapon points, hundredths of a radian
   b?: 1; // it is on fire
   j?: Vec3; // its flamethrower burns, and this is what it aims at
-  d?: number; // how far it draws the string of its bow, 0–1
+  d?: number; // how far it draws the string of its bow, 0–1; or 1 while it is about to throw what it holds
   q?: 1; // with explosive arrows
   f?: number; // flashlight: degrees up from straight down, if it is on
 }
 
 /**
- * k: 'b' bullet, 'g' grenade, 'x' target blast (local only), 'f' flame: r is how much wood it burns away.
+ * k: 'b' bullet, 'g' grenade, 'x' target blast (local only), 'f' flame: r is how much wood it burns away, 'm' burning liquid bursts out, see firebomb.ts.
  * m tells where the doors around it were for the one who shot.
  * w is when that was, on the clock of all players, for models with moving parts.
  * gid links the impact of a grenade, or of an explosive arrow, to its flight.
@@ -67,7 +67,11 @@ export interface ImpactMsg {
   p: Vec3;
   r: number;
   s: number;
-  k: 'b' | 'g' | 'x' | 'f';
+  k: 'b' | 'g' | 'x' | 'f' | 'm';
+  i?: 1 | 2; // of 'm': Molotov cocktail or incendiary grenade
+  u?: Vec3; // of 'm': which way the surface faces that it hit
+  at?: number; // of 'm': when that was, on the clock of all players
+  v?: Vec3; // of 'm': how fast it was
   o?: 1; // of a flame: it only burns on where it has been
   gid?: string;
   m?: DoorSpot[];

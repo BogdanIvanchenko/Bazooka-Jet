@@ -1,10 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingDef, WeatherDef } from './leveldata';
 import { nightOf } from './sky';
 import { lampUniforms } from './lampmap';
 import { LAMPS, bounced } from './light';
-import { SKYLINE, type Skyline } from './skyline';
+import { SKYLINE } from './skyline';
 
 const MOST = 14000; // drops at full amount
 const MOST_SPLASHES = 2600;
@@ -55,8 +54,9 @@ export class Weather {
   };
   private readonly drops: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   private readonly splashes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
-  private bolt: THREE.Mesh | null = null;
-  private readonly boltMat = new THREE.MeshBasicMaterial();
+  /** Lightning in the sky right now: the way to its middle, and its light. */
+  readonly flash = { way: new THREE.Vector3(0, 1, 0), light: new THREE.Color(0, 0, 0) };
+  private flickers: [at: number, bright: number][] = []; // of the last one: seconds, 0–1
   private wait = 1.5; // until the next lightning
   private great = GREAT.first; // until the next very powerful one
   private mighty = false; // the last one was
@@ -64,10 +64,10 @@ export class Weather {
   private readonly wind = new THREE.Vector3();
   /** How far the wind has carried the mist. */
   readonly drift = new THREE.Vector3();
-  /** Lightning struck here. `great`: the very powerful one. */
-  onStrike: (p: THREE.Vector3, great: boolean) => void = () => {};
+  /** Lightning flashes in the sky, in this direction. `great`: the very powerful one. */
+  onStrike: (way: THREE.Vector3, great: boolean) => void = () => {};
 
-  constructor(private readonly scene: THREE.Scene) {
+  constructor(scene: THREE.Scene) {
     const quad = new THREE.PlaneGeometry(1, 1);
     const common = { transparent: true, depthWrite: false, side: THREE.DoubleSide };
     const lamps = /* glsl */ `
@@ -147,11 +147,12 @@ ${end}
     this.age = 99;
     this.wait = 1.5;
     this.great = GREAT.first;
-    this.dropBolt();
+    this.flash.light.setRGB(0, 0, 0);
   }
 
   /** Call every frame. Returns the light of the level with what the weather does to it. */
-  update(dt: number, w: WeatherDef | null, def: LightingDef, focus: THREE.Vector3, reach: number, sky: Skyline, sea: number): LightingDef {
+  update(dt: number, w: WeatherDef | null, def: LightingDef, focus: THREE.Vector3, reach: number, sea: number): LightingDef {
+    this.flash.light.setRGB(0, 0, 0);
     windOf(w, this.wind);
     this.drift.addScaledVector(this.wind, dt);
     const s = this.shared, cover = bounced.uCover.value;
@@ -161,19 +162,18 @@ ${end}
     const now = this.lightOf(dt, w, def);
     if (!w || w.kind === 'sun') {
       cover.w = 0;
-      this.dropBolt();
       return now;
     }
     if (w.kind === 'cloud') {
       cover.w = 0;
-      this.lightning(dt, w, focus, sky, now);
+      this.lightning(dt, w, now);
       return now;
     }
     const c = new THREE.Color(w.kind === 'rain' ? 0 : w.color);
     cover.set(c.r, c.g, c.b, w.cover);
     bounced.uWet.value = Number(w.kind === 'rain');
 
-    this.lightning(dt, w, focus, sky, now);
+    this.lightning(dt, w, now);
     s.uTime.value += dt;
     s.uSea.value = sea;
     s.uSize.value = w.size;
@@ -251,7 +251,8 @@ ${end}
     return this.air.dim;
   }
 
-  private lightning(dt: number, w: WeatherDef, focus: THREE.Vector3, sky: Skyline, now: LightingDef) {
+  /** Lightning is only a sudden light in the clouds: no bolt is seen. */
+  private lightning(dt: number, w: WeatherDef, now: LightingDef) {
     this.age += dt;
     if (w.bolts) {
       this.wait = Math.min(this.wait, 100 / w.bolts) - dt;
@@ -259,76 +260,34 @@ ${end}
       if (this.great <= 0) {
         this.great += GREAT.every;
         this.wait = Math.max(this.wait, GREAT.calm);
-        this.strike(focus, sky, true);
+        this.strike(true);
       } else if (this.wait <= 0) {
         this.wait = (60 / w.bolts) * (0.4 + 1.2 * Math.random());
-        this.strike(focus, sky);
+        this.strike();
       }
-    } else {
-      this.great = GREAT.first;
-      this.dropBolt();
-    }
+    } else this.great = GREAT.first;
     const long = FLASH * (this.mighty ? GREAT.long : 1), power = w.boltPower * (this.mighty ? GREAT.bright : 1);
-    if (this.age > long || !w.bolts) {
-      this.dropBolt();
-      return;
-    }
-    // two or three quick pulses that die away
-    const t = this.age / long, k = (1 - t) ** 2 * (0.55 + 0.45 * Math.cos(this.age * 42)) * power;
+    if (this.age > long || !w.bolts) return;
+    // each flicker is there at once and dies away
+    let k = 0;
+    for (const [at, bright] of this.flickers) if (this.age >= at) k = Math.max(k, bright * Math.exp((at - this.age) / 0.075));
+    k *= power * (1 - (this.age / long) ** 4);
     const blend = (a: string, x: number) => `#${new THREE.Color(a).lerp(new THREE.Color(w.boltColor), Math.min(1, x)).getHexString()}`;
     now.ambient += 1.6 * k;
     now.sun += 2.2 * k;
     now.ambientColor = blend(now.ambientColor, k * 1.5);
     now.sunColor = blend(now.sunColor, k * 2);
-    now.background = blend(now.background, k * 0.25);
-    if (this.bolt) {
-      this.bolt.visible = this.age < 0.73 * long && k > 0.12 * power;
-      this.boltMat.color.set(w.boltColor).multiplyScalar(2 + 10 * k);
-    }
+    now.background = blend(now.background, k * 0.4);
+    this.flash.light.set(w.boltColor).multiplyScalar(k);
   }
 
-  private dropBolt() {
-    if (!this.bolt) return;
-    this.scene.remove(this.bolt);
-    this.bolt.geometry.dispose();
-    this.bolt = null;
-  }
-
-  /** A crooked line of blocks from the sky to a place in view. */
-  private strike(focus: THREE.Vector3, sky: Skyline, great = false) {
-    this.dropBolt();
+  private strike(great = false) {
     this.mighty = great;
-    const lim = Math.max(1, sky.half - 1), near = (v: number, r: number) => THREE.MathUtils.clamp(v + (Math.random() - 0.5) * 2 * r, -lim, lim);
-    const x = near(focus.x, 13), z = near(focus.z - 4, 10), hit = new THREE.Vector3(x, Math.max(sky.at(x, z), this.shared.uSea.value), z);
-    const parts: THREE.BufferGeometry[] = [], up = new THREE.Vector3(0, 1, 0);
-    const line = (from: THREE.Vector3, climb: number, thick: number, lean: THREE.Vector3) => {
-      const p = from.clone();
-      for (let y = 0; y < climb; ) {
-        const step = 0.7 + Math.random() * 1.1, q = p.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.6 + lean.x, step, (Math.random() - 0.5) * 1.6 + lean.z));
-        const way = q.clone().sub(p), long = way.length();
-        parts.push(new THREE.BoxGeometry(thick, long + thick * 0.6, thick)
-          .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, way.normalize())).translate((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2));
-        // thin side arms point down again
-        if (thick > 0.1 && Math.random() < 0.3) {
-          const arm = q.clone(), side = new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
-          for (let i = 0; i < 3; i++) {
-            const e = arm.clone().addScaledVector(side, 0.5 + Math.random() * 0.6).add(new THREE.Vector3(0, -0.5 - Math.random() * 0.5, 0)), d = e.clone().sub(arm), l = d.length();
-            parts.push(new THREE.BoxGeometry(0.05, l, 0.05).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, d.normalize())).translate((arm.x + e.x) / 2, (arm.y + e.y) / 2, (arm.z + e.z) / 2));
-            arm.copy(e);
-          }
-        }
-        p.copy(q);
-        y += step;
-      }
-    };
-    line(hit, 26, great ? 0.34 : 0.13, new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, -0.35));
-    // the powerful one comes down in several branches
-    if (great) for (let i = 0; i < 3; i++) line(hit, 26, 0.12, new THREE.Vector3((i - 1) * 0.55 + (Math.random() - 0.5) * 0.3, 0, -0.35 - Math.random() * 0.3));
-    this.bolt = new THREE.Mesh(mergeGeometries(parts), this.boltMat);
-    this.bolt.frustumCulled = false;
-    this.scene.add(this.bolt);
-    for (const g of parts) g.dispose();
+    const a = Math.random() * Math.PI * 2, up = 0.2 + 0.5 * Math.random(), long = FLASH * (great ? GREAT.long : 1);
+    this.flash.way.set(Math.sin(a), up, Math.cos(a)).normalize();
+    this.flickers = [[0, 0.75 + 0.25 * Math.random()]];
+    for (let t = 0.07 + 0.08 * Math.random(); t < long * 0.7; t += 0.07 + 0.13 * Math.random()) this.flickers.push([t, (0.35 + 0.65 * Math.random()) * (1 - 0.6 * (t / long))]);
     this.age = 0;
-    this.onStrike(hit, great);
+    this.onStrike(this.flash.way, great);
   }
 }

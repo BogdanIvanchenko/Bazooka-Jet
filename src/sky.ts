@@ -52,7 +52,7 @@ export class Sky {
     uTop: { value: new THREE.Color() }, uRim: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() }, uDown: { value: new THREE.Color() },
     uDisc: { value: new THREE.Color() }, uSunWay: { value: new THREE.Vector3() }, uNight: { value: 0 }, uTime: { value: 0 },
     tCloud: { value: null as THREE.DataTexture | null }, uCell: { value: 1 }, uShift: { value: new THREE.Vector2() }, uLimit: { value: 2 }, uHeight: { value: 60 }, uThick: { value: 3 },
-    uCloudLit: { value: new THREE.Color() }, uCloudDark: { value: new THREE.Color() },
+    uCloudLit: { value: new THREE.Color() }, uCloudDark: { value: new THREE.Color() }, uFlash: { value: new THREE.Color(0, 0, 0) }, uFlashWay: { value: new THREE.Vector3(0, 1, 0) },
   };
   /** All of the sky in one square picture, for mirrors: the middle is straight up, the rim the horizon. */
   private readonly all: THREE.ShaderMaterial;
@@ -76,7 +76,7 @@ export class Sky {
           gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww; // as far away as can be
         }`,
       fragmentShader: /* glsl */ `${HEAD}
-        uniform vec3 uTop, uRim, uGlow, uDown, uDisc, uSunWay, uCloudLit, uCloudDark; uniform float uNight, uTime, uCell, uLimit, uHeight, uThick;
+        uniform vec3 uTop, uRim, uGlow, uDown, uDisc, uSunWay, uCloudLit, uCloudDark, uFlash, uFlashWay; uniform float uNight, uTime, uCell, uLimit, uHeight, uThick;
         uniform sampler2D tCloud; uniform vec2 uShift;
         float rnd(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
         /** The middle of the square of the box that d goes through, n to an edge. */
@@ -148,7 +148,14 @@ export class Sky {
             else c += uDisc * (0.09 * exp(-ring * 14.0) + 0.035 * exp(-ring * 3.5)) * mix(1.0, 0.5, uNight);
           }
           vec4 k = clouds(d, c);
-          gl_FragColor = vec4(mix(c, k.rgb, k.a), 1.0);
+          c = mix(c, k.rgb, k.a);
+          if (uFlash.r + uFlash.g + uFlash.b > 0.0) {
+            // lightning somewhere behind the clouds: they light up around it, some more than others
+            vec3 b = normalize(square(d, 40.0)); float near = max(dot(b, uFlashWay), 0.0), lump = 0.8 + 0.4 * rnd(floor(b * 9.0) + 7.0);
+            float glow = (0.1 + 0.5 * pow(near, 4.0) + 1.1 * pow(near, 22.0) * lump) * smoothstep(-0.05, 0.12, d.y);
+            c += uFlash * glow * (0.35 + 0.65 * k.a) * (0.45 + 1.6 * dot(c, vec3(0.333)));
+          }
+          gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -192,12 +199,14 @@ export class Sky {
 
   /**
    * Call every frame, once the camera is in its place. `light` is what the weather made of `def`, the light of the level.
-   * `kept` is how much of the sunlight the weather keeps away: under thick clouds they throw no shadows of their own.
+   * `kept` is how much of the sunlight the weather keeps away: under thick clouds they throw no shadows of their own. `flash` is lightning.
    * Returns it with the colour that distant things fade into, which is that of the sky behind them.
    */
-  update(dt: number, camera: THREE.Camera, def: SkyDef | null, w: WeatherDef | null, wind: THREE.Vector3, light: LightingDef, kept: number): LightingDef {
+  update(dt: number, camera: THREE.Camera, def: SkyDef | null, w: WeatherDef | null, wind: THREE.Vector3, light: LightingDef, kept: number, flash: { way: THREE.Vector3; light: THREE.Color }): LightingDef {
     const { u } = this, { lerp, smoothstep, clamp } = THREE.MathUtils;
     this.mesh.visible = !!def;
+    u.uFlash.value.copy(flash.light);
+    u.uFlashWay.value.copy(flash.way);
     bounced.uCloudB.value.z = 0;
     if (!def) {
       this.gloom = -1;
