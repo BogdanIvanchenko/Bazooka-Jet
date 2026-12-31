@@ -34,7 +34,7 @@ import { Leaves, type Shedding } from './leaves';
 import { BEAT, Character } from './character';
 import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Pt } from './curve';
-import { BOW_SLOT, ARCHERY, Gun, GUNS, Projectiles, GRENADE, PUFFS, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
+import { BOW_SLOT, SPAS_SLOT, ARCHERY, Gun, GUNS, Projectiles, GRENADE, PUFFS, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
 import { SHARP_MARK } from './motion';
 import { Harm } from './harm';
@@ -94,6 +94,7 @@ const felling = new Felling(scene, level, effects, (kind, at, size) => heard(kin
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 const sky = new Sky(scene);
+post.mirrors.sky = sky;
 weather.onStrike = (p, great) => {
   effects.sparkBurst(p, new THREE.Vector3(0, 1, 0), great ? 140 : 40, 0xcfe0ff);
   if (mode === 'edit') return;
@@ -499,7 +500,8 @@ function* shedding(all = false): Generator<Shedding> {
 function resetLevel(whole = false) { // whole: nothing broke since it was made
   leaves.clear();
   clearJolts();
-  if (!whole) level.reset();
+  if (whole) lighting.fresh = true;
+  else level.reset();
   projectiles.clear();
   flames.clear();
   arrows.clear();
@@ -576,9 +578,19 @@ const RATTLE: [SoundKind, number, number][][] = [
   [['loose', BEAT.out, 0.11], ['touch', BEAT.back - 0.035, 0], ['tank', BEAT.click, 0.034], ['clipTouch', BEAT.pull, 0]],
 ];
 RATTLE[BOW_SLOT] = [['touch', 0.45, 0], ['clipTouch', 0.95, 0]]; // arrows out of the quiver, and one on the string
+RATTLE[SPAS_SLOT] = [['shell', 0.97, 0.07]];
+/** Shoots what one shot of a gun is: a bullet, or all pellets of a shotgun. These fly on past the crosshair. */
+function shoot(spec: GunSpec, from: THREE.Vector3, to: THREE.Vector3, local: boolean, spread: number, extra: number) {
+  for (let n = spec.pellets ?? 1; n > 0; n--) projectiles.fire(spec, from, to, local, spec.pellets && !local ? spec.spreadDeg : spread, spec.pellets ? spec.range : extra);
+}
+const BANG = (s: GunSpec): SoundKind => (s.pellets ? 'shotgun' : s.small ? 'pistol' : 'rifle');
 /** Its empty magazines fall to the ground, and the weapon is heard while it is loaded. */
 function loads(ch: Character, v: THREE.Vector2) {
   ch.onDrop = (at) => effects.magazine(at, v.x, v.y, ch.weapon === 2, ch.weapon === 3);
+  ch.onRack = (home) => {
+    heard(home ? 'shut' : 'pull', ch.root.position, { size: 1.1 });
+    if (!home) effects.cartridge(ch.port(), ch.yaw, v.x, v.y, true, true);
+  };
   ch.onReload = (from, to) => {
     for (const [kind, at, early] of RATTLE[ch.weapon] ?? RATTLE[0]) {
       const start = Math.max(0.001, at - early / specOf(ch).reloadTime);
@@ -709,16 +721,17 @@ net.onMessage = (m: NetMsg) => {
         remotes.get(m.from)?.ch.loosed();
         break;
       }
-      projectiles.fire(spec, o, e, false, 0, m.x ?? 0);
+      shoot(spec, o, e, false, 0, m.x ?? 0);
       effects.muzzle(o, e.clone().sub(o).normalize(), spec.flash);
       gunSmoke.shot(m.from, o, e.clone().sub(o).normalize(), !spec.small);
       if (spec.small && !level.waterAt(o)) effects.fireball(o, e.clone().sub(o).normalize(), CONFIG.effects.smoke.ball / 100);
-      heard(spec.small ? 'pistol' : 'rifle', o, { size: spec.size, who: `p${m.from}` });
+      heard(BANG(spec), o, { size: spec.size, who: `p${m.from}` });
       const r = remotes.get(m.from);
       if (r) {
         r.ch.kick = 1;
         r.ch.recoil = spec.recoil;
-        effects.cartridge(r.ch.port(), r.ch.yaw, r.v.x, r.v.y, !!spec.small);
+        if (spec.pellets) r.ch.rack();
+        else effects.cartridge(r.ch.port(), r.ch.yaw, r.v.x, r.v.y, !!spec.small);
       }
       break;
     }
@@ -1620,7 +1633,7 @@ function seen(b: Bar): boolean {
 }
 function updateHud(dt: number) {
   const g = guns[slot];
-  hud.ammo.textContent = g.reloading ? '··' : g.spec.flame ? (g.ammo / PUFFS).toFixed(1) : String(g.ammo);
+  hud.ammo.textContent = g.reloading && !g.spec.pellets ? '··' : g.spec.flame ? (g.ammo / PUFFS).toFixed(1) : String(g.ammo);
   hud.reload.classList.toggle('reloading', g.reloading);
   hud.reload.style.width = `${(g.reloading ? 1 - g.reloadLeft / g.spec.reloadTime : g.spec.bow && bowPull ? bowPull : g.ammo / g.spec.magazine) * 100}%`;
   hud.nade.classList.toggle('cooling', nadeCooldown > 0);
@@ -1864,11 +1877,12 @@ function draw() {
     for (let i = 0; i < shots; i++) flamePuff(muzzle, mark);
     if (shots) lastShot = performance.now();
   } else for (let i = 0; i < shots; i++) {
-    projectiles.fire(gun.spec, muzzle, mark, true, spread, extra);
+    shoot(gun.spec, muzzle, mark, true, gun.spec.pellets ? own * (1 - player.sights / 3) : spread, extra);
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
-    effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, !!gun.spec.small);
+    if (gun.spec.pellets) player.rack(); // the case comes out with the pump
+    else effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, !!gun.spec.small);
     gunSmoke.shot(-1, muzzle, mark.clone().sub(muzzle).normalize(), !gun.spec.small);
-    sound.play(gun.spec.small ? 'pistol' : 'rifle', { size: gun.spec.size, wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
+    sound.play(BANG(gun.spec), { size: gun.spec.size, wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
   }
   if (shots && !gun.spec.flame) {
     lastShot = performance.now();
@@ -2002,10 +2016,10 @@ function draw() {
   sound.background(level.weather, acoustics.at(pos).inside, inWater(pos));
   hearFires();
   quietStrings();
-  // one's own is always there, so that nothing has to be prepared when it is turned on
-  const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id)).filter((b) => b.power > 0)];
+  // all are always there, so that nothing has to be prepared when one is turned on; the same goes for lamps that rules may turn on
+  const torches = [player.torchLight(-1, torchReach, torchRoof), ...[...remotes].map(([id, r]) => r.ch.torchLight(-1 - id))];
   sunOnGrass(light);
-  lighting.update(dt, light, [...torches, ...(demo ? softBoxes : softBoxes.filter((b) => b.power > 0)), ...lamps, ...fires.lights], level.panels, camFocus, shadowReach);
+  lighting.update(dt, light, [...torches, ...(demo || level.data.rules.length ? softBoxes : softBoxes.filter((b) => b.power > 0)), ...lamps, ...fires.lights], level.panels, camFocus, shadowReach);
   level.scenery.shadeGrass(lighting.beam(camFocus), MINE.grass * LOOK.grass);
   lighting.clearView(dt, camera.position, new THREE.Vector3(pos.x, pos.y + 0.9, pos.z));
 

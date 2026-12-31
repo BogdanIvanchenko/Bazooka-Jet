@@ -17,6 +17,8 @@ export interface GunSpec {
   tracerWidth: number;
   /** A flamethrower: `magazine` counts its puffs, `rpm` how many there are in a minute. It shoots no bullets, see flame.ts. */
   flame?: boolean;
+  /** A shotgun: so many pellets fly at each shot, each with `damage`. Its shells are loaded one by one, `reloadTime` is for one of them. */
+  pellets?: number;
   /** A bow: the arrows are in arrows.ts, and `magazine` is what its quiver holds. */
   bow?: boolean;
   /** Its name on the button, where there is little room. */
@@ -85,8 +87,16 @@ const bowSpec = () => {
 export const ARCHERY: GunSpec[] = [{ name: 'Bow · standard arrows', ...BOWS, ...bowSpec()[0] }, { name: 'Bow · explosive arrows', ...BOWS, ...bowSpec()[1] }];
 export const BOW_SLOT = 7;
 
+const spasSpec = () => {
+  const c = CONFIG.weapons.spas;
+  return { ...fromConfig(c), pellets: c.pellets };
+};
+/** The shotgun. */
+export const SPAS12: GunSpec = { name: 'SPAS-12', tag: 'SPAS', ...spasSpec(), tracer: 0xffd9a0, tracerWidth: 0.022, size: 1, flash: 1.9 };
+export const SPAS_SLOT = 8;
+
 /** Weapon slots: index i is bound to key i+1. The models in body.ts and arms.ts have the same order. */
-export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0]];
+export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0], SPAS12];
 
 export const BULLET_SPEED = 110; // m/s
 
@@ -98,6 +108,7 @@ onConfig(() => {
   Object.assign(PISTOL, fromConfig(pistol));
   Object.assign(FLAMER, flameSpec());
   for (const key of Object.keys(ARMS) as RifleKey[]) Object.assign(ARMS[key], rifleSpec(key));
+  Object.assign(SPAS12, spasSpec());
   bowSpec().forEach((s, i) => Object.assign(ARCHERY[i], s));
   const near = g.near, mid = Math.max(near, g.mid), less = Math.min(g.damage, g.damage2);
   const ranges = [{ r: near, damage: g.damage }, { r: mid, damage: less }, { r: Math.max(mid, g.far), damage: Math.min(less, g.damage3) }];
@@ -141,6 +152,8 @@ export class Gun {
   ammo: number;
   reloadLeft = 0;
   private cooldown = 0;
+  private held = false; // the trigger, since the last frame
+  private wants = false; // to load as soon as the pump is done
 
   constructor(readonly spec: GunSpec) {
     this.ammo = spec.magazine;
@@ -151,23 +164,32 @@ export class Gun {
   }
 
   reload() {
-    if (!this.reloading && this.ammo < this.spec.magazine) this.reloadLeft = this.spec.reloadTime;
+    if (this.spec.pellets && this.cooldown > 0) this.wants = true;
+    else if (!this.reloading && this.ammo < this.spec.magazine) this.reloadLeft = this.spec.reloadTime;
   }
 
   /** Full magazine, ready to fire. */
   refill() {
     this.ammo = this.spec.magazine;
     this.reloadLeft = this.cooldown = 0;
+    this.wants = false;
   }
 
   /** Put away: an unfinished reload is lost. */
   holster() {
     this.reloadLeft = 0;
+    this.wants = false;
   }
 
   /** Advances timers; returns how many rounds to fire this frame. */
   update(dt: number, trigger: boolean): number {
-    if (this.reloadLeft > 0) {
+    const shells = !!this.spec.pellets, pressed = trigger && !this.held;
+    this.held = trigger;
+    if (shells && pressed && this.ammo > 0) this.holster(); // it can shoot with what is loaded so far
+    if (shells && this.reloadLeft > 0) {
+      this.reloadLeft -= dt;
+      if (this.reloadLeft <= 0) this.reloadLeft = ++this.ammo < this.spec.magazine ? Math.max(0.001, this.reloadLeft + this.spec.reloadTime) : 0;
+    } else if (this.reloadLeft > 0) {
       this.reloadLeft -= dt;
       if (this.reloadLeft <= 0) {
         this.reloadLeft = 0;
@@ -183,7 +205,10 @@ export class Gun {
       shots++;
     }
     if (!trigger && this.cooldown < 0) this.cooldown = 0;
-    if (this.ammo === 0 && !this.reloading) this.reload(); // auto-reload on empty
+    if ((this.ammo === 0 || this.wants) && !this.reloading && (!shells || this.cooldown <= 0)) { // by itself once it is empty
+      this.wants = false;
+      this.reload();
+    }
     return shots;
   }
 }

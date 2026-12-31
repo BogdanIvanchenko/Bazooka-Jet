@@ -488,6 +488,11 @@ export class Lighting {
   get pools() {
     return `${this.slots.length} ${this.lanternSlots.length}`;
   }
+  /**
+   * Another level: there may be fewer lights with shadows from now on. In the middle of one their number never goes down, as all
+   * shaders would have to be made again, which takes seconds. Those without a lamp cost next to nothing.
+   */
+  fresh = true;
   private shown: PlacedBox[] = [];
   private readonly bodies = new THREE.Group();
   private readonly right = new THREE.Vector3();
@@ -569,6 +574,7 @@ export class Lighting {
       ...this.assign(dt, now.filter((b) => b.lantern && !b.plain), focus, this.lanternSlots, LANTERN_POOL, SHADOW_BOXES),
       ...now.filter((b) => b.plain),
     ]);
+    this.fresh = false;
     for (const b of now) if (b.power > 0) lampMap.add([...this.numbers(b, 0).v, ...forAir(b)], !rest.has(b), !!b.beam);
     const X = new THREE.Vector3();
     for (const { at, out, half, light: c, reach: far } of panels) {
@@ -617,7 +623,7 @@ export class Lighting {
 
   /** Gives the slots, from number `base` on, to the nearest of these. Returns those left without. */
   private assign(dt: number, boxes: PlacedBox[], focus: THREE.Vector3, slots: Slot[], sizes: number[], base: number): PlacedBox[] {
-    const pool = sizes.find((n) => n >= Math.min(sizes[sizes.length - 1], boxes.length))!;
+    const need = sizes.find((n) => n >= Math.min(sizes[sizes.length - 1], boxes.length))!, pool = this.fresh ? need : Math.max(need, slots.length);
     while (slots.length > pool) {
       const { light } = slots.pop()!;
       this.scene.remove(light);

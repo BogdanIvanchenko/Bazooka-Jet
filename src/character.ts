@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ARMS, ARM_MAGAZINES, BIPOD, bipodGeometry } from './arms';
 import { ARROWS, BOW, camGeometry, limbGeometry, quiverGeometry } from './bow';
+import { SPAS, foreEndGeometry, shellGeometry } from './spas';
 import { ARM_WAY, BONES, GEAR, LENGTH, MAGAZINES, REST, SIDE_GRIP, WEAPONS, bodyGeometry, emberGeometry, lampGeometry, pipeGeometry, type BoneName } from './body';
 import { CONFIG, ROLES } from './config';
 import { climbPose, type Climb, type ClimbPose } from './climb';
@@ -100,7 +101,10 @@ const HOLD = [
   { at: new THREE.Vector3(-0.115, 0.3, 0.31), left: new THREE.Vector3(0.025, -0.055, 0.155), tip: 0.48, turn: 0.3 },
   // the bow is the other way round: the left hand holds it, the right one draws the string. This is how it is fully drawn
   { at: new THREE.Vector3(-0.085, 0.44, 0.07), left: new THREE.Vector3(0.005, -0.06, BOW.grip - 0.06), tip: 0.74, turn: 1 },
+  { at: new THREE.Vector3(-0.115, 0.3, 0.23), left: new THREE.Vector3(0.012, -0.055, 0.335), tip: SPAS.tip, turn: 0.45 }, // the left hand is on the pump
 ];
+/** Working the pump, as shares of the time between two shots (at most `most` seconds): it starts, is back, stays, and is in front again. */
+const RACK = { start: 0.24, back: 0.42, stay: 0.5, shut: 0.7, most: 0.8 };
 /** The bow: how the left shoulder comes forward and where it is held before it is drawn; carried in the left hand in a sprint: where, seen from the chest, and how it is turned; and where the arrows are, seen from the hips. */
 const ARCHER = { turn: 0.55, low: new THREE.Vector3(0.02, -0.11, -0.03), carry: new THREE.Vector3(0.36, -0.02, 0.2), tilt: new THREE.Euler(0.45, 0.05, -0.16), quiver: new THREE.Vector3(-0.225, 0.02, -0.06), reach: 0.17 };
 /** Sprinting, the right arm is raised: the elbow stays close to the body, the forearm points up, and the weapon stands on it as if it went on. Directions: of the upper arm, seen from the chest, and where the top of the weapon points. It lies in the hand as it does while aiming and is only raised with it, not turned: so its magazine points ahead. */
@@ -126,7 +130,7 @@ const GRIP = new THREE.Vector3(0, -0.05, 0);
 const AIM = { down: 1.5, up: 1.3, aside: 0.8, quick: 60, snap: 8, chest: 0.32, head: 0.65, stretch: 0.14, pull: 0.4, barrel: new THREE.Vector3(0, 0.05, 0) };
 /** Looking down the sights, the weapon comes up to the eye: how far to the left, up and ahead. The head comes down to it, radians. */
 const SIGHTS = [{ aside: 0.03, up: 0.225, ahead: 0.09, nod: 0.28 }, { aside: 0.01, up: 0.29, ahead: 0.03, nod: 0.1 }, { aside: 0.03, up: 0.2, ahead: 0.09, nod: 0.28 },
-  { aside: 0.035, up: 0.23, ahead: 0.06, nod: 0.28 }, { aside: 0.03, up: 0.225, ahead: 0.08, nod: 0.28 }, { aside: 0.03, up: 0.215, ahead: 0.08, nod: 0.26 }, { aside: 0.03, up: 0.16, ahead: 0.05, nod: 0.26 }, { aside: 0.015, up: 0.045, ahead: 0, nod: 0.12 }];
+  { aside: 0.035, up: 0.23, ahead: 0.06, nod: 0.28 }, { aside: 0.03, up: 0.225, ahead: 0.08, nod: 0.28 }, { aside: 0.03, up: 0.215, ahead: 0.08, nod: 0.26 }, { aside: 0.03, up: 0.16, ahead: 0.05, nod: 0.26 }, { aside: 0.015, up: 0.045, ahead: 0, nod: 0.12 }, { aside: 0.03, up: 0.19, ahead: 0.06, nod: 0.26 }];
 /** Reloading: where the left hand takes the magazine, and what it pulls back at the end (from, to), measured from the weapon. */
 const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.13), bolt: [new THREE.Vector3(0.05, 0.08, 0.06), new THREE.Vector3(0.06, 0.08, -0.12)] },
@@ -137,6 +141,7 @@ const RELOAD = [
   { mag: new THREE.Vector3(0.01, -0.15, 0.11), bolt: [new THREE.Vector3(0.035, 0.09, -0.06), new THREE.Vector3(0.035, 0.09, -0.15)] },
   { mag: new THREE.Vector3(0.01, -0.14, -0.17), bolt: [new THREE.Vector3(0.055, 0.07, 0.12), new THREE.Vector3(0.055, 0.07, 0.01)] },
   { mag: new THREE.Vector3(), bolt: [new THREE.Vector3(), new THREE.Vector3()] }, // the bow has none of that
+  { mag: new THREE.Vector3(), bolt: [new THREE.Vector3(), new THREE.Vector3()] }, // nor has the shotgun: shell by shell
 ];
 /** When, as a share of the reload: hand at the magazine, it is out, a new one is in hand, at the weapon, it clicks in, hand at the bolt, bolt pulled, let go. */
 export const BEAT = { grab: 0.13, out: 0.24, belt: 0.42, back: 0.6, click: 0.68, bolt: 0.79, pull: 0.88 };
@@ -152,11 +157,12 @@ const SLUNG = [
   { at: new THREE.Vector3(-0.1, 0.14, -0.21), turn: new THREE.Euler(-1.15, 0.0, 0.5, 'ZXY') },
   { at: new THREE.Vector3(-0.06, 0.22, -0.21), turn: new THREE.Euler(-1.15, 0.0, 0.5, 'ZXY') },
   { at: new THREE.Vector3(-0.44, -0.12, -0.23), turn: new THREE.Euler(0, Math.PI / 2, 0.5, 'ZXY') }, // flat on the back
+  { at: new THREE.Vector3(-0.1, 0.12, -0.23), turn: new THREE.Euler(-1.15, 0.0, 0.5, 'ZXY') },
 ];
 /** The flashlight on each: how high it is, and how far behind the front end of the barrel. */
-const LAMP = [[-0.01, 0.14], [0, 0.01], [-0.052, 0.2], [-0.034, 0.3], [0.002, 0.16], [0.0, 0.16], [0.0, 0.1], [-0.095, -0.03]];
+const LAMP = [[-0.01, 0.14], [0, 0.01], [-0.052, 0.2], [-0.034, 0.3], [0.002, 0.16], [0.0, 0.16], [0.0, 0.1], [-0.095, -0.03], [-0.03, 0.13]];
 /** Where the cartridge cases come out, on the right side. */
-const PORT = [[0.06, 0.04], [0.06, 0.06], [0.06, 0.04], [0.05, 0.04], [0.07, 0.07], [0.06, 0.08], [0.06, -0.15], [0.05, 0.43]];
+const PORT = [[0.06, 0.04], [0.06, 0.06], [0.06, 0.04], [0.05, 0.04], [0.07, 0.07], [0.06, 0.08], [0.06, -0.15], [0.05, 0.43], [0.055, 0.165]];
 /** What someone who stands around does, one after the other: looks around, takes aim, checks the magazine. Seconds each takes, and the calm after it. */
 const IDLE = { time: [7, 6.5, 6], calm: 1.5 };
 /** Goes smoothly from one [second, value] to the next. */
@@ -184,6 +190,13 @@ export class Character {
   pull = 0;
   private drawn = 0;
   nocking = 0;
+  /** The shotgun: its pump and the shell in the hand; seconds since its last shot; and how far the left hand has gone to load, 0–1. */
+  private readonly pump: THREE.Mesh;
+  private readonly shell: THREE.Mesh;
+  private racked = Infinity;
+  private loadK = 0;
+  /** The pump goes back and throws out the case, or it is in front again. */
+  onRack: ((home: boolean) => void) | null = null;
   /** Which arrows it uses: 0 ordinary, 1 explosive; and if there are any left. */
   arrow: 0 | 1 = 0;
   stocked = true;
@@ -311,6 +324,8 @@ export class Character {
       string: [0, 1].map(() => mesh(new THREE.BoxGeometry(0.006, 0.006, 1).translate(0, 0, 0.5), new THREE.MeshLambertMaterial({ color: 0xd8d2b8 }), this.guns[7])),
       arrows: ARROWS.map((g) => mesh(g(), painted, this.guns[7])),
     };
+    this.pump = mesh(foreEndGeometry(), painted, this.guns[8]);
+    this.shell = mesh(shellGeometry(), painted, this.guns[8]);
     mesh(pipeGeometry(), (this.hotPipe = paint(0xffffff)), this.guns[2]);
     mesh(lampGeometry(), dark, this.lamp);
     const glass = new THREE.Mesh(new THREE.CircleGeometry(0.03, 12), this.lens);
@@ -327,6 +342,18 @@ export class Character {
   /** The pistol: small, and held out in front. */
   private get small() {
     return this.weapon === 1;
+  }
+  private get shells() {
+    return this.weapon === 8;
+  }
+  /** The shotgun was fired: now the pump is worked. */
+  rack() {
+    this.racked = 0;
+  }
+  /** Share of that work that is done, and how far the pump is back, 0–1. */
+  private get racking(): [number, number] {
+    const t = this.racked / Math.min(RACK.most, 60 / CONFIG.weapons.spas.rpm);
+    return [t, smooth((t - RACK.start) / (RACK.back - RACK.start)) * (1 - smooth((t - RACK.stay) / (RACK.shut - RACK.stay)))];
   }
   private get archer() {
     return this.weapon === 7;
@@ -346,7 +373,8 @@ export class Character {
     if (i !== this.weapon) this.draw = 1;
     this.weapon = i;
     this.reload = null;
-    this.pull = this.drawn = this.nocking = 0;
+    this.pull = this.drawn = this.nocking = this.loadK = 0;
+    this.racked = Infinity;
     this.bow.quiver.visible = this.archer;
     this.guns.forEach((g, j) => (g.visible = i === j));
     this.lamp.position.set(0, LAMP[i][0], HOLD[i].tip - LAMP[i][1]);
@@ -590,8 +618,15 @@ export class Character {
     };
     // to shoot or reload, the weapon comes down at once
     this.shot = this.kick >= 1 ? 0 : this.shot + dt;
-    const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35);
+    const carry = !!c || (!!p.dip && !p.dip.dive && p.dip.s < 1.2) || (p.sprint && p.moving && v > 2 && !p.low && !p.fire && this.reload === null && this.shot > 0.35 && !(this.shells && this.racking[0] < RACK.shut));
     this.carryK = ease(this.carryK, carry ? 1 : 0, c ? 16 : carry ? 9 : p.fire || this.shot < 0.35 ? 30 : 11);
+    if (this.shells) {
+      const [t] = this.racking;
+      this.racked += dt;
+      const [now] = this.racking;
+      for (const [at, home] of [[RACK.start + 0.06, false], [RACK.shut - 0.05, true]] as const) if (t < at && now >= at) this.onRack?.(home);
+      this.loadK = clamp(this.loadK + (this.reload === null ? -dt : dt) / 0.2, 0, 1);
+    }
     if (this.archer) {
       this.drawn += (this.pull - this.drawn) * (1 - Math.exp(-(this.pull < this.drawn ? 90 : 30) * dt));
       this.nocking = this.reload === null ? Math.max(0, this.nocking - dt / CONFIG.weapons.bow.nock) : 0;
@@ -623,7 +658,7 @@ export class Character {
     this.pose({ ...q, hips: q.hips - dip * 0.24 - sights * 0.025, lean: q.lean + dip * 0.3 + sights * 0.07 + breath * 0.008 - this.kick * this.recoil * 0.09 }, u, breath, dt);
     this.follow(dt);
     const r = this.reload;
-    if (r !== null && !this.archer && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
+    if (r !== null && !this.archer && !this.shells && this.was !== null && this.was < BEAT.out && r >= BEAT.out) this.onDrop?.(this.onGun(RELOAD[this.weapon].mag.clone().setY(-0.1)));
     if (r !== null) this.onReload?.(this.was ?? r, r);
     this.was = r;
   }
@@ -686,14 +721,14 @@ export class Character {
     const see = act(0, [0, 0], [1.1, 0.95], [2.5, 1.05], [3.7, -0.85], [5.6, -1], [7, 0]), nod = act(0, [0, 0], [1.6, -0.12], [3, 0.06], [4.8, -0.12], [7, 0]), rest = act(0, [0, 0], [1, 1], [5.9, 1], [7, 0]);
     const sight = act(1, [0, 0], [1.1, 1], [5.4, 1], [6.5, 0]), scan = act(1, [0, 0], [1.1, 0], [2.4, 0.16], [4.2, -0.16], [5.6, 0], [6.5, 0]);
     const eyed = this.sights * (1 - 0.8 * lie), cheek = Math.max(sight, eyed, 0.6 * taut); // on the weapon
-    const check = archer ? 0 : act(2, [0, 0], [0.7, 1], [5.2, 1], [6, 0]), eye = archer ? 0 : act(2, [0, 0], [0.7, 0.45], [1.3, 0.5], [1.9, 1], [3.9, 1], [4.6, 0.6], [6, 0]);
+    const shells = this.shells, check = archer || shells ? 0 : act(2, [0, 0], [0.7, 1], [5.2, 1], [6, 0]), eye = archer || shells ? 0 : act(2, [0, 0], [0.7, 0.45], [1.3, 0.5], [1.9, 1], [3.9, 1], [4.6, 0.6], [6, 0]);
     // thrown down or diving, all of the body turns, not only its upper half
     const does = this.stunt, much = does ? this.stuntK : 0, straight = does ? does.straight * much * (1 - lie) : 0, pitch = straight * q.lean;
     b.hips.position.set(0.014 * rock, q.hips, q.back);
     b.hips.quaternion.setFromEuler(new THREE.Euler(q.lean * mix(mix(0.3, 1.2, lie), 1, straight), this.hipTurn - swing * wz + 0.16 * crawls, m * 0.04 * Math.sin(TURN * u) + 0.012 * rock, 'YXZ'));
     const from = (o: THREE.Object3D, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(o.quaternion).add(o.position);
     b.chest.position.copy(from(b.hips, 0, REST.chest[1] - REST.hips[1], 0));
-    const r = archer ? 1 : this.reload ?? 1, busy = smooth(r / 0.12) * smooth((1 - r) / 0.12); // how far the weapon is turned for a reload
+    const r = archer || shells ? 1 : this.reload ?? 1, busy = shells ? 0.7 * smooth(this.loadK) : smooth(r / 0.12) * smooth((1 - r) / 0.12); // how far the weapon is turned for a reload
     // it bends down or back a little to aim low or high
     const eyes = this.view.up * (1 - carry) * (1 - off) * (1 - straight), bow = AIM.chest * eyes * (1 - lie);
     const [aside, over] = this.reel.at.clone().multiplyScalar(1 - 0.85 * straight), lean = this.haul.y + over * (1 - 0.7 * lie) - bow + mix(q.lean > 0 ? q.lean * (ahead < 0 ? ahead * 0.35 : ahead) : q.lean, q.lean, Math.max(lie, straight));
@@ -771,7 +806,20 @@ export class Character {
     // the left hand: old magazine out, a new one from the belt, in with it, bolt back
     const left = hold.left.clone(), { mag, bolt: [b0, b1] } = RELOAD[this.weapon], inside = r < out - 0.06 || r >= click;
     let grip = 0; // height of the magazine that is moved, seen from its place
-    if (this.reload !== null && !archer) {
+    this.shell.visible = false;
+    if (shells) {
+      const [, back] = this.racking, r = this.reload ?? 1, k = smooth(this.loadK);
+      this.pump.position.z = -SPAS.travel * back;
+      left.z -= SPAS.travel * back;
+      if (k > 0) { // from the belt to the slot below, again and again
+        const [px, py, pz] = SPAS.port, belt = BELT.clone().applyQuaternion(b.hips.quaternion).add(b.hips.position).applyMatrix4(this.gun.matrix.clone().invert());
+        const slot = new THREE.Vector3(px + 0.02, py - 0.075, pz - 0.1), pushed = slot.clone().add(new THREE.Vector3(0, 0.02, 0.035));
+        const at = r < 0.42 ? pushed.lerp(belt, smooth(r / 0.42)) : r < 0.82 ? belt.lerp(slot, smooth((r - 0.42) / 0.4)) : slot.lerp(pushed, smooth((r - 0.82) / 0.16));
+        left.lerp(at, k);
+        this.shell.visible = this.reload !== null && r > 0.42 && r < 0.97;
+        this.shell.position.copy(left).add(new THREE.Vector3(-0.02, 0.055, 0.085));
+      }
+    } else if (this.reload !== null && !archer) {
       const drawn = mag.clone().add(new THREE.Vector3(0.02, -0.12, 0)), pouch = BELT.clone().applyQuaternion(b.hips.quaternion).add(b.hips.position).applyMatrix4(this.gun.matrix.clone().invert());
       const way: [number, THREE.Vector3][] = [[0, left.clone()], [grab, mag], [out - 0.06, mag], [out, drawn], [belt, pouch], [back, drawn], [click, mag], [bolt, b0], [pull, b1], [1, left.clone()]];
       const n = Math.max(1, way.findIndex(([t]) => t >= r)), [t0, from] = way[n - 1], [t1, to] = way[n];

@@ -21,9 +21,11 @@ export interface RoleConfig { name: string; hp: number; armor: number; walk: num
 export interface FlameConfig { damage: number; range: number; width: number; fuel: number; reload: number; after: number; burn: number; holes: number; color1: string; color2: string; at2: number; color3: string; at3: number; color4: string; bright: number; size: number; amount: number; speed: number; light: number; smoke: number; sparks: number; hot: number; cool: number }
 /** Of the bow and its ordinary arrows. */
 export interface BowConfig { damage: number; draw: number; nock: number; speed: number; drop: number; accuracy: number; hole: number; quiver: number; reload: number; stay: number; color: string }
+/** Of the shotgun: `damage` is that of one pellet, `reload` is for one shell. */
+export interface ShotgunConfig extends GunConfig { pellets: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
+  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
@@ -113,6 +115,16 @@ export const SECTIONS: SectionDef[] = [
       num('holes', 'Burns wood away', 100, 0, 300, 10, '%', 'How quickly leaves, trunks and wooden walls burn away. Stone, metal and the ground never do. At 0 nothing does'),
       num('fuel', 'Fuel', 6, 0.5, 60, 0.5, 's', 'How long it can burn with full tanks'),
       num('reload', 'Reload time', 2.5, 0.1, 10, 0.1, 's', 'Changing the tank'),
+    ] },
+    { key: 'spas', label: 'SPAS-12', note: 'A pump-action shotgun. Its shells are loaded one by one, and it can shoot before all of them are in.', fields: [
+      num('pellets', 'Pellets', 9, 1, 24, 1, 'per shot', 'So many fly at once. With very many, a slow computer may stutter at each shot'),
+      num('damage', 'Damage', 14, 1, 500, 1, 'HP', 'Of one pellet. Stronger ones also break bigger holes'),
+      num('rpm', 'Fire rate', 80, 30, 400, 5, '/min', 'Shots per minute while the mouse button is held. The pump is worked in between'),
+      num('range', 'Range', 28, 5, 100, 1, 'm', 'Pellets end here'),
+      num('accuracy', 'Accuracy', 70, 0, 100, 1, '%', '100: all pellets go to the same place. 0: they spread up to 10° to each side. Aiming down the sights brings them a third closer together'),
+      num('recoil', 'Recoil strength', 95, 0, 100, 1, '%', 'How hard each shot throws the weapon and the camera back. It is only for the eye'),
+      num('magazine', 'Shells', 8, 1, 50, 1, 'shells'),
+      num('reload', 'Loading one shell', 0.5, 0.1, 5, 0.05, 's', 'Shorter is faster'),
     ] },
     { key: 'bow', label: 'Bow and standard arrows', note: 'Hold the left mouse button to draw the string, let go to shoot. The middle mouse button changes between standard and explosive arrows.', fields: [
       num('damage', 'Damage', 100, 1, 1000, 5, 'HP', 'Of a standard arrow with the string fully drawn. Half drawn it does half as much'),

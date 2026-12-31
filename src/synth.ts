@@ -107,6 +107,27 @@ function pistol(): Wave[] {
   return finish([out], 1.3, 0.2);
 }
 
+/** A shotgun: one heavy, dull bang, wider and longer than that of a rifle, and a rough rumble that rolls away. */
+function shotgun(): Wave[] {
+  const out = wave(1.3), hold = rnd(0.03, 0.038), stir = [rough(1.3, 75, 0.6), rough(1.3, 130, 0.5), rough(1.3, 210, 0.35), rough(1.3, 14, 0.5)];
+  const roar = (t: number) => min(1, t / 0.0005) * (t < hold ? 1 : exp(-(t - hold) / 0.06));
+  const roll = (t: number) => stir[3](t) * min(1, t / 0.06) * (0.34 * exp(-t / 0.13) + 0.07 * exp(-t / 0.3));
+  blast(out, 1.7, 0.0032);
+  noise(out, (t) => 1.7 * min(1, t / 0.002) * exp(-t / 0.032), () => 130, 38); // the push
+  noise(out, (t) => 1.15 * stir[0](t) * (roar(t) + roll(t)), (t) => 620 * exp(-t / 0.3) + 160, 90);
+  noise(out, (t) => 0.95 * stir[1](t) * (roar(t) + 0.8 * roll(t)), (t) => 2100 * exp(-t / 0.2) + 400, 450);
+  noise(out, (t) => 0.6 * stir[2](t) * roar(t) * exp(-t / 0.035), () => 9000, 2200);
+  return finish([out], 1.8, 0.25);
+}
+/** A shell is pushed into the tube: it touches, slides against the spring, and the catch snaps behind it. */
+function shellIn(): Wave[] {
+  const out = wave(0.24), main = 0.07;
+  clank(out, 0.001, [-66, -52, -36, -34, -30, -30, -34, -40, -44, -48], 0.003, 0.14, 0.016);
+  scrape(out, 0.012, 0.055, (t) => 0.03 * min(1, t / 0.01), 700, 5000);
+  clank(out, main, [-60, -46, -32, -28, -23, -20, -21, -24, -28, -34], 0.0036, 0.16, 0.02);
+  return finish([out], 1);
+}
+
 function explosion(): Wave[] {
   const core = wave(3.4);
   blast(core, 1.7, 0.007);
@@ -799,6 +820,8 @@ export const KINDS = {
   pistol: { n: 1, make: pistol, level: 0.62, near: 13, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
   grenade: { n: 1, make: explosion, level: 1.3, near: 22, out: 0.18, in: 0.5 }, // only until its recording is there, see sound.ts
+  shotgun: { n: 5, make: shotgun, level: 0.8, near: 17, out: 0.26, in: 0.65 },
+  shell: { n: 5, make: shellIn, level: 0.2, near: 4, out: 0.04, in: 0.4 },
   bow: { n: 5, make: bowShot, level: 0.3, near: 7, out: 0.06, in: 0.4 },
   string: { n: 0, make: () => [], level: 1.3, near: 4, out: 0.02, in: 0.25 }, // it is drawn: a recording, see sound.ts
   arrow: { n: 6, make: arrowIn, level: 0.26, near: 8, out: 0.08, in: 0.4 },

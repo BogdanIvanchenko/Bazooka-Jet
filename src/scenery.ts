@@ -23,9 +23,30 @@ import { crew } from './pool';
 import { CraftBlock, CraftPart, CraftPiece, Fragile, HousePiece, MoverPiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
+import { vehicleReach } from './vehicles';
 import type { Steer } from './moves';
 import { hash3, type RemovedVoxel } from './voxel';
 import { Span, type Loose } from './wires';
+
+/** Is something r metres around a place in the way? */
+type InWay = (x: number, z: number, r: number) => boolean;
+/** Things that are in the way of others, by where they are, so that only those close by are asked. */
+class Crowd {
+  private readonly tiles = new Map<number, InWay[]>();
+  /** Something that reaches `rx` and `rz` metres from a place. */
+  add(x: number, z: number, rx: number, rz: number, is: InWay) {
+    for (let b = Math.floor((z - rz) / TILE); b <= Math.floor((z + rz) / TILE); b++) for (let a = Math.floor((x - rx) / TILE); a <= Math.floor((x + rx) / TILE); a++) {
+      const k = a + 4096 * b, list = this.tiles.get(k);
+      if (list) list.push(is);
+      else this.tiles.set(k, [is]);
+    }
+  }
+  hit(x: number, z: number, r: number): boolean {
+    const e = r * 1.5; // turned boxes reach further at their corners
+    for (let b = Math.floor((z - e) / TILE); b <= Math.floor((z + e) / TILE); b++) for (let a = Math.floor((x - e) / TILE); a <= Math.floor((x + e) / TILE); a++) if (this.tiles.get(a + 4096 * b)?.some((is) => is(x, z, r))) return true;
+    return false;
+  }
+}
 
 /** What the scenery is made from, and what it keeps clear of. */
 export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'models' | 'crafts' | 'objectRes' | 'water'> & {
@@ -292,6 +313,7 @@ export class Scenery {
   private readonly reaches = [Infinity, -Infinity, Infinity, -Infinity]; // of the tiles with pieces, x and z
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly fields: THREE.InstancedMesh[] = []; // of grass
+  private paved = new Set<THREE.BufferGeometry>(); // meshes of roads that are kept for the next time
   private readonly motion = new GrassMotion();
   private reach = 0; // of characters in the grass, the longest
   private sea = -Infinity; // level of the water, which grass doesn't grow in
@@ -333,11 +355,16 @@ export class Scenery {
           else this.tiles.set(k, [p]);
         }
     };
-    for (const p of terrain.road?.pieces() ?? []) {
-      this.show(p, p.geometry());
-      p.mesh!.userData.own = true;
-      put(p);
+    // the editor builds this again and again, mostly with the same roads
+    const keep = d.drawTrees === false, paved = new Set<THREE.BufferGeometry>();
+    for (const { piece, geo } of terrain.road?.pieces(keep) ?? []) {
+      this.show(piece, geo);
+      if (keep) paved.add(geo);
+      else piece.mesh!.userData.own = true;
+      put(piece);
     }
+    for (const g of this.paved) if (!paved.has(g)) g.dispose();
+    this.paved = paved;
     const along = d.lines.map((l) => ({ t: d.designs[l.design].t / 2, pts: lineCurve(l, 0.4) }));
     along.forEach(({ pts }, i) => {
       this.wanted.wall += pts.length * 0.4;
@@ -436,17 +463,27 @@ export class Scenery {
         last = { piece, ends };
       }
     });
-    const clear = [...d.vehicles.map(clearOfVehicle), ...d.crafts.map((s) => clearOfCraft(models.get(s.model)!, s))];
+    // what things have to keep clear of, by where it is: there may be thousands of both
+    const crowd = new Crowd(), { road } = terrain;
+    const round = (x: number, z: number, wide: number) => crowd.add(x, z, wide, wide, (a, b, r) => Math.hypot(a - x, b - z) < wide + r);
+    for (const w of d.walls) crowd.add(w.x, w.z, w.sx / 2, w.sz / 2, (x, z, r) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r);
+    for (const t of d.targets) round(t.x, t.z, 0.7);
+    for (const t of d.trees) round(t.x, t.z, t.trunk * 0.7);
+    for (const h of d.houses) crowd.add(h.x, h.z, Math.max(h.w, h.d) / 2 + 0.2, Math.max(h.w, h.d) / 2 + 0.2, (x, z, r) => !clearOfHouse(h, x, z, r));
+    for (const c of d.vehicles) {
+      const clear = clearOfVehicle(c), [a, , b] = vehicleReach(c.type), wide = Math.hypot(a, b);
+      crowd.add(c.x, c.z, wide, wide, (x, z, r) => !clear(x, z, r));
+    }
+    for (const s of d.crafts) {
+      const def = models.get(s.model)!, clear = clearOfCraft(def, s), { whole: m } = madeCraft(def, s.turn), wide = Math.max(m.x, m.z, m.nx * m.voxel - m.x, m.nz * m.voxel - m.z) + 0.1;
+      crowd.add(s.x, s.z, wide, wide, (x, z, r) => !clear(x, z, r));
+    }
+    for (const p of posts) round(p.x, p.z, p.r);
+    for (const { t, pts } of along) for (const [x, z] of pts) round(x, z, t);
     /** Is there room for something r metres around? */
     const free = (x: number, z: number, r: number) =>
-      !d.walls.some((w) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r)
-      && !d.targets.some((t) => Math.hypot(x - t.x, z - t.z) < 0.7 + r)
-      && !d.trees.some((t) => Math.hypot(x - t.x, z - t.z) < t.trunk * 0.7 + r)
-      && !d.houses.some((h) => !clearOfHouse(h, x, z, r))
-      && clear.every((is) => is(x, z, r))
-      && !posts.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + r)
-      && !(terrain.road && [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => terrain.road!.at(x + a, z + b) > -Infinity))
-      && !along.some(({ t, pts }) => pts.some((q) => Math.abs(q[0] - x) < t + r + 0.2 && Math.hypot(q[0] - x, q[1] - z) < t + r));
+      !(road && (road.at(x, z) > -Infinity || (r > 0 && (road.at(x + r, z) > -Infinity || road.at(x - r, z) > -Infinity || road.at(x, z + r) > -Infinity || road.at(x, z - r) > -Infinity))))
+      && !crowd.hit(x, z, r);
     const rocks = new Map<string, { geo: THREE.BufferGeometry; shape: Shape; at: { p: THREE.Vector3; patch: number }[] }>();
     d.patches.forEach((p, patch) => {
       if (p.kind !== 'rock') return;

@@ -57,6 +57,7 @@ const STORE = 'voxel-shooter.editor.level';
 const SNAPS = [1, 0.5, 0.25];
 const NONE: ReadonlySet<VoxelPiece> = new Set();
 const HISTORY = 200, HISTORY_SIZE = 60e6; // steps, and characters if they are large
+const CHECK_WAIT = 400; // ms without a change until the level is checked
 
 export interface EditorHost {
   renderer: THREE.WebGLRenderer;
@@ -600,7 +601,7 @@ export class Editor {
       this.last = s;
       this.save();
     }
-    this.refresh();
+    this.refresh(true);
   }
 
   private undo() {
@@ -624,7 +625,7 @@ export class Editor {
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
     if (d.id !== this.id) this.belong(d.id);
     this.save();
-    this.refresh();
+    this.refresh(true);
   }
 
   /** The draft, after every change. */
@@ -3185,8 +3186,8 @@ export class Editor {
 
   // ---------- panels ----------
 
-  /** Updates everything derived from the level: floor, grid, checks and panels. */
-  private refresh() {
+  /** Updates everything derived from the level: floor, grid, checks and panels. `busy`: more changes may follow at once, so the checks, which take a while, wait for a pause. */
+  private refresh(busy = false) {
     if (!this.active) return;
     this.syncGround();
     this.syncScenery();
@@ -3196,7 +3197,18 @@ export class Editor {
     this.redoBtn.disabled = !this.redoStack.length;
     this.syncModels();
     this.buildProps();
-    this.buildChecks();
+    clearTimeout(this.checking);
+    if (busy) this.checkSoon();
+    else this.buildChecks();
+  }
+
+  private checking: ReturnType<typeof setTimeout> | undefined;
+  private checkSoon() {
+    this.checking = setTimeout(() => {
+      if (!this.active) return;
+      if (this.drag) this.checkSoon();
+      else this.buildChecks();
+    }, CHECK_WAIT);
   }
 
   private buildChecks() {
@@ -3862,6 +3874,7 @@ export class Editor {
     this.rangeField(p, 'Flow reach', 'Above 0: how far it spreads on level ground; more also makes its streams wider. Below 0 it only runs downhill and never spreads, and the lower, the thinner the stream. 0 keeps it a block', s.reach, LIMITS.springReach, 0.5, 'm', (v) => (s.reach = v), true, LIMITS.springThin);
     this.rangeField(p, 'Flow speed', 'How fast it finds a new way when something breaks', s.speed, LIMITS.springSpeed, 0.5, 'm/s', (v) => (s.speed = v), true, 0.5);
     this.percentField(p, 'Clarity', 'How far you can see into it', s.clarity, (v) => (s.clarity = v));
+    this.percentField(p, 'Mirror', 'How strongly it reflects', s.shine, (v) => (s.shine = v));
     this.waterLookFields(p, s, FLOW_RES);
   }
 

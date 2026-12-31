@@ -3,6 +3,8 @@ import { cutaway } from './cutaway';
 import { LIMITS, type SpringDef } from './leveldata';
 import { bounced } from './light';
 import { FOAM, cubes, emit, tickWater, waterTime, type Spray } from './foam';
+import { mirrors } from './mirror';
+import { NOISE } from './pass';
 import { hash3 } from './voxel';
 
 /**
@@ -54,7 +56,7 @@ interface Course {
 
 export class Flow {
   private readonly meshes: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.MeshLambertMaterial>[];
-  private readonly look = { uTint: { value: vectors() }, uLook: { value: vectors() }, uFoamTint: { value: vectors() } };
+  private readonly look = { uTint: { value: vectors() }, uLook: { value: vectors() }, uFoamTint: { value: vectors() }, uBody: { value: vectors() } };
   private n = 0;
   private springs: PlacedSpring[] = [];
   private world: FlowWorld | null = null;
@@ -76,7 +78,7 @@ export class Flow {
   constructor(scene: THREE.Scene, private readonly spray: Spray) {
     // first only the depth, so that of all the voxels behind each other just the nearest shows
     this.meshes = [true, false].map((first) => {
-      const m = new THREE.Mesh(cubes(), flowMaterial(this.look));
+      const m = new THREE.Mesh(cubes(), flowMaterial(this.look, first));
       m.material.colorWrite = !first;
       m.renderOrder = first ? -2 : -1;
       m.frustumCulled = m.visible = false;
@@ -479,6 +481,7 @@ export class Flow {
       const c = new THREE.Color(s.color), f = new THREE.Color(s.foamColor);
       this.look.uTint.value[i].set(c.r, c.g, c.b, 0.95 - 0.6 * s.clarity);
       this.look.uLook.value[i].set(1 / s.res, s.waves, s.foam, s.foamWide);
+      this.look.uBody.value[i].set(3.5 * 0.05 ** s.clarity, s.shine, 0, 0);
       this.look.uFoamTint.value[i].set(f.r, f.g, f.b, s.speed / 4);
     });
     // fewer, bigger voxels when there is very much of it
@@ -541,7 +544,7 @@ export class Flow {
             // between the middles of four cells
             const fx = ox / C, fz = oz / C, ix = fx < 0 ? -1 : 1, iz = fz < 0 ? -1 : 1, wx = Math.abs(fx), wz = Math.abs(fz);
             const edge = (edgeAt(x, z) * (1 - wx) + edgeAt(x + ix, z) * wx) * (1 - wz) + (edgeAt(x, z + iz) * (1 - wx) + edgeAt(x + ix, z + iz) * wx) * wz;
-            put(0, s.s, v, x0 + C / 2 + ox, s.floor, z0 + C / 2 + oz, Math.max(s.floor + 0.03, s.head - on * step), s.src && !falls ? edge + 0.05 : edge, run + on, 0, 0, s.src ? 1 : 0);
+            put(0, s.s, v, x0 + C / 2 + ox, s.floor, z0 + C / 2 + oz, Math.max(s.floor + 0.03, s.head - on * step), s.src && !falls ? edge + 0.05 : edge, run + on, s.src || s.free ? 0 : s.dx, s.src || s.free ? 0 : s.dz, s.src ? 1 : 0);
           }
         // cubes that move in and out of the sides of a block
         if (s.src && !sink)
@@ -593,45 +596,73 @@ export class Flow {
   }
 }
 
+/** The mirror image on it, and glints on single voxels. */
+const WATERY = `
+  waterM *= 1.0 - waterF;
+  if (waterM > 0.0 && dot(waterN, waterN) > 0.0) {
+    vec3 in_ = normalize(waterAt - cameraPosition), R = reflect(in_, waterN);
+    vec3 even = waterN.y > 0.7 ? normalize(vec3(waterN.x, waterN.y * 20.0, waterN.z)) : waterN; // waves would tear the image to pieces
+    float m = mirrorBy(waterM, dot(-in_, waterN));
+    vec4 image = mirrorImage(waterAt, waterN, reflect(in_, even), 0.06);
+    image.rgb += sunOn(R, image.a);
+    if (waterN.y > 0.7) {
+      vec2 cell = floor(vWaterS.zw / vWaterK.x + 0.01);
+      image.rgb += uSunLit * image.a * 5.0 * step(0.985, sideHash(cell + floor(uWaterTime * 1.5 + sideHash(cell) * 7.0))) * min(1.0, 20.0 * length(vWaterS.xy));
+    }
+    float all_ = 1.0 - (1.0 - diffuseColor.a) * (1.0 - m);
+    outgoingLight = (outgoingLight * diffuseColor.a * (1.0 - m) + image.rgb * m) / all_;
+    diffuseColor.a = all_;
+  }`;
 const MOST_VOXELS = 60000; // on the surface of all flowing water
 function vectors() {
   return Array.from({ length: LIMITS.springs }, () => new THREE.Vector4());
 }
 
-/** Places and colours the boxes of Flow.draw. */
-function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMaterial {
+/** Places and colours the boxes of Flow.draw. On top they look like the lake, see water.ts. `first`: only how far away they are. */
+function flowMaterial(look: Record<string, THREE.IUniform>, first: boolean): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({ transparent: true });
   mat.defines = { NO_COVER: '' }; // nothing lies on it
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, bounced, look, { uWaterTime: waterTime });
     s.vertexShader = `
       attribute vec4 aA, aB, aC; // x, bottom, z, top; way to the edge, way it ran, kind, block; size, direction, seed
-      uniform vec4 uTint[${LIMITS.springs}], uLook[${LIMITS.springs}], uFoamTint[${LIMITS.springs}]; uniform float uWaterTime;
-      varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK;
+      uniform vec4 uTint[${LIMITS.springs}], uLook[${LIMITS.springs}], uFoamTint[${LIMITS.springs}], uBody[${LIMITS.springs}]; uniform float uWaterTime;
+      varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK; flat varying vec4 vWaterB, vWaterS;
       ${FOAM}
+      ${NOISE}
+      float swellAt(vec2 p) {
+        return noise(vec3(p * 0.9 + uWaterTime * vec2(0.25, 0.12), uWaterTime * 0.3)) + 0.45 * noise(vec3(p * 2.7 - uWaterTime * vec2(0.2, 0.42), uWaterTime * 0.55 + 9.0));
+      }
       ${s.vertexShader}`.replace('#include <begin_vertex>', `
         int block = int(aB.w + 0.5);
         vec4 tint = uTint[block], look = uLook[block], white = uFoamTint[block];
         float v = aC.x, time = uWaterTime, pace = white.w, tone, foam = 0.0;
         vec3 transformed;
         vec2 cell = floor(aA.xz / v + 0.01);
+        vWaterB = vec4(uBody[block].xy, aA.y, aA.w - (0.1 + v * 1.1) * look.y - v * 0.6);
+        vWaterS = vec4(0.0, 0.0, aA.xz);
         if (aB.z < 0.5) {
           // waves run away from the source, and rise and fall by half voxels
           float run = aB.y, swell = foamPatch(aA.xz * 1.3 + vec2(time * 0.35, -time * 0.28));
-          float w = aC.w > 0.5 ? (swell - 0.5) * 2.2 : sin(run * 3.2 - time * pace * 3.4 + swell * 5.0) * 0.6 + (foamPatch(aA.xz * 2.9 - time * 0.6) - 0.5) * 1.1;
+          float w = sin(run * 3.2 - time * pace * 3.4 + swell * 5.0) * 0.6 + (foamPatch(aA.xz * 2.9 - time * 0.6) - 0.5) * 1.1, e = 0.06;
+          bool still = aC.w > 0.5;
+          float s0 = swellAt(aA.xz);
+          vWaterS.xy = vec2(swellAt(aA.xz + vec2(e, 0.0)) - s0, swellAt(aA.xz + vec2(0.0, e)) - s0) / e * 0.22 * look.y;
+          if (!still) vWaterS.xy += aC.yz * cos(run * 3.2 - time * pace * 3.4 + swell * 5.0) * 0.12 * look.y;
           float q = v * 0.5, tall = aA.w - aA.y;
           foam = foamOn((cell + 0.5) * v, max(aB.x, 0.0), look.w, look.z, time);
           float fleck = aC.w < 0.5 && w > 0.5 && foamHash(cell + floor(run * 2.0 - time * pace * 1.2)) < 0.4 * look.z ? 0.7 : 0.0;
           foam = max(foam, fleck);
-          float top = max(q * 0.4, floor((tall + w * look.y * min(0.05 + v * 0.8, tall * 0.7)) / q + 0.5) * q) + foam * q * 0.6;
+          float wave = still ? clamp(floor((s0 - 0.72) * (0.1 + v * 1.1) * 1.5 * look.y / q + 0.5) * q, -tall * 0.7, tall) : floor(w * look.y * min(0.05 + v * 0.8, tall * 0.7) / q + 0.5) * q;
+          float top = max(q * 0.4, tall + wave) + foam * q * 0.6;
           transformed = vec3(aA.x + position.x * v, aA.y + (position.y + 0.5) * top, aA.z + position.z * v);
-          tone = foamHash(cell) * 0.4 + clamp(w * 0.35 + 0.35, 0.0, 0.6);
+          tone = floor(clamp(foamHash(cell) * 0.45 + (still ? s0 - 0.45 : w * 0.3 + 0.25), 0.0, 0.999) * 4.0) / 3.0;
         } else if (aB.z < 1.5) {
           float n = foamPatch(vec2((aA.x + aA.z) * 3.0, aA.y * 3.0 + time * 0.9) + aC.yz * 7.0), out_ = floor(n * 4.0 - 1.2) * 0.22 * look.y;
-          float size = out_ > 0.0 ? v * 0.98 : 0.0;
+          float size = out_ > 0.0 ? v : 0.0;
           transformed = vec3(aA.x, aA.y, aA.z) + vec3(aC.y, 0.0, aC.z) * out_ * v + position * size;
           tone = n * 0.9 + 0.1 * foamHash(cell + aA.y);
-          foam = n > 0.8 && look.z > 0.0 ? 0.35 : 0.0;
+          foam = n > 0.8 ? 0.35 * min(1.0, look.z * 1.5) : 0.0;
         } else if (aB.z < 2.5) {
           // off a high edge they fall; down the small steps of a slope they tumble along with the water, long enough to be followed by eye
           float tall = aA.w - aA.y, fall = smoothstep(0.4, 1.2, tall), far = length(aC.yz) * 0.8 * (1.0 - fall);
@@ -648,24 +679,46 @@ function flowMaterial(look: Record<string, THREE.IUniform>): THREE.MeshLambertMa
           transformed = vec3(aA.x + position.x * aC.y, mix(aA.y, aA.w, position.y + 0.5), aA.z + position.z * aC.y);
           tone = 0.3;
         }
-        tone = floor(clamp(tone, 0.0, 0.999) * 5.0) / 4.0;
-        vec3 deep = tint.rgb * 0.62, light = mix(tint.rgb * 1.45, vec3(1.0), 0.07);
-        vWater = vec4(mix(mix(deep, light, tone), white.rgb * (0.9 + 0.1 * foamHash(cell + 3.0)), foam), min(1.0, tint.a + foam * 0.5));
+        if (aB.z > 0.5) tone = floor(clamp(tone, 0.0, 0.999) * 5.0) / 4.0;
+        vec3 deep = tint.rgb * 0.62, plain_ = tint.rgb * 0.5 * (mix(0.78, 1.12, tone) + 0.32 * tone * tone), light = mix(tint.rgb * 1.45, vec3(1.0), 0.07);
+        vWater = vec4(mix(aB.z < 0.5 ? plain_ : mix(deep, light, tone) * (aB.z < 1.5 ? 0.6 : 1.0), white.rgb * (0.9 + 0.1 * foamHash(cell + 3.0)), foam), aB.z < 0.5 ? foam : min(1.0, tint.a + foam * 0.5));
         vWaterP = transformed;
         vWaterK = vec3(v, aB.z, mix(0.4, 4.5, smoothstep(0.4, 1.2, aA.w - aA.y))); // the last: how fast a waterfall runs`);
-    s.fragmentShader = `varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK; uniform float uWaterTime;
+    s.fragmentShader = `varying vec4 vWater; varying vec3 vWaterP; flat varying vec3 vWaterK; flat varying vec4 vWaterB, vWaterS; uniform float uWaterTime;
       float sideHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       ${s.fragmentShader}`.replace('#include <color_fragment>', `
         diffuseColor = vWater;
+        float waterM = vWaterB.y, waterF = 0.0; vec3 waterN = vec3(0.0), waterAt = vWaterP;
         if (vWaterK.y < 0.5 || vWaterK.y > 2.5) {
           // tall sides are voxels on top of each other; those of a waterfall run down
           vec3 N = normalize(cross(dFdx(vWaterP), dFdy(vWaterP)));
-          if (abs(N.y) < 0.5) {
+          vec3 in_ = normalize(vWaterP - cameraPosition);
+          if (dot(N, in_) > 0.0) N = -N;
+          waterN = N;
+          if (vWaterK.y < 0.5) {
+            // how much water is behind it; foam hides that
+            waterF = vWater.a;
+            float thick = clamp((vWaterP.y - vWaterB.z) / max(-in_.y, 0.25), abs(N.y) < 0.5 ? 0.8 : 0.0, 6.0);
+            diffuseColor.a = mix(1.0 - 0.8 * exp(-thick * vWaterB.x), 1.0, waterF * 0.92);
+          }
+          if (vWaterK.y < 0.5 && abs(N.y) < 0.5 && vWaterP.y > vWaterB.w) {
+            // the side of a wave
+            diffuseColor.rgb *= abs(N.x) > 0.5 ? 0.72 : 0.84;
+            waterM = 0.0;
+          } else if (abs(N.y) < 0.5) {
             float y = floor(vWaterP.y / vWaterK.x + (vWaterK.y > 2.5 ? uWaterTime * vWaterK.z / vWaterK.x : 0.0));
             float u = floor(dot(vWaterP.xz, abs(N.zx)) / vWaterK.x + 0.01);
-            diffuseColor.rgb *= 0.75 + 0.45 * floor(sideHash(vec2(u, y)) * 4.0) / 3.0;
+            float own = sideHash(vec2(u, y));
+            diffuseColor.rgb *= vWaterK.y > 2.5 ? 0.75 + 0.45 * floor(own * 4.0) / 3.0 : 0.85 + 0.25 * floor(own * 4.0) / 3.0;
+            waterN = normalize(N + 0.09 * (vec3(own, sideHash(vec2(y, u)), sideHash(vec2(u + 7.0, y))) - 0.5));
+            if (vWaterK.y > 2.5) waterM *= 0.45;
+          } else {
+            // each voxel mirrors one thing, like on the lake
+            waterN = normalize(vec3(-vWaterS.x, 1.0, -vWaterS.y));
+            waterAt.xz = vWaterS.zw;
           }
         }`);
+    if (!first) mirrors(s, WATERY);
   };
-  return cutaway(mat, 'flow'); // it may run over the hill that is cut open
+  return cutaway(mat, first ? 'flow-first' : 'flow'); // it may run over the hill that is cut open
 }

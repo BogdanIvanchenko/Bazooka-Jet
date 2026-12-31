@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { LightingDef, WeatherDef } from './leveldata';
 import { bounced, sunWay } from './light';
+import { pass } from './pass';
 
 /** The sky box and its clouds. */
 export interface SkyDef {
@@ -42,6 +43,8 @@ function hash(x: number, y: number, part: number, seed: number): number {
   return ((h ^ (h >>> 16)) & 0xffff) / 65535;
 }
 
+const HEAD = /* glsl */ `
+        varying vec3 vDir;`;
 /** A box around everything, drawn where nothing else is: the sky, the sun or moon, stars, and clouds of voxels. */
 export class Sky {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -51,6 +54,8 @@ export class Sky {
     tCloud: { value: null as THREE.DataTexture | null }, uCell: { value: 1 }, uShift: { value: new THREE.Vector2() }, uLimit: { value: 2 }, uHeight: { value: 60 }, uThick: { value: 3 },
     uCloudLit: { value: new THREE.Color() }, uCloudDark: { value: new THREE.Color() },
   };
+  /** All of the sky in one square picture, for mirrors: the middle is straight up, the rim the horizon. */
+  private readonly all: THREE.ShaderMaterial;
   private made = ''; // what the pattern was made for
   private sorted = new Float32Array(0);
   private period = 8;
@@ -70,8 +75,7 @@ export class Sky {
           vDir = position;
           gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww; // as far away as can be
         }`,
-      fragmentShader: /* glsl */ `
-        varying vec3 vDir;
+      fragmentShader: /* glsl */ `${HEAD}
         uniform vec3 uTop, uRim, uGlow, uDown, uDisc, uSunWay, uCloudLit, uCloudDark; uniform float uNight, uTime, uCell, uLimit, uHeight, uThick;
         uniform sampler2D tCloud; uniform vec2 uShift;
         float rnd(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
@@ -149,9 +153,19 @@ export class Sky {
           #include <colorspace_fragment>
         }`,
     }));
+    const own = this.mesh.material.fragmentShader;
+    this.all = pass(own.replace(HEAD, 'varying vec2 vUv; uniform vec3 uEyeAt; vec3 vDir;').replaceAll('cameraPosition', 'uEyeAt').replace('void main() {', `void main() {
+          vec2 t = vUv * 2.0 - 1.0, on = vec2(t.x + t.y, t.x - t.y) * 0.5;
+          vDir = vec3(on.x, 1.0 - abs(on.x) - abs(on.y), on.y);`), { ...this.u, uEyeAt: { value: new THREE.Vector3() } });
     this.mesh.frustumCulled = this.mesh.visible = false;
     this.mesh.renderOrder = 900; // after everything solid, so only what is seen of it is worked out
     scene.add(this.mesh);
+  }
+
+  /** The material that draws all of it, as seen from there. */
+  whole(camera: THREE.Camera): THREE.ShaderMaterial {
+    this.all.uniforms.uEyeAt.value.setFromMatrixPosition(camera.matrixWorld);
+    return this.all;
   }
 
   /** Makes the pattern of the clouds. */

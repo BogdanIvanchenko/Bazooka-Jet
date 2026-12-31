@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { bounced } from './light';
+import { mirrored, paneMirror, plainMirror } from './mirror';
 
 const SUM = 'vec3 outgoingLight = reflectedLight.directDiffuse';
 /** Their lamps are inside or right beside them: without a limit they would turn white. */
@@ -21,12 +22,13 @@ export function shiningMaterial(): THREE.MeshLambertMaterial {
   mat.customProgramCacheKey = () => 'shining';
   return mat;
 }
-/** For their glass, which is a mesh of its own. */
-export function glassMaterial(): THREE.MeshLambertMaterial {
+/** For their glass, which is a mesh of its own. `alone`: outside of the game there is nothing to mirror. */
+export function glassMaterial(alone = false): THREE.MeshLambertMaterial {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.32, depthWrite: false });
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, bounced);
     s.fragmentShader = s.fragmentShader.replace(SUM, LIMIT + SUM);
+    paneMirror(s, alone ? plainMirror : mirrored);
   };
   mat.customProgramCacheKey = () => 'pane';
   return mat;
@@ -34,4 +36,4 @@ export function glassMaterial(): THREE.MeshLambertMaterial {
 
 /** Without anything that belongs to the game, for the editors. */
 export const shiningMat = shiningMaterial();
-export const glassMat = glassMaterial();
+export const glassMat = glassMaterial(true);

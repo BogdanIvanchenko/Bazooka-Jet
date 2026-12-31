@@ -27,6 +27,10 @@ export interface PathMask {
   f: Float32Array;
 }
 
+/** What a path was worked out from last, and what came of it: around it, how far off its middle every column is, and how high it wants that to be. */
+interface Known { bed: number[]; near: Float32Array; nearest: Uint16Array; sum: Float32Array; part: Float32Array }
+const known = new Map<string, Known>();
+
 /**
  * Forms the ground: n × n columns of height h, `res` per metre. Columns with a gap (under a bridge) have
  * two surfaces; a path uses the one it comes along on. Returns what each path covers.
@@ -70,22 +74,29 @@ export function layPaths(paths: PathDef[], h: Float32Array, gaps: Map<number, Ga
     for (let k = 0; k < 2; k++) bed = even(bed, Math.round(Math.max(1.5, p.w * 0.7) / STEP));
     const xs = line.map((q) => q[0]), zs = line.map((q) => q[1]);
     const x0 = index(Math.min(...xs) - reach), z0 = index(Math.min(...zs) - reach), w = index(Math.max(...xs) + reach) - x0 + 1, d = index(Math.max(...zs) + reach) - z0 + 1;
-    const near = new Float32Array(w * d).fill(Infinity), nearest = new Uint16Array(w * d), sum = new Float32Array(w * d), part = new Float32Array(w * d), f = new Float32Array(w * d);
-    line.forEach(([x, z], i) => {
-      const ax = index(x - reach), bx = index(x + reach), bz = index(z + reach);
-      for (let iz = index(z - reach); iz <= bz; iz++)
-        for (let ix = ax; ix <= bx; ix++) {
-          const dx = (ix + 0.5) / res - half - x, dz = (iz + 0.5) / res - half - z, q = dx * dx + dz * dz;
-          if (q >= reach * reach) continue;
-          const o = ix - x0 + w * (iz - z0), e = 1 - q / (reach * reach), k = e * e * e; // the nearest places count most
-          if (q < near[o]) {
-            near[o] = q;
-            nearest[o] = i;
+    const key = JSON.stringify([p.points, p.w, p.soft, half, res, n]), f = new Float32Array(w * d);
+    let now = known.get(key);
+    if (!now || now.bed.some((v, i) => v !== bed[i])) {
+      const near = new Float32Array(w * d).fill(Infinity), nearest = new Uint16Array(w * d), sum = new Float32Array(w * d), part = new Float32Array(w * d);
+      line.forEach(([x, z], i) => {
+        const ax = index(x - reach), bx = index(x + reach), bz = index(z + reach);
+        for (let iz = index(z - reach); iz <= bz; iz++)
+          for (let ix = ax; ix <= bx; ix++) {
+            const dx = (ix + 0.5) / res - half - x, dz = (iz + 0.5) / res - half - z, q = dx * dx + dz * dz;
+            if (q >= reach * reach) continue;
+            const o = ix - x0 + w * (iz - z0), e = 1 - q / (reach * reach), k = e * e * e; // the nearest places count most
+            if (q < near[o]) {
+              near[o] = q;
+              nearest[o] = i;
+            }
+            sum[o] += bed[i] * k;
+            part[o] += k;
           }
-          sum[o] += bed[i] * k;
-          part[o] += k;
-        }
-    });
+      });
+      if (known.size > PATH.most + 60) known.clear();
+      known.set(key, (now = { bed, near, nearest, sum, part }));
+    }
+    const { near, nearest, sum, part } = now;
     for (let o = 0; o < near.length; o++) {
       const away = Math.sqrt(near[o]);
       if (away >= outer || !part[o]) continue;

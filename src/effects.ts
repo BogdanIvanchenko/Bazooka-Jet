@@ -484,9 +484,9 @@ export class Effects {
   }
 
   /** The empty case of a shot: thrown out to the right of someone who looks along `yaw` and moves at vx, vz. */
-  cartridge(at: THREE.Vector3, yaw: number, vx = 0, vz = 0, big = false) {
+  cartridge(at: THREE.Vector3, yaw: number, vx = 0, vz = 0, big = false, shell = false) {
     const s = Math.sin(yaw), c = Math.cos(yaw), right = rnd(1.4, 2.4), back = rnd(0, 0.8);
-    this.cases.spawn(at.x, at.y, at.z, vx - c * right - s * back, rnd(1.6, 2.6), vz + s * right - c * back, big ? 0xe0b04e : 0xd29a3c, big ? 0.042 : 0.036, 6, 40);
+    this.cases.spawn(at.x, at.y, at.z, vx - c * right - s * back, rnd(1.6, 2.6), vz + s * right - c * back, shell ? 0xb5301f : big ? 0xe0b04e : 0xd29a3c, shell ? 0.05 : big ? 0.042 : 0.036, 6, 40);
   }
 
   /** An empty magazine that falls out of a weapon. */

@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { GLASS } from './model';
 import { charred } from './vehicles';
 import { AO_CURVE, FACES, LINEAR, sheet } from './voxel';
 
@@ -40,10 +41,10 @@ export class Maker {
     const n = this.cx * this.cy * this.cz;
     if (counts.length < n) {
       counts = new Uint8Array(n);
-      sums = new Float32Array(24 * n);
+      sums = new Float32Array(30 * n);
     } else {
       counts.fill(0, 0, n);
-      sums.fill(0, 0, 24 * n);
+      sums.fill(0, 0, 30 * n);
     }
   }
 
@@ -85,11 +86,12 @@ export class Maker {
           // as dark as its corners are on average, see surface()
           const [p, q] = around[k], s1 = solid[o - p], s2 = solid[o + p], t1 = solid[o - q], t2 = solid[o + q];
           const dark = (AO_CURVE[s1 && t1 ? 0 : 3 - s1 - t1 - solid[o - p - q]] + AO_CURVE[s2 && t1 ? 0 : 3 - s2 - t1 - solid[o + p - q]] + AO_CURVE[s1 && t2 ? 0 : 3 - s1 - t2 - solid[o - p + q]] + AO_CURVE[s2 && t2 ? 0 : 3 - s2 - t2 - solid[o + p + q]]) / 4;
-          const i = 24 * c + 4 * k;
+          const i = 30 * c + 5 * k;
           sums[i] += r * dark;
           sums[i + 1] += g * dark;
           sums[i + 2] += b * dark;
           sums[i + 3]++;
+          if (cells[x + nx * (z + nz * y)] & GLASS) sums[i + 4]++;
         }
       }
     }
@@ -97,12 +99,12 @@ export class Maker {
   }
 
   private join() {
-    const { cx, cy, cz } = this, n = cx * cy * cz, [X, Y, Z] = [cx, cy, cz].map((k) => Math.ceil(k / 2)), few = new Uint8Array(X * Y * Z), sum = new Float32Array(24 * few.length);
+    const { cx, cy, cz } = this, n = cx * cy * cz, [X, Y, Z] = [cx, cy, cz].map((k) => Math.ceil(k / 2)), few = new Uint8Array(X * Y * Z), sum = new Float32Array(30 * few.length);
     for (let c = 0; c < n; c++) {
       if (!counts[c]) continue;
       const x = c % cx, z = Math.floor(c / cx) % cz, y = Math.floor(c / (cx * cz)), to = (x >> 1) + X * ((z >> 1) + Z * (y >> 1));
       few[to] += counts[c];
-      for (let k = 0; k < 24; k++) sum[24 * to + k] += sums[24 * c + k];
+      for (let k = 0; k < 30; k++) sum[30 * to + k] += sums[30 * c + k];
     }
     this.few = { X, Y, Z, full: few, sum };
   }
@@ -148,16 +150,17 @@ export class Maker {
         const { n, c: corners } = FACES[f], a = x + n[0], b = y + n[1], d = z + n[2];
         if (there(a, b, d)) continue;
         // its colour is that of all sides that look the same way here, and in what was left out in front of it
-        let r = 0, g = 0, l = 0, m = 0;
+        let r = 0, g = 0, l = 0, m = 0, glass = 0;
         const add = (i: number) => {
           r += sum[i];
           g += sum[i + 1];
           l += sum[i + 2];
           m += sum[i + 3];
+          glass += sum[i + 4];
         };
-        add(24 * c + 4 * f);
-        if (a >= 0 && b >= 0 && d >= 0 && a < X && b < Y && d < Z) add(24 * (c + n[0] * step[0] + n[1] * step[1] + n[2] * step[2]) + 4 * f);
-        if (!m) for (let q = 0; q < 6; q++) add(24 * c + 4 * q);
+        add(30 * c + 5 * f);
+        if (a >= 0 && b >= 0 && d >= 0 && a < X && b < Y && d < Z) add(30 * (c + n[0] * step[0] + n[1] * step[1] + n[2] * step[2]) + 5 * f);
+        if (!m) for (let q = 0; q < 6; q++) add(30 * c + 5 * q);
         if (m) last = [r / m, g / m, l / m];
         const { pos, nor, col, glow } = sheet, v = sheet.count, at = [x, y, z];
         for (let j = 0; j < 4; j++) {
@@ -168,7 +171,7 @@ export class Maker {
             col[4 * (v + j) + e] = last[e] * 65535 + 0.5;
           }
           nor[4 * (v + j) + 3] = 0;
-          col[4 * (v + j) + 3] = 65535;
+          col[4 * (v + j) + 3] = 2 * glass > m ? 0 : 65535; // see `pane` in voxel.ts
         }
         sheet.count += 4;
       }

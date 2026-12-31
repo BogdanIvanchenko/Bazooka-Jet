@@ -9,6 +9,7 @@ import { DepthFirst } from './depthfirst';
 import { Film } from './film';
 import { Motion, WET, type Mover } from './motion';
 import { DEPTH, NOISE, NORMAL, pass } from './pass';
+import { Mirrors } from './mirror';
 import { LOOK } from './quality';
 import { Water } from './water';
 
@@ -45,6 +46,8 @@ export class Post {
   private readonly fog: THREE.WebGLRenderTarget[];
   private readonly wet: THREE.WebGLRenderTarget;
   readonly water = new Water();
+  /** Of glass and water blocks. */
+  readonly mirrors = new Mirrors();
   private readonly bounce = new Bounce();
   private readonly blur = new Blur();
   readonly motion = new Motion();
@@ -305,6 +308,7 @@ export class Post {
     this.fog.forEach((t) => at(t, LOOK.fine));
     this.wet.setSize(s.x, s.y);
     this.water.resize(s.x / mirror, s.y / mirror);
+    this.mirrors.resize(s.x / mirror, s.y / mirror);
     this.bounce.resize(s.x / LOOK.fine, s.y / LOOK.fine);
     this.mixed.setSize(s.x, s.y);
     this.blur.resize(s.x, s.y);
@@ -339,6 +343,7 @@ export class Post {
     if (!play) this.motion.forget();
     if (!def.bounce) this.bounce.off();
     this.resize();
+    this.mirrors.prepare((m, to) => this.run(m, to), camera, def);
     if (water) {
       this.sortLayers(scene);
       camera.layers.set(0);
@@ -348,7 +353,7 @@ export class Post {
     const depth = this.scene.depthTexture, out = this.outMat.uniforms;
     let picture = this.scene;
     if (water) {
-      this.water.prepare(r, scene, camera, def, water, half, this.scene, this.sky);
+      this.mirrors.simply(() => this.water.prepare(r, scene, camera, def, water, half, this.scene, this.sky));
       this.run(this.water.mat, this.wet);
       camera.layers.set(1);
       const { background } = scene, shadows = r.shadowMap.autoUpdate;
@@ -360,6 +365,7 @@ export class Post {
       scene.background = background;
       picture = this.wet;
     }
+    this.mirrors.keep((m, to) => this.run(m, to), picture.texture, depth!, camera);
     out.uWet.value = !!water;
     const halo = THREE.MathUtils.smoothstep(def.glowSize, 0, 0.3); // below 30 % all halos fade away
     if (def.bounce) this.bounce.update((m, to) => this.run(m, to), this.scene, camera, def.bounce);

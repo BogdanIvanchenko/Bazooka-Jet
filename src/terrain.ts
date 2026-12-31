@@ -163,7 +163,7 @@ export class Terrain {
         const i = m.x0 + (o % m.w) + this.n * (m.z0 + Math.floor(o / m.w));
         if (f) this.h[i] = round(fine[i]);
       });
-      if (def.roads?.length) (this.road = new RoadBed(def.roads)).lay(this.h, fine, (i) => all.has(i), this.half, def.res, this.n);
+      if (def.roads?.length) (this.road = new RoadBed(def.roads)).lay(this.h, fine, (i) => all.has(i), this.half, def.res, this.n, old?.road);
     }
     const keepOff = (a: number[], b: number[], r: number, bend = 0.3) => {
       const e = r + 1 + bend * Math.hypot(b[0] - a[0], b[1] - a[1]);

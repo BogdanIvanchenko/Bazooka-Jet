@@ -149,7 +149,7 @@ const B = 16; // voxels: the size of the blocks that are made again on their own
 const OVER = 0.0005; // metres that joined sides are larger, as tiny gaps would show next to the corners of others along their edges
 /** What each voxel of a block shows on each of its six sides, 0 for nothing: its colour, how dark the four corners are, and marks. */
 const looks = new Float64Array(6 * B * B * B), some = new Uint16Array(6 * B);
-const SHADES = 2 ** 24, SHINES = 2 ** 32, INSIDE = 2 ** 33;
+const SHADES = 2 ** 24, SHINES = 2 ** 32, INSIDE = 2 ** 33, PANE = 2 ** 34;
 /** The two axes along each side, the corner that is at their low or high ends, and for every way its corners can be dark whether that stays the same along the first and the second. */
 const PLANES = FACES.map(({ n, c }) => {
   const axis = n.findIndex((k) => k !== 0), [u, v] = [0, 1, 2].filter((a) => a !== axis), at = (a: number, b: number) => c.findIndex((q) => q[u] === a && q[v] === b);
@@ -228,6 +228,10 @@ export abstract class VoxelGrid {
   /** Are there voxels that one sees through, and is this one of them? They have a mesh of their own. */
   protected glassy = false;
   protected clear(_x: number, _y: number, _z: number): boolean {
+    return false;
+  }
+  /** Is it glass one can't see through? It mirrors: its corners have no alpha. */
+  protected pane(_x: number, _y: number, _z: number): boolean {
     return false;
   }
   /** All voxels in one list, x + nx * (z + nz * y), 0 where there is none. Null if they are kept in another way. */
@@ -332,14 +336,14 @@ export abstract class VoxelGrid {
   }
   /** The same for one voxel, of which the sides in `open` can be seen. */
   private record(x: number, y: number, z: number, a0: number, b0: number, c0: number, at: number, open: number) {
-    const { nx, ny, nz, shine, indoors } = this, { all, front, ahead } = now, color = this.colorAt(x, y, z) & 0xffffff, own = shine ? shine(x, y, z) : 0;
+    const { nx, ny, nz, shine, indoors } = this, { all, front, ahead } = now, color = this.colorAt(x, y, z) & 0xffffff, own = shine ? shine(x, y, z) : 0, pane = this.pane(x, y, z) ? PANE : 0;
     const room = indoors && x > 0 && y > 0 && z > 0 && x < nx - 1 && y < ny - 1 && z < nz - 1 ? indoors : null, a = x - a0, b = y - b0, c = z - c0;
     for (let f = 0; f < 6; f++) {
       if (!(open & (1 << f))) continue;
       const o = at + front[f], code = own ? 255 : shades(all, now.beside, o, 8 * f), deep = room && !all[o] && room[x + nx * (z + nz * y) + ahead[f]];
       // by side, layer, and place in it
       const { axis, u, v } = PLANES[f], layer = axis === 0 ? a : axis === 1 ? b : c;
-      looks[B * B * (B * f + layer) + (u === 0 ? a : u === 1 ? b : c) + B * (v === 0 ? a : v === 1 ? b : c)] = 1 + color + SHADES * code + (own ? SHINES : 0) + (deep ? INSIDE : 0);
+      looks[B * B * (B * f + layer) + (u === 0 ? a : u === 1 ? b : c) + B * (v === 0 ? a : v === 1 ? b : c)] = 1 + color + SHADES * code + (own ? SHINES : 0) + (deep ? INSIDE : 0) + pane;
       some[B * f + layer]++;
     }
   }
@@ -360,7 +364,7 @@ export abstract class VoxelGrid {
   }
   /** Adds a side to what is collected. */
   private side(f: number, layer: number, i: number, j: number, wide: number, high: number, look: number, code: number, bright: boolean) {
-    const { n, c } = FACES[f], { axis, u, v } = PLANES[f], { low, cell, linear } = now, to = look > INSIDE ? rest : sheet;
+    const { n, c } = FACES[f], { axis, u, v } = PLANES[f], { low, cell, linear } = now, marks = Math.floor((look - 1) / INSIDE), to = marks & 1 ? rest : sheet;
     const rgb = (look - 1) % SHADES, R = (rgb >> 16) & 255, G = (rgb >> 8) & 255, L = rgb & 255;
     const r = (linear ? LINEAR[R] : R / 255) * 65535, g = (linear ? LINEAR[G] : G / 255) * 65535, b = (linear ? LINEAR[L] : L / 255) * 65535;
     at3[axis] = low[axis] + layer;
@@ -383,7 +387,7 @@ export abstract class VoxelGrid {
       col[h] = r * d + 0.5;
       col[h + 1] = g * d + 0.5;
       col[h + 2] = b * d + 0.5;
-      col[h + 3] = 65535;
+      col[h + 3] = marks & 2 ? 0 : 65535;
       glow[first + k] = own;
     }
     to.count += 4;

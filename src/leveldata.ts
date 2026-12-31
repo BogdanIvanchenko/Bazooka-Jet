@@ -163,11 +163,12 @@ export interface SpringDef extends WaterLook {
   h: number;
   color: string;
   clarity: number; // 0–1
+  shine: number; // how strongly it mirrors, 0–1
   reach: number; // how far it flows on level ground, metres; 0 = it stays a block; below 0 it only runs downhill, the thinner the lower
   speed: number; // metres per second
   off?: true; // until a rule turns it on
 }
-export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, reach: 4, speed: 4, ...FLOW_LOOK });
+export const defaultSpring = (): Omit<SpringDef, 'x' | 'z'> => ({ up: 0, sx: 1, sz: 1, h: 1, color: '#2f6fd0', clarity: 0.45, shine: 0.6, reach: 4, speed: 4, ...FLOW_LOOK });
 
 /** A space that rules can ask about, see zones.ts. `points` is its outline around (x, z). It is `h` metres high. */
 export interface ZoneDef {
@@ -682,7 +683,7 @@ export function parseLevel(raw: unknown): LevelData {
     springs: list(l.springs ?? [], 'springs', (s, at) => ({
       x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), up: num(s.up, `${at}.up`, 0, LIMITS.boxUp),
       sx: num(s.sx, `${at}.sx`, LIMITS.sizeMin, LIMITS.sizeMax), sz: num(s.sz, `${at}.sz`, LIMITS.sizeMin, LIMITS.sizeMax), h: num(s.h, `${at}.h`, LIMITS.sizeMin, LIMITS.heightMax),
-      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), reach: num(s.reach, `${at}.reach`, LIMITS.springThin, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...off(s.off), ...height(s.y, at),
+      color: hex(s.color, `${at}.color`), clarity: num(s.clarity, `${at}.clarity`, 0, 1), shine: num(s.shine ?? 0.6, `${at}.shine`, 0, 1), reach: num(s.reach, `${at}.reach`, LIMITS.springThin, LIMITS.springReach), speed: num(s.speed, `${at}.speed`, 0.5, LIMITS.springSpeed), ...look(s, at, FLOW_LOOK, FLOW_RES), ...off(s.off), ...height(s.y, at),
     })),
     zones: list(l.zones ?? [], 'zones', (z, at) => {
       if (!Array.isArray(z.points) || z.points.length < 3 || z.points.length > LIMITS.points) throw new Error(`${at}.points must be 3 to ${LIMITS.points} points`);

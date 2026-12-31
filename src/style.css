@@ -72,7 +72,7 @@ body.free-mouse #app canvas { cursor: default; }
 #role b { color: #e6e9ee; }
 #role span { font-size: 12px; white-space: nowrap; }
 /* weapon slots (click, number keys or mouse wheel) */
-#slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
+#slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
 #slots .slot {
   pointer-events: auto; cursor: pointer; padding: 3px 5px; border-radius: 4px; white-space: nowrap;
   font-size: 10px; font-weight: 600; letter-spacing: 0.02em; color: #8f97a3;

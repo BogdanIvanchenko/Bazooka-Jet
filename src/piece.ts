@@ -112,6 +112,9 @@ export class VoxelPiece extends VoxelGrid {
   protected clear(x: number, y: number, z: number): boolean {
     return (this.cells[this.idx(x, y, z)] & CLEAR) !== 0;
   }
+  protected pane(x: number, y: number, z: number): boolean {
+    return (this.cells[this.idx(x, y, z)] & GLASS) !== 0;
+  }
   /** Mesh of what one sees through, or null. */
   glassGeometry(x0 = 0, x1 = this.nx, y0 = 0, y1 = this.ny, z0 = 0, z1 = this.nz): THREE.BufferGeometry | null {
     return this.glassy ? this.surface(x0, x1, y0, y1, z0, z1, true, true) : null;

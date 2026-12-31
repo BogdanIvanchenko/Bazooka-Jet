@@ -42,7 +42,7 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
 | Left mouse (hold) | Fire the current gun; with the bow: draw the string, let go to shoot |
 | Middle mouse button | With the bow: change between standard and explosive arrows |
-| 1 – 8, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol / flamethrower / PKM / AK-74M / AR-15 / AUG A4 / bow |
+| 1 – 9, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol / flamethrower / PKM / AK-74M / AR-15 / AUG A4 / bow / SPAS-12 |
 | R | Reload (how long depends on the weapon; automatic when empty) |
 | Hold right mouse | Aim down the sights: the weapon comes up to the eye, the camera zooms in by 30%, and accuracy is 80%. With Left Ctrl held as well (crouching), or lying down, it is 100%. A weapon that is more accurate by itself stays so |
 | Hold G | Show the grenade's dashed arc and its three damage ranges as rings; release to throw (40 s cooldown, 18 m max range) |
@@ -72,9 +72,12 @@ These are the defaults; the configurator changes them.
 | AK-74M | 13 | 650 rpm | 65 m | 65% | 30 | 1.4 s |
 | AR-15 | 20 | 400 rpm | 80 m | 92% | 30 | 1.3 s |
 | AUG A4 | 11 | 720 rpm | 70 m | 80% | 30 | 1.6 s |
+| SPAS-12 shotgun | 9 pellets of 14 | 80 rpm | 28 m | 70% (3° spread) | 8 shells | 0.5 s for each shell |
 | Grenade | 400 up to 1 m from the middle, 200 up to 2 m, 100 up to 3 m | every 40 s | thrown 18 m, crater 2.6 m | – | – | – |
 
 The PKM stands on its bipod when its owner lies down (X). Lying still, it is accurate and kicks half as much. In a sprint and on the back the legs are folded. The flash suppressor of the AUG leaves a fifth of the flash at the muzzle.
+
+The SPAS-12 (9) is a pump-action shotgun: the pump throws out the case after each shot. Its shells are loaded one by one, and a click shoots with those that are in already. Aiming down the sights brings the pellets a third closer together.
 
 The bow (8) is a modern compound bow. The longer the string is drawn (up to 0.7 s), the faster the arrow and the more damage it does. Arrows fly in an arc; while the string is drawn, a line shows the flight. Standard arrows (12) do 100 HP and stick in what they hit for 20 s. Explosive arrows (4) do 300 HP in the middle of an explosion that reaches 2.5 m, which a red ring shows.
 
@@ -85,7 +88,7 @@ wooden walls, but not stone, metal or the ground, and it doesn't work in water. 
 
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
-- **Weapons**: for the bow damage, time to draw, arrow speed, drop, accuracy, holes, number of arrows, how long they stay, its colour, and damage, reach, blast radius and fuse of the explosive ones; for the guns damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time, for the PKM also its accuracy on the bipod; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown. *Flamethrower*: the flame's gradient (four colours from the nozzle to the tip, and where the two in the middle are, with a preview), its brightness, length, width, density, speed, light, smoke and sparks, how fast the pipe heats up and cools down, damage, burning on, fuel and reload. *Aiming down the sights*: zoom (30%), accuracy (80%), and accuracy while crouching or lying (100%).
+- **Weapons**: for the shotgun also the number of pellets, and the time to load one shell; for the bow damage, time to draw, arrow speed, drop, accuracy, holes, number of arrows, how long they stay, its colour, and damage, reach, blast radius and fuse of the explosive ones; for the guns damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time, for the PKM also its accuracy on the bipod; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown. *Flamethrower*: the flame's gradient (four colours from the nozzle to the tip, and where the two in the middle are, with a preview), its brightness, length, width, density, speed, light, smoke and sparks, how fast the pipe heats up and cools down, damage, burning on, fuel and reload. *Aiming down the sights*: zoom (30%), accuracy (80%), and accuracy while crouching or lying (100%).
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
@@ -312,6 +315,8 @@ darker clouds, overcast weather a closed cover, clear weather fewer. Without the
 Fires light what is around them, sway in the wind and go out when water reaches them or a grenade explodes closer to the flames than its *Blast radius* (2.6 m). A rule can light them again. They don't hurt or spread.
 They count as lanterns for shadows (the 4 nearest cast them). A level holds up to 16.
 
+Water blocks have a *Mirror* setting of their own, like the lake. Glass of models and the windows of houses and vehicles mirror by themselves.
+
 **Water block.** A cube of 1 m by default, which never runs dry. Water flows from it over the ground up to its *Flow reach*, and
 starts anew wherever it runs down a step, so it can go on downhill. Down a slope or over an edge it runs as a stream about as wide as its
 block, and spreads only where the ground gets level. It flows around walls and targets, and finds a new way
@@ -463,6 +468,7 @@ exported level to change it.
 - **Glowing walls**: `src/glow.ts` works out the windows per voxel, in the shader and again for the light they give.
 - **Ground materials**: `src/ground.ts` gives every column of the ground a height and a colour. The presets are `GROUNDS`.
 - **Foam and sprinkles**: `src/foam.ts`, for both kinds of water. `Banks` keeps how far it is to the edge of the level's water.
+- **Mirror images on glass and water blocks**: `src/mirror.ts`. Each pixel follows its ray through the picture of the frame before; what isn't on the screen can't show up there. Rays that find nothing show the sky, drawn whole into one picture every third frame, or a dim blur where something is in the way. Panes are marked by an alpha of 0 in the colour of their corners (`src/voxel.ts`, `src/simpler.ts`).
 - **Water**: `src/water.ts` follows each line of sight through columns of voxels and draws them over the finished scene, with the scene drawn once more as its
   mirror image. See-through things that don't write depth are drawn after it.
 - **Weather**: `src/weather.ts` works out what the weather lets through of the light (`lightOf`), and moves the drops in the shader, in a block of air around the view. `src/skyline.ts` keeps the height of the
@@ -474,6 +480,7 @@ exported level to change it.
   has to be prepared in the middle of one.
 - **Fire**: `src/fire.ts`, cubes that the shader moves.
 - **PKM, AK-74M, AR-15, AUG A4**: their models are in `src/arms.ts`, how they are held, reloaded and carried in the tables at the top of `src/character.ts` (`HOLD`, `SIGHTS`, `RELOAD`, `SLUNG`, `LAMP`, `PORT`), in the order of `GUNS` in `src/weapons.ts`. Their shots are the sound of the assault rifle, deeper or higher (`size`).
+- **SPAS-12**: the model, its fore-end and a shell are in `src/spas.ts`; pellets in `shoot` in `src/main.ts` (one message for a shot, one impact for each pellet), loading in `Gun` in `src/weapons.ts`, pump and hands in `src/character.ts` (`RACK`).
 - **Bow**: models in `src/bow.ts`, flight, sticking and explosions in `src/arrows.ts`, drawing and shooting in `shootBow` in `src/main.ts`, the hands in `pose` in `src/character.ts` (`ARCHER`). In co-op a shot carries the speed and kind of the arrow; the explosion comes from the one who shot it.
 - **Flamethrower**: `src/flame.ts` moves the cubes of the flame and of the small fires it leaves; `flamePuff` in `src/main.ts` does the damage ten times a second. The model is `flamer` in `src/body.ts`. In co-op the state of a player says what the flame aims at (`j`), and every hit is an impact of kind `f`.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.

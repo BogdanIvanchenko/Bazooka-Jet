@@ -19,6 +19,7 @@ import { Coat, noCoat } from './coat';
 import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
 import { KeepOut } from './keepout';
+import { panedMaterial } from './mirror';
 import { cutaway } from './cutaway';
 import { Door, type DoorState } from './door';
 
@@ -120,7 +121,7 @@ export class Level {
   private skyFlow = 0;
   private readonly outer = new THREE.Group(); // outer walls
   private readonly group = new THREE.Group(); // inner walls
-  private readonly targetMat = cutaway(new THREE.MeshLambertMaterial({ vertexColors: true }), 'lambert', undefined, true);
+  private readonly targetMat = cutaway(panedMaterial(), 'panes', undefined, true);
   private readonly floor = groundMaterial(floorTexture());
   private readonly ground = new GroundMesh(this.floor.mat);
   private readonly trimMat = cutaway(new THREE.MeshBasicMaterial({ color: 0xff8a2a }), 'basic', undefined, true);

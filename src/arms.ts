@@ -1,5 +1,6 @@
 import { between, fine, limb, scuffed, type P3, type Paint } from './body';
 import { bowGeometry } from './bow';
+import { spasGeometry } from './spas';
 
 /**
  * Models of the machine gun and the three newer rifles, from fine voxels, each with a colour of its own. The right hand holds
@@ -212,13 +213,14 @@ const legs: Paint = (x, y, z) => {
 };
 export const bipodGeometry = fine([-0.16, -0.34, -0.03], [0.16, 0.02, 0.05], legs);
 
-/** In the order of GUNS, after the flamethrower: PKM, AK-74M, AR-15, AUG A4, and the bow, see bow.ts. */
+/** In the order of GUNS, after the flamethrower: PKM, AK-74M, AR-15, AUG A4, the bow, see bow.ts, and the SPAS-12, see spas.ts. */
 export const ARMS = [
   fine([-0.06, -0.13, -0.37], [0.06, 0.15, 0.84], pkm),
   fine([-0.05, -0.13, -0.31], [0.04, 0.14, 0.67], ak),
   fine([-0.04, -0.13, -0.3], [0.04, 0.15, 0.65], ar),
   fine([-0.04, -0.13, -0.36], [0.05, 0.18, 0.5], aug),
   bowGeometry,
+  spasGeometry,
 ];
 export const ARM_MAGAZINES = [
   fine([-0.06, -0.16, 0.02], [0.06, 0.08, 0.21], pkmBox),

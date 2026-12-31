@@ -91,73 +91,148 @@ function raster(r: RoadDef, res: number): Raster {
   return out;
 }
 
+const NONE = -32768; // no road here
+/** A square of the roads, with a number for every place in it. */
+class Tile {
+  /** What it looks like, once it was asked for. */
+  made: { cells: Uint32Array; ny: number; lo: number; road: number; geo: THREE.BufferGeometry | null } | null = null;
+  constructor(readonly size: number, readonly x0: number, readonly z0: number, readonly top = new Int16Array(size * size).fill(NONE), readonly what = new Uint16Array(size * size), readonly floor = new Int16Array(size * size)) {}
+  /** The same roads at other heights. */
+  copy(): Tile {
+    return new Tile(this.size, this.x0, this.z0, this.top.slice(), this.what, this.floor.slice());
+  }
+}
+/** The columns of the ground below roads: their numbers, the lowest place of the road (voxels), how deep it goes, how many voxels of it there are and how high the ground dug for it is. */
+interface Bed { at: Int32Array; low: Float64Array; deep: Float64Array; full: Uint8Array; dug: Float32Array }
+
 /** All roads of a level. */
 export class RoadBed {
-  /** Place → height of its top in voxels, and kind and road number (kind + 8 · number). */
-  readonly top = new Map<number, number>();
-  readonly what = new Map<number, number>();
-  private readonly floor = new Map<number, number>(); // place → height of the ground dug for it, voxels
+  /** By place: height of the top in voxels, kind and road number (kind + 8 · number), and height of the ground dug for it. */
+  private readonly tiles = new Map<number, Tile>();
+  private readonly size: number;
+  private bed: Bed | null = null;
+  private fine: Float32Array | null = null; // the ground it was laid on
 
   /** Voxels per metre. */
   readonly res: number;
 
   constructor(readonly roads: RoadDef[]) {
     this.res = Math.max(...roads.map((r) => r.res));
+    this.size = chunkOf(this.res);
   }
 
-  /** Lays them on the ground: n × n columns with the exact heights `fine`. Digs into `h`. */
-  lay(h: Float32Array, fine: Float32Array, hollow: (i: number) => boolean, half: number, res: number, n: number) {
+  private tile(x: number, z: number): Tile | undefined {
+    return this.tiles.get(Math.floor(x / this.size) + 64 + 128 * (Math.floor(z / this.size) + 64));
+  }
+
+  /**
+   * Lays them on the ground: n × n columns with the exact heights `fine`. Digs into `h`.
+   * `before`: the same roads on ground that was different in some places. Only what is on those is worked out.
+   */
+  lay(h: Float32Array, fine: Float32Array, hollow: (i: number) => boolean, half: number, res: number, n: number, before: RoadBed | null = null) {
     const all = this.res, V = 1 / all, kerb = Math.round(all / 8);
     const at = (x: number, z: number) => fine[Math.min(n - 1, Math.max(0, x)) + n * Math.min(n - 1, Math.max(0, z))];
     const height = (x: number, z: number) => {
       const a = ((x + 0.5) * V + half) * res - 0.5, b = ((z + 0.5) * V + half) * res - 0.5, i = Math.floor(a), j = Math.floor(b), p = a - i, q = b - j;
       return (at(i, j) * (1 - p) + at(i + 1, j) * p) * (1 - q) + (at(i, j + 1) * (1 - p) + at(i + 1, j + 1) * p) * q;
     };
-    const cols = new Map<number, { low: number; count: number; deep: number }>(), most = Math.floor(half * all);
-    // how many voxels of a road have their middle in a column of the ground
-    const across = Array.from({ length: n }, (_, i) => Math.ceil(((i + 1) / res - half) * all - 0.5) - Math.ceil((i / res - half) * all - 0.5)), full = (i: number) => across[i % n] * across[Math.floor(i / n)];
-    this.roads.forEach((r, no) => {
-      for (const [q, kind] of raster(r, all)) {
-        const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2;
-        if (x < -most || z < -most || x >= most || z >= most) continue;
-        const i = Math.floor(((x + 0.5) * V + half) * res) + n * Math.floor(((z + 0.5) * V + half) * res);
-        if (hollow(i)) continue;
-        const old = this.what.get(q);
-        if (old !== undefined) { // a crossing: tarmac goes first, and has no lines
-          const o = old & 7;
-          if (kind >= WALK && o >= WALK) {
-            if (o === KERB && kind !== KERB) this.what.set(q, kind + 8 * no);
+    const most = Math.floor(half * all), S = this.size, column = (x: number) => Math.floor(((x + 0.5) * V + half) * res);
+    const old = before?.bed && before.fine?.length === fine.length ? before : null;
+    // the voxels whose middle is in each row of columns: from, to
+    const from = new Int32Array(n + 1).fill(most);
+    for (let x = most - 1; x >= -most; x--) from[column(x)] = x;
+    for (let i = n - 1; i >= 0; i--) from[i] = Math.min(from[i], from[i + 1]);
+    /** All places of the road in a column of the ground. */
+    const each = (i: number, run: (t: Tile, o: number, x: number, z: number) => void, write: boolean) => {
+      const a = i % n, b = Math.floor(i / n);
+      for (let z = from[b]; z < from[b + 1]; z++) for (let x = from[a]; x < from[a + 1]; x++) {
+        let t = this.tile(x, z);
+        if (!t) continue;
+        const o = x - t.x0 + S * (z - t.z0);
+        if (t.top[o] === NONE) continue;
+        if (write && old && t === old.tile(x, z)) this.tiles.set(Math.floor(x / S) + 64 + 128 * (Math.floor(z / S) + 64), (t = t.copy()));
+        run(t, o, x, z);
+      }
+    };
+    let bed: Bed;
+    if (old) {
+      for (const [k, t] of old.tiles) this.tiles.set(k, t);
+      bed = { ...old.bed!, low: old.bed!.low.slice(), dug: old.bed!.dug.slice() };
+      const was = old.fine!, other = (i: number) => {
+        const a = i % n, b = Math.floor(i / n);
+        for (let z = Math.max(0, b - 1); z <= Math.min(n - 1, b + 1); z++) for (let x = Math.max(0, a - 1); x <= Math.min(n - 1, a + 1); x++) if (fine[x + n * z] !== was[x + n * z]) return true;
+        return false;
+      };
+      bed.at.forEach((i, k) => {
+        if (!other(i)) return;
+        let low = Infinity, same = true;
+        const top = (t: Tile, o: number, y: number) => y + ((t.what[o] & 7) >= WALK ? kerb : 0);
+        each(i, (t, o, x, z) => {
+          const y = Math.round(height(x, z) * all);
+          low = Math.min(low, y);
+          if (t.top[o] !== top(t, o, y)) same = false;
+        }, false);
+        bed.low[k] = low;
+        if (!same) each(i, (t, o, x, z) => (t.top[o] = top(t, o, Math.round(height(x, z) * all))), true);
+      });
+    } else {
+      const cols = new Map<number, { low: number; count: number; deep: number }>();
+      // how many voxels of a road have their middle in a column of the ground
+      const across = Array.from({ length: n }, (_, i) => Math.ceil(((i + 1) / res - half) * all - 0.5) - Math.ceil((i / res - half) * all - 0.5)), full = (i: number) => across[i % n] * across[Math.floor(i / n)];
+      this.roads.forEach((r, no) => {
+        for (const [q, kind] of raster(r, all)) {
+          const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2;
+          if (x < -most || z < -most || x >= most || z >= most) continue;
+          const i = column(x) + n * column(z);
+          if (hollow(i)) continue;
+          let t = this.tile(x, z);
+          if (!t) {
+            const a = Math.floor(x / S), b = Math.floor(z / S);
+            this.tiles.set(a + 64 + 128 * (b + 64), (t = new Tile(S, a * S, b * S)));
+          }
+          const o = x - t.x0 + S * (z - t.z0);
+          if (t.top[o] !== NONE) { // a crossing: tarmac goes first, and has no lines
+            const was = t.what[o] & 7;
+            if (kind >= WALK && was >= WALK) {
+              if (was === KERB && kind !== KERB) t.what[o] = kind + 8 * no;
+              continue;
+            }
+            if (kind >= WALK) continue;
+            t.what[o] = (was < WALK ? TAR : kind) + 8 * no;
+            t.top[o] = Math.round(height(x, z) * all);
+            const c = cols.get(i)!;
+            c.deep = Math.max(c.deep, r.depth);
             continue;
           }
-          if (kind >= WALK) continue;
-          this.what.set(q, (o < WALK ? TAR : kind) + 8 * no);
-          this.top.set(q, Math.round(height(x, z) * all));
-          const c = cols.get(i)!;
-          c.deep = Math.max(c.deep, r.depth);
-          continue;
+          const y = Math.round(height(x, z) * all), c = cols.get(i);
+          t.what[o] = kind + 8 * no;
+          t.top[o] = y + (kind >= WALK ? kerb : 0);
+          if (c) {
+            c.low = Math.min(c.low, y);
+            c.count++;
+            c.deep = Math.max(c.deep, r.depth);
+          } else cols.set(i, { low: y, count: 1, deep: r.depth });
         }
-        const y = Math.round(height(x, z) * all), c = cols.get(i);
-        this.what.set(q, kind + 8 * no);
-        this.top.set(q, y + (kind >= WALK ? kerb : 0));
-        if (c) {
-          c.low = Math.min(c.low, y);
-          c.count++;
-          c.deep = Math.max(c.deep, r.depth);
-        } else cols.set(i, { low: y, count: 1, deep: r.depth });
-      }
-    });
-    // where the road covers a column of the ground only in part, that stays just below the top of the road
-    for (const [i, c] of cols) h[i] = Math.min(h[i], Math.floor((c.low * V - (c.count >= full(i) ? c.deep : 0.01)) * res + 1e-6) / res);
-    for (const q of this.top.keys()) {
-      const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2;
-      this.floor.set(q, h[Math.floor(((x + 0.5) * V + half) * res) + n * Math.floor(((z + 0.5) * V + half) * res)] * all);
+      });
+      const list = [...cols];
+      bed = { at: Int32Array.from(list, ([i]) => i), low: Float64Array.from(list, ([, c]) => c.low), deep: Float64Array.from(list, ([, c]) => c.deep), full: Uint8Array.from(list, ([i, c]) => Number(c.count >= full(i))), dug: new Float32Array(list.length).fill(NaN) };
     }
+    bed.at.forEach((i, k) => {
+      // where the road covers a column of the ground only in part, that stays just below the top of the road
+      h[i] = Math.min(h[i], Math.floor((bed.low[k] * V - (bed.full[k] ? bed.deep[k] : 0.01)) * res + 1e-6) / res);
+      if (h[i] === bed.dug[k]) return;
+      bed.dug[k] = h[i];
+      const y = Math.floor(h[i] * all + 1e-6);
+      each(i, (t, o) => (t.floor[o] = y), true);
+    });
+    this.bed = bed;
+    this.fine = fine;
   }
 
   /** Height of the road at a place, undamaged, or −Infinity where there is none. */
   at(x: number, z: number): number {
-    const y = this.top.get(key(Math.floor(x * this.res), Math.floor(z * this.res)));
-    return y === undefined ? -Infinity : y / this.res;
+    const a = Math.floor(x * this.res), b = Math.floor(z * this.res), t = this.tile(a, b), y = t ? t.top[a - t.x0 + this.size * (b - t.z0)] : NONE;
+    return y === NONE ? -Infinity : y / this.res;
   }
 
   private colour(what: number, x: number, y: number, z: number, top: number): number {
@@ -169,26 +244,34 @@ export class RoadBed {
     return tone(rgbOf(r.color), 0.94 + 0.05 * Math.round(n * 2.4));
   }
 
-  pieces(): RoadPiece[] {
-    const V = 1 / this.res, CHUNK = chunkOf(this.res), chunks = new Map<number, number[]>();
-    for (const q of this.top.keys()) {
-      const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2, c = Math.floor(x / CHUNK) + 64 + 128 * (Math.floor(z / CHUNK) + 64), list = chunks.get(c);
-      if (list) list.push(q);
-      else chunks.set(c, [q]);
+  private make(t: Tile): NonNullable<Tile['made']> {
+    const S = this.size, { top, what, floor, x0, z0 } = t;
+    let lo = Infinity, hi = -Infinity, road = -1;
+    for (let o = 0; o < top.length; o++) {
+      if (top[o] === NONE) continue;
+      if (road < 0) road = what[o] >> 3;
+      lo = Math.min(lo, floor[o]);
+      hi = Math.max(hi, top[o]);
     }
-    return [...chunks].map(([c, list]) => {
-      const x0 = ((c % 128) - 64) * CHUNK, z0 = (Math.floor(c / 128) - 64) * CHUNK;
-      let lo = Infinity, hi = -Infinity;
-      for (const q of list) {
-        lo = Math.min(lo, Math.floor(this.floor.get(q)! + 1e-6));
-        hi = Math.max(hi, this.top.get(q)!);
+    const ny = Math.max(1, hi - lo), cells = new Uint32Array(S * S * ny);
+    for (let o = 0; o < top.length; o++) {
+      if (top[o] === NONE) continue;
+      const x = o % S, z = Math.floor(o / S);
+      for (let y = Math.max(lo, Math.min(top[o] - 1, floor[o])); y < top[o]; y++) cells[x + S * (z + S * (y - lo))] = this.colour(what[o], x0 + x, y, z0 + z, top[o]);
+    }
+    return { cells, ny, lo, road, geo: null };
+  }
+
+  /** `keep`: meshes are remembered, and shared by all who ask for them. */
+  pieces(keep: boolean): { piece: RoadPiece; geo: THREE.BufferGeometry }[] {
+    const V = 1 / this.res, S = this.size;
+    return [...this.tiles.values()].map((t) => {
+      const m = t.made ?? this.make(t), { cells, ny } = m, piece = new RoadPiece(cells, { nx: S, ny, nz: S, cells }, new THREE.Vector3(t.x0 * V, m.lo * V, t.z0 * V), V, { road: m.road }, null), geo = m.geo ?? piece.geometry();
+      if (keep) {
+        m.geo = geo;
+        t.made = m;
       }
-      const ny = Math.max(1, hi - lo), cells = new Uint32Array(CHUNK * CHUNK * ny);
-      for (const q of list) {
-        const x = (q % W) - W / 2, z = Math.floor(q / W) - W / 2, top = this.top.get(q)!, what = this.what.get(q)!;
-        for (let y = Math.min(top - 1, Math.floor(this.floor.get(q)! + 1e-6)); y < top; y++) if (y >= lo) cells[x - x0 + CHUNK * (z - z0 + CHUNK * (y - lo))] = this.colour(what, x, y, z, top);
-      }
-      return new RoadPiece(cells, { nx: CHUNK, ny, nz: CHUNK, cells }, new THREE.Vector3(x0 * V, lo * V, z0 * V), V, { road: this.what.get(list[0])! >> 3 }, null);
+      return { piece, geo };
     });
   }
 }
