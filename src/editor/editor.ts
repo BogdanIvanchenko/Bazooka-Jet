@@ -7,7 +7,7 @@ import { Details } from '../detail';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, type CameraNumber, defaultCamera, DEFAULT_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, DAY, type CameraNumber, defaultCamera, DEFAULT_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -18,6 +18,7 @@ import { bake, decodeAir } from '../bake';
 import { curvePoints, loopCurve } from '../curve';
 import { PATH, pathOutline, type PathDef } from '../paths';
 import { SKY, defaultSky, type SkyDef } from '../sky';
+import { KeepOut, barMask, barsOf } from '../keepout';
 import { DESIGN, GRASS_LOOKS, LOOK_WIDE, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
@@ -175,20 +176,21 @@ const LINK_ACTS: Partial<Record<Item['kind'], (i: Item) => [type: string, set: R
 const PATH_TOOL = { tool: 'path' as const, label: 'Path', key: '', icon: '<path d="M6 40C10 26 40 30 38 18 37 10 24 12 26 4h12c0 6 14 4 15 14 1 14-26 12-27 22z"/>' };
 const COAT_TOOL = { tool: 'coat' as const, label: 'Paint', key: '', icon: '<path d="M22 24 44 4l10 9-21 21z"/><path d="M20 26l11 10c-4 6-16 5-25 4 7-3 5-12 14-14z"/>' };
 /** Brushes that put things on the ground. */
-type ScatterTool = 'rock' | 'grass' | 'line' | 'road' | 'pole' | 'erase';
+type ScatterTool = 'rock' | 'grass' | 'bar' | 'line' | 'road' | 'pole' | 'erase';
 /** Those that draw a line. */
 type Along = 'path' | 'line' | 'road' | 'pole';
-const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'drawWall' | 'drawRoad' | 'drawPoles' | 'eraser'; label: string; key: string; icon: string }[] = [
+const SCATTER_TOOLS: { tool: 'scatterRock' | 'scatterGrass' | 'keepOut' | 'drawWall' | 'drawRoad' | 'drawPoles' | 'eraser'; label: string; key: string; icon: string }[] = [
   { tool: 'scatterRock', label: 'Rocks', key: '', icon: '<path d="M4 38l4-12 10-4 8 6 2 10zM30 38l4-20 12-6 10 10 2 16z"/>' },
   { tool: 'scatterGrass', label: 'Grass', key: '', icon: '<path d="M8 40 4 20l9 14 1-24 7 24 8-20-1 22 9-26 1 24 10-16-5 22z"/>' },
   { tool: 'drawWall', label: 'Walls', key: '', icon: '<path d="M4 10h54v28H4z"/><path class="solid" d="M4 19h54M4 29h54M20 10v9m20-9v9M12 19v10m18-10v10m18-10v10M20 29v9m20-9v9"/>' },
   { tool: 'drawRoad', label: 'Road', key: '', icon: '<path d="M22 6h18l16 34H6z"/><path class="solid" d="M31 9v5m0 5v6m0 5v8"/>' },
   { tool: 'drawPoles', label: 'Poles', key: '', icon: '<path d="M13 40V7M13 12C20 6 24 6 29 6M47 40V7M47 12C52 7 55 6 60 6"/><path class="solid" d="M13 15q17 12 34 0M23 6h9M54 6h7"/>' },
+  { tool: 'keepOut', label: 'Out of reach', key: '', icon: '<path d="M31 5a17 17 0 1 0 .1 0z"/><path class="solid" d="M19 34 43 10"/>' },
   { tool: 'eraser', label: 'Erase', key: '', icon: '<path d="M6 28 30 6l20 12-24 22H16z"/><path class="solid" d="M18 17l20 12M10 41h46"/>' },
 ];
 /** What the eraser takes away. */
-const ERASE = ['Everything', 'Grass', 'Rocks', 'Walls', 'Roads', 'Poles'];
-const SCATTER: Partial<Record<string, ScatterTool>> = { scatterRock: 'rock', scatterGrass: 'grass', drawWall: 'line', drawRoad: 'road', drawPoles: 'pole', eraser: 'erase' };
+const ERASE = ['Everything', 'Grass', 'Rocks', 'Walls', 'Roads', 'Poles', 'Out of reach zones'];
+const SCATTER: Partial<Record<string, ScatterTool>> = { scatterRock: 'rock', scatterGrass: 'grass', keepOut: 'bar', drawWall: 'line', drawRoad: 'road', drawPoles: 'pole', eraser: 'erase' };
 
 type GroundTool = AreaTool | BrushMode | 'hole' | 'coat' | SpanTool | ZoneTool | 'path' | (typeof SCATTER_TOOLS)[number]['tool'];
 const GROUND_TOOLS = [...ZONE_TOOLS, ...AREA_TOOLS, ...BRUSHES.filter((b) => b !== FLAT_TOOL), HOLE_TOOL, FLAT_TOOL, ...SPAN_TOOLS, PATH_TOOL, COAT_TOOL, ...SCATTER_TOOLS];
@@ -242,7 +244,7 @@ const clamp = THREE.MathUtils.clamp;
 
 export class Editor {
   active = false;
-  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), time: 'Day', times: {}, water: null, weather: null, sky: defaultSky() };
+  private set: Settings = { name: '', arena: 44, border: false, camera: defaultCamera(), terrainRes: 4, ground: null, objectRes: 12, lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes, water: null, weather: null, sky: defaultSky() };
   private items: Item[] = [];
   private selected = new Set<number>();
   private objects = new Map<number, THREE.Group>();
@@ -276,7 +278,7 @@ export class Editor {
   private readonly nextPath: Omit<PathDef, 'points'> = { w: 3, h: -0.25, soft: 0.4 };
   private readonly nextRoad = defaultRoad();
   private readonly nextPole = defaultPole();
-  private readonly nextPatch = { rock: defaultPatch('rock'), grass: defaultPatch('grass') };
+  private readonly nextPatch = { rock: defaultPatch('rock'), grass: defaultPatch('grass'), bar: defaultPatch('bar') };
   private design = 0; // of the next wall
   private editDesign: number | null = null; // the one whose settings are shown
   private erasing = false;
@@ -369,6 +371,10 @@ export class Editor {
   private readonly outlines = new Outlines();
   private readonly handles = new Map<Handle, THREE.Mesh>();
   private readonly blockedArea = sheet(0xff3a2a, 0.28);
+  /** Zones that players can't enter, with a line around them. */
+  private readonly barArea = sheet(0xff2d95, 0.3);
+  private readonly barLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff2d95, depthTest: false, transparent: true, opacity: 0.8 }));
+  private barKey = '';
   private readonly trapArea = sheet(0xffc040, 0.25);
   /** Selected ground, and the outline while it is being drawn. */
   private readonly patch = sheet(0xff9a3c, 0.45, true);
@@ -414,9 +420,10 @@ export class Editor {
 
   constructor(private readonly host: EditorHost) {
     this.root.visible = false;
-    this.root.add(this.arrows.group, this.dots.group, this.outlines.group, this.blockedArea, this.trapArea, this.patch, this.ball, this.disc, this.loopLine, this.edges, this.tubeGroup);
+    this.root.add(this.arrows.group, this.dots.group, this.outlines.group, this.blockedArea, this.trapArea, this.barArea, this.barLine, this.patch, this.ball, this.disc, this.loopLine, this.edges, this.tubeGroup);
     this.edges.renderOrder = 905;
-    this.edges.frustumCulled = false;
+    this.barLine.renderOrder = 900;
+    this.edges.frustumCulled = this.barLine.frustumCulled = false;
     this.loopLine.renderOrder = 910;
     this.loopLine.frustumCulled = false;
     const handleGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -501,7 +508,7 @@ export class Editor {
   // ---------- state, history, saving ----------
 
   private setLevel(d: LevelData) {
-    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, time: d.time, times: structuredClone(d.times), water: d.water && { ...d.water }, weather: d.weather && { ...d.weather }, sky: d.sky && { ...d.sky } };
+    this.set = { name: d.name, arena: d.arena, border: d.border, camera: { ...d.camera }, terrainRes: d.terrain.res, ground: d.terrain.ground ? { ...d.terrain.ground } : null, objectRes: d.objectRes, lighting: { ...d.lighting }, time: d.time, times: structuredClone(d.times), day: d.day, water: d.water && { ...d.water }, weather: d.weather && { ...d.weather }, sky: d.sky && { ...d.sky } };
     this.items = itemsOf(d);
     this.setExtras({ ...d.terrain, patches: d.patches, lines: d.lines, designs: d.designs, poles: d.poles });
     this.rules = rulesOf(d, this.items);
@@ -1435,6 +1442,9 @@ export class Editor {
     } else if (d.mode === 'box') {
       this.boxEl.style.display = 'none';
       const lo = this.mouse.clone().min(this.downAt), hi = this.mouse.clone().max(this.downAt);
+      const spot = this.mouse.distanceTo(this.downAt) < 4 ? this.surfacePoint() : null, bar = spot && this.barAt(spot);
+      // another click selects what is below it
+      if (bar && (d.add || !this.drawn.some((q) => q.def === bar))) return this.selectDrawn({ kind: 'patch', def: bar }, d.add);
       const area = this.areaAt(this.surfacePoint()); // a click on shaped ground selects it
       const at = this.surfacePoint(), under = area ?? (at && this.zoneAround(at));
       const ids = this.mouse.distanceTo(this.downAt) < 4 ? (under ? [under.id] : []) : this.items
@@ -1788,7 +1798,7 @@ export class Editor {
   /** Gives what was painted and erased its new edges. Patches that were erased completely are gone. */
   /** What is selected, for copying its settings: objects, drawn things, or bridges. */
   private copyables(): Copyable[] {
-    if (this.drawn.length) return this.drawn.map((d) => d.kind === 'patch' ? { kind: `patch ${d.def.kind}`, name: d.def.kind === 'rock' ? 'Rocks' : 'Grass', def: d.def }
+    if (this.drawn.length) return this.drawn.map((d) => d.kind === 'patch' ? { kind: `patch ${d.def.kind}`, name: d.def.kind === 'bar' ? 'Out of reach zone' : d.def.kind === 'rock' ? 'Rocks' : 'Grass', def: d.def }
       : { kind: d.kind, name: { path: 'Path', line: 'Drawn wall', road: 'Road', pole: 'Row of poles' }[d.kind], def: d.def });
     if (this.selectedBridges.size) return [...this.selectedBridges].map((b) => ({ kind: b.rock ? 'rock' : 'bridge', name: b.rock ? 'Rock' : 'Bridge', def: b }));
     return this.selection.map((i) => ({ kind: i.kind, name: i.kind === 'area' ? itemName(i) : this.nameOf(i.id), def: i }));
@@ -1878,6 +1888,11 @@ export class Editor {
     if (road) return { kind: 'road', def: road };
     const path = chosen ? null : this.pathAt(p);
     return path && { kind: 'path', def: path };
+  }
+
+  /** The out of reach zone at a place. */
+  private barAt({ x, z }: { x: number; z: number }): PatchDef | null {
+    return barsOf(this.patches).reverse().find((p) => new KeepOut([p]).at(x, z)) ?? null;
   }
 
   private inArena(p: { x: number; z: number }): Pt {
@@ -2028,6 +2043,7 @@ export class Editor {
     if (what === 0 || what === 3) did = [this.cutLines(q, r), this.cutWalls(q, r)].some(Boolean) || did;
     if (what === 0 || what === 4) did = this.cutRoads(q, r) || did;
     if (what === 0 || what === 5) did = this.cutPoles(q, r) || did;
+    if (what === 0 || what === 6) did = this.erase('bar', q, r) || did;
     return did;
   }
 
@@ -2272,7 +2288,26 @@ export class Editor {
     this.choiceField(p, 'Voxels', '', VEHICLE.voxels.map((v) => `${+(v * 100).toFixed(2)} cm`), Math.max(0, VEHICLE.voxels.findIndex((v) => v === c.voxel)), (i) => all({ voxel: VEHICLE.voxels[i] }));
   }
 
-  private patchFields(p: HTMLElement, kind: PatchDef['kind']) {
+  private barFields(p: HTMLElement) {
+    const live = this.drawn.length > 0, tool = !!this.groundTool, next = this.nextPatch.bar;
+    p.append(el('h3', {}, `${live ? 'Out' : 'New out'} of reach zone${this.drawn.length > 1 ? 's' : ''}`));
+    if (tool) {
+      this.choiceField(p, 'Brush', 'Shift erases too', ['Paint', 'Erase'], Number(this.erasing), (i) => (this.erasing = !!i));
+      this.rangeField(p, 'Brush size', 'Width of the brush', next.r * 2, 20, 0.5, 'm', (v) => (next.r = v / 2), false, 0.5);
+    }
+    p.append(el('div', { className: 'dim ed-loose' }, 'Players can’t enter it, at any height: not on foot, by jumping or climbing, and also not in a tunnel below. They don’t see it. Bullets and grenades go through.'));
+    p.append(el('div', { className: 'dim ed-loose' }, tool ? (live ? 'Painting on adds to this zone.' : 'Hold the mouse and paint on the ground.') : 'Drag a dot to move the edge, or a small one to add a dot. Shift+click removes one.'));
+    const row = el('div', { className: 'ed-row ed-loose' });
+    if (live && tool) row.append(this.button('Move dots', () => {
+      const d = this.drawn[0];
+      this.setGroundTool(null);
+      this.selectDrawn(d);
+    }, 'Shows the dots along the edges of this zone, to change where it is'), this.button('New zone', () => this.selectDrawn(null), 'The next stroke starts a zone of its own'));
+    if (live) row.append(this.button('Delete', () => this.remove(), 'Del'));
+    if (row.childElementCount) p.append(row);
+  }
+
+  private patchFields(p: HTMLElement, kind: 'rock' | 'grass') {
     const sel = this.drawn.flatMap((d) => (d.kind === 'patch' && d.def.kind === kind ? [d.def] : [])), next = this.nextPatch[kind], now = sel[0] ?? next, live = sel.length > 0, rock = kind === 'rock';
     const set = (v: Partial<PatchDef>) => [next, ...sel].forEach((q) => Object.assign(q, v)), tool = !!this.groundTool;
     p.append(el('h3', {}, `${live ? '' : 'New '}${rock ? 'rocks' : 'grass'}`.replace(/^./, (c) => c.toUpperCase())));
@@ -2453,7 +2488,7 @@ export class Editor {
     const trees = this.items.filter((i): i is TreeItem => i.kind === 'tree').map(({ x, z, trunk }) => ({ x, z, trunk }));
     const houses = this.items.filter((i): i is HouseItem => i.kind === 'house'), vehicles = this.items.filter((i): i is VehicleItem => i.kind === 'vehicle');
     const crafts = this.items.filter((i): i is CraftItem => i.kind === 'craft'), models = craftsIn(crafts).map((id) => library.get(id)!);
-    const def = { trees, houses, vehicles, crafts, models, drawTrees: false as const, patches: this.patches, lines: this.lines, designs: this.designs, poles: this.poles, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
+    const def = { trees, houses, vehicles, crafts, models, drawTrees: false as const, patches: this.patches.map((p) => (p.kind === 'bar' ? NO_PATCH : p)), lines: this.lines, designs: this.designs, poles: this.poles, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
     const key = JSON.stringify([{ ...def, models: library.version }, this.groundKey]);
     if (key === this.sceneryKey) return;
     this.sceneryKey = key;
@@ -2773,8 +2808,8 @@ export class Editor {
       this.loopLine.geometry.dispose();
       this.loopLine.geometry = new THREE.BufferGeometry().setFromPoints((d.kind !== 'path' ? lineCurve({ design: 0, points: curvePoints(d.raw, 60) }, 0.2) : d.raw).map(([x, z]) => new THREE.Vector3(x, terrain.top(x, z) + 0.08, z)));
     }
-    const brush = (tool === 'rock' || tool === 'grass' || tool === 'erase') && this.overCanvas && (!d || d.mode === 'paint' || d.mode === 'erase') ? this.surfacePoint() : null;
-    const spots: [Pt[], number][] = brush ? [[[[brush.x, brush.z]], tool === 'erase' ? this.eraseSize / 2 : this.nextPatch[tool as 'rock' | 'grass'].r]] : this.drawn.flatMap((q): [Pt[], number][] => (q.kind === 'patch' || (q.kind === 'road' && this.drawn.length === 1) ? [] : [[lineCurve({ design: 0, points: q.def.points }, 0.25), (q.kind === 'path' ? q.def.w : q.kind === 'road' ? roadWidth(q.def) : q.kind === 'pole' ? 0.8 : this.designs[q.def.design].t + 0.3) / 2]]));
+    const brush = (tool === 'rock' || tool === 'grass' || tool === 'bar' || tool === 'erase') && this.overCanvas && (!d || d.mode === 'paint' || d.mode === 'erase') ? this.surfacePoint() : null;
+    const spots: [Pt[], number][] = brush ? [[[[brush.x, brush.z]], tool === 'erase' ? this.eraseSize / 2 : this.nextPatch[tool as PatchDef['kind']].r]] : this.drawn.flatMap((q): [Pt[], number][] => (q.kind === 'patch' || (q.kind === 'road' && this.drawn.length === 1) ? [] : [[lineCurve({ design: 0, points: q.def.points }, 0.25), (q.kind === 'path' ? q.def.w : q.kind === 'road' ? roadWidth(q.def) : q.kind === 'pole' ? 0.8 : this.designs[q.def.design].t + 0.3) / 2]]));
     this.syncEdges();
     if (!spots.length) return false;
     const erase = !!brush && (tool === 'erase' || this.erasing || (d?.mode === 'paint' ? !d.stroke : this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')));
@@ -2783,13 +2818,27 @@ export class Editor {
       this.patchKey = key;
       this.patch.geometry.dispose();
       const mat = this.patch.material as THREE.MeshBasicMaterial;
-      mat.color.set(erase ? 0xff6a4a : brush ? 0x7ddc6f : 0xff9a3c);
+      mat.color.set(erase ? 0xff6a4a : tool === 'bar' ? 0xff2d95 : brush ? 0x7ddc6f : 0xff9a3c);
       mat.opacity = brush ? 0.3 : 0.18; // what is on the ground there matters more
       const road = brush ? 0 : Math.max(0, ...this.drawn.map((q) => (q.kind === 'road' ? q.def.depth : 0)));
       this.patch.geometry = terrain.patch(alongMask(terrain, spots), 0.03 + road);
     }
     this.patch.visible = true;
     return true;
+  }
+
+  /** Shows where players can't go. */
+  private syncBars() {
+    const bars = barsOf(this.patches), key = bars.length ? `${this.groundKey}/${this.openTunnels}/${this.drag?.mode === 'paint'}/${JSON.stringify(bars)}` : '';
+    this.barArea.visible = this.barLine.visible = bars.length > 0;
+    if (key === this.barKey) return;
+    this.barKey = key;
+    const { terrain, view } = this.host.level, at = ([x, z]: Pt) => new THREE.Vector3(x, view.at(x, z) + 0.05, z);
+    this.barArea.geometry.dispose();
+    this.barArea.geometry = bars.length ? terrain.patch(barMask(terrain, bars), 0.04) : new THREE.BufferGeometry();
+    this.barLine.geometry.dispose();
+    // while one is painted, its edges aren't known yet
+    this.barLine.geometry = new THREE.BufferGeometry().setFromPoints(bars.flatMap((p) => (p.strokes.length || p.cuts.length ? [] : patchEdges(p).flatMap((l) => l.flatMap((q, i) => [at(q), at(l[(i + 1) % l.length])])))));
   }
 
   /** Draws a line around the selected patches. */
@@ -3005,6 +3054,7 @@ export class Editor {
     this.syncGround();
     this.syncScenery();
     this.syncPatch();
+    this.syncBars();
     this.syncHoles();
     this.syncBridges();
     this.syncCoat();
@@ -3150,7 +3200,7 @@ export class Editor {
   }
 
   private buildChecks() {
-    const { issues, unreachable, traps, cell } = checkLevel(this.set.arena, this.items, this.host.level.terrain, this.set.water, this.rules, this.lines.map((l) => ({ t: this.designs[l.design].t, h: this.designs[l.design].h, points: lineCurve(l, 0.2) })));
+    const { issues, unreachable, traps, cell } = checkLevel(this.set.arena, this.items, this.host.level.terrain, this.set.water, this.rules, this.lines.map((l) => ({ t: this.designs[l.design].t, h: this.designs[l.design].h, points: lineCurve(l, 0.2) })), new KeepOut(this.patches));
     const { wanted } = this.host.level.scenery;
     this.loose.forEach((b) => issues.push({ text: `A ${b.rock ? 'rock' : 'bridge'} touches no ground, so it falls: move an end back to a hill`, ids: [], run: () => this.selectBridge(b) }));
     if (wanted.rocks > SCENERY.rocks) issues.push({ text: `Too many rocks: ${wanted.rocks - SCENERY.rocks} are left out`, ids: [] });
@@ -3328,7 +3378,8 @@ export class Editor {
     if (scatter === 'pole' || drawn?.kind === 'pole') return this.poleFields(p);
     if (scatter === 'line' || drawn?.kind === 'line') return this.lineFields(p);
     if (scatter === 'rock' || scatter === 'grass') return this.patchFields(p, scatter);
-    if (drawn?.kind === 'patch') return this.patchFields(p, drawn.def.kind);
+    if (scatter === 'bar' || (drawn?.kind === 'patch' && drawn.def.kind === 'bar')) return this.barFields(p);
+    if (drawn?.kind === 'patch' && drawn.def.kind !== 'bar') return this.patchFields(p, drawn.def.kind);
     if (isSpan(this.groundTool) || this.selectedBridges.size) {
       this.spanFields(p, isSpan(this.groundTool) ? this.groundTool : null);
       return;
@@ -4100,6 +4151,7 @@ export class Editor {
       this.commit();
     });
     p.append(el('label', { className: 'ed-wide' }, el('span', {}, 'Time'), moods));
+    this.rangeField(p, 'Day length', 'How many real minutes a whole day and night last in the game. It begins at the time chosen above. At 0 that time stays; here it always does', s.day, DAY.max, 5, 'min', (v) => (this.set.day = v), true);
     if (changed) p.append(el('div', { className: 'ed-row' }, this.button(`Reset ${s.time}`, () => {
       s.lighting = moodOf(s.time, { lighting: l, time: '', times: {} });
       this.commit();
@@ -4328,7 +4380,7 @@ export class Editor {
 
     for (const a of GROUND_TOOLS) {
       const area = a.tool === 'rect' || a.tool === 'lasso';
-      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${a.tool === 'eraser' ? 'Rub out what was painted or drawn: ' : ['line', 'road', 'pole'].includes(SCATTER[a.tool]!) ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : a.tool === 'coat' ? 'Colour the ground with a sphere: ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
+      const b = this.button('', () => this.setGroundTool(this.groundTool === a.tool ? null : a.tool), `${a.tool === 'keepOut' ? 'Paint where players can’t go: ' : a.tool === 'eraser' ? 'Rub out what was painted or drawn: ' : ['line', 'road', 'pole'].includes(SCATTER[a.tool]!) ? 'Draw ' : SCATTER[a.tool] ? 'Paint ' : isZone(a.tool) ? 'Draw a trigger zone: ' : area ? 'Select ground: ' : a.tool === 'hole' ? 'Bore a ' : isSpan(a.tool) ? 'Add a ' : a.tool === 'path' ? 'Draw a ' : a.tool === 'coat' ? 'Colour the ground with a sphere: ' : 'Sculpt ground: '}${a.label.toLowerCase()}${a.key && ` (${a.key})`}`);
       b.innerHTML = `<svg viewBox="0 0 62 44" aria-hidden="true">${a.icon}</svg>`;
       b.append(el('span', {}, a.label), el('kbd', {}, a.key));
       (SCATTER[a.tool] ? this.scatterTiles : isZone(a.tool) ? this.zoneTiles : area ? this.areaTiles : this.brushTiles).append(b);
@@ -4403,6 +4455,8 @@ function alongMask(t: Terrain, lines: [Pt[], number][]): Mask {
       if (Math.hypot((i + 0.5) * t.cell - t.half - x, (k + 0.5) * t.cell - t.half - z) <= r) all.f[i + t.n * k] = 1;
   return all;
 }
+/** Stands for painted things that nothing is built for, so that the others keep their numbers. */
+const NO_PATCH: PatchDef = { ...defaultPatch('bar'), strokes: [], cuts: [], seed: 0 };
 const isEmpty = (i: Item) => i.kind === 'area' && i.h === 0 && !i.tex;
 const outlineKey = (a: AreaItem) => `${a.x}/${a.z}/${a.points.join()}`;
 

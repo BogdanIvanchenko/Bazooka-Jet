@@ -10,19 +10,25 @@ export type Field = { key: string; label: string; hint?: string } & (
   | { kind: 'color' | 'text'; start: string }
   | { kind: 'choice'; start: string; options: Record<string, string> }
 );
-export interface ItemDef { key: string; label: string; note?: string; fields: Field[] }
+/** `strip` draws a gradient above the fields: its colours and where they are, 0–1. */
+export interface ItemDef { key: string; label: string; note?: string; fields: Field[]; strip?: (values: Record<string, number | string>) => [number, string][] }
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
-export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number }
+export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number; bipod?: number }
+export type RifleKey = 'pkm' | 'ak74m' | 'ar15' | 'aug';
 export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; hill: number; jump: number; water: number; climb: ClimbKey; over: number; up: number }
+/** Of the flamethrower. `color1` to `color4` run from the nozzle to the tip, `at2` and `at3` are where the ones in the middle are, percent. */
+export interface FlameConfig { damage: number; range: number; width: number; fuel: number; reload: number; after: number; burn: number; holes: number; color1: string; color2: string; at2: number; color3: string; at3: number; color4: string; bright: number; size: number; amount: number; speed: number; light: number; smoke: number; sparks: number; hot: number; cool: number }
+/** Of the bow and its ordinary arrows. */
+export interface BowConfig { damage: number; draw: number; nock: number; speed: number; drop: number; accuracy: number; hole: number; quiver: number; reload: number; stay: number; color: string }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: { rifle: GunConfig; pistol: GunConfig; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
+  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number } };
   picture: { quality: { quality: QualityKey; fps: number; sharp: number }; motion: MotionConfig; film: FilmConfig };
   sound: { loud: { volume: number; steps: number } };
 }
@@ -33,17 +39,18 @@ export interface FilmConfig { on: 'on' | 'off'; soft: number; grain: number; siz
 /** What makes characters climb. */
 export const CLIMBS = { key: 'With Space', off: 'Never' };
 export type ClimbKey = keyof typeof CLIMBS;
-export const QUALITIES = { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' };
+export const QUALITIES = { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High', ultra: 'Ultra' };
 export type QualityKey = keyof typeof QUALITIES;
 export const ROLES = ['assault', 'heavy', 'scout'] as const;
 export type RoleKey = (typeof ROLES)[number];
 
 const num = (key: string, label: string, start: number, min: number, max: number, step: number, unit = '', hint = ''): Field => ({ key, label, kind: 'number', start, min, max, step, unit, hint });
-const gun = (key: string, label: string, c: GunConfig): ItemDef => ({ key, label, fields: [
+const gun = (key: string, label: string, c: GunConfig, note?: string): ItemDef => ({ key, label, note, fields: [
   num('damage', 'Damage', c.damage, 1, 500, 1, 'HP', 'Health points one bullet takes. Stronger bullets also break bigger holes'),
   num('rpm', 'Fire rate', c.rpm, 30, 1500, 10, '/min', 'Bullets per minute while the mouse button is held'),
   num('range', 'Range', c.range, 5, 100, 1, 'm', 'Bullets end here. The line of fire shows it'),
   num('accuracy', 'Accuracy', c.accuracy, 0, 100, 1, '%', '100: every bullet goes to the crosshair. 0: up to 10° off'),
+  ...(c.bipod === undefined ? [] : [num('bipod', 'Accuracy on its bipod', c.bipod, 0, 100, 1, '%', 'While the character lies still. It also kicks half as much then')]),
   num('recoil', 'Recoil strength', c.recoil, 0, 100, 1, '%', 'How hard each shot throws the weapon and the camera back. It is only for the eye: bullets still go to the crosshair'),
   num('magazine', 'Magazine', c.magazine, 1, 200, 1, 'bullets'),
   num('reload', 'Reload time', c.reload, 0.1, 10, 0.1, 's', 'Shorter is faster'),
@@ -73,8 +80,61 @@ const role = (key: RoleKey, c: RoleConfig, note: string): ItemDef => ({ key, lab
 
 export const SECTIONS: SectionDef[] = [
   { key: 'weapons', label: 'Weapons', note: 'Damage counts against the health of objects.', items: [
-    gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 78, recoil: 40, magazine: 30, reload: 1 }),
+    gun('rifle', 'Assault rifle', { damage: 10, rpm: 1000, range: 60, accuracy: 60, recoil: 40, magazine: 30, reload: 1 }),
     gun('pistol', 'Pistol', { damage: 20, rpm: 200, range: 40, accuracy: 100, recoil: 70, magazine: 8, reload: 1 }),
+    gun('pkm', 'PKM machine gun', { damage: 18, rpm: 650, range: 90, accuracy: 50, bipod: 95, recoil: 60, magazine: 100, reload: 4 }, 'Lie down with X, and it stands on its bipod.'),
+    gun('ak74m', 'AK-74M', { damage: 13, rpm: 650, range: 65, accuracy: 65, recoil: 45, magazine: 30, reload: 1.4 }),
+    gun('ar15', 'AR-15', { damage: 20, rpm: 400, range: 80, accuracy: 92, recoil: 35, magazine: 30, reload: 1.3 }, 'Slower, but accurate.'),
+    gun('aug', 'AUG A4', { damage: 11, rpm: 720, range: 70, accuracy: 80, recoil: 25, magazine: 30, reload: 1.6 }, 'Its flash suppressor leaves little of the flash at the muzzle.'),
+    { key: 'flamethrower', label: 'Flamethrower', note: 'It burns as long as the mouse button is held. The strip shows the flame from the nozzle on the left to its tip on the right.', strip: (v) => {
+      const near = Number(v.at2) / 100;
+      return [[0, String(v.color1)], [near, String(v.color2)], [Math.max(near, Number(v.at3) / 100), String(v.color3)], [1, String(v.color4)]];
+    }, fields: [
+      { key: 'color1', label: 'Colour 1, at the nozzle', kind: 'color', start: '#fff0b0' },
+      { key: 'color2', label: 'Colour 2', kind: 'color', start: '#ffae2b' },
+      num('at2', 'Colour 2: where', 18, 0, 100, 1, '%', 'Along the flame: 0 is the nozzle, 100 the tip'),
+      { key: 'color3', label: 'Colour 3', kind: 'color', start: '#ff5512' },
+      num('at3', 'Colour 3: where', 55, 0, 100, 1, '%', 'Never before colour 2'),
+      { key: 'color4', label: 'Colour 4, at the tip', kind: 'color', start: '#7a1408' },
+      num('bright', 'Flame brightness', 100, 10, 300, 5, '%', 'Brighter flames glow more, and their colours get paler'),
+      num('range', 'Flame length', 9, 2, 25, 0.5, 'm', 'Also how far it does damage'),
+      num('width', 'Flame width', 14, 2, 60, 1, '°', 'How far it opens on its way'),
+      num('size', 'Size of the flames', 100, 30, 300, 5, '%', 'Of its single cubes'),
+      num('amount', 'Density', 100, 20, 300, 5, '%', 'How many cubes it has. Less is faster on weak computers'),
+      num('speed', 'Flame speed', 20, 5, 50, 1, 'm/s'),
+      num('light', 'Light', 100, 0, 300, 5, '%', 'How strongly it lights up what is around. At 0 it doesn’t'),
+      num('smoke', 'Smoke', 40, 0, 200, 5, '%'),
+      num('sparks', 'Sparks', 40, 0, 200, 5, '%'),
+      num('hot', 'Pipe is orange after', 6, 0.5, 60, 0.5, 's', 'The longer it burns, the more the upper pipe glows, from dark red to orange'),
+      num('cool', 'Pipe cools down in', 8, 0.5, 60, 0.5, 's'),
+      num('damage', 'Damage', 150, 0, 2000, 10, 'HP per second', 'To objects, vehicles, poles and models that are in the flame'),
+      num('after', 'Burns on', 3, 0, 20, 0.5, 's', 'So long things burn after the flame has left them. At 0 they go out at once'),
+      num('burn', 'Damage while burning on', 20, 0, 500, 5, 'HP per second'),
+      num('holes', 'Burns wood away', 100, 0, 300, 10, '%', 'How quickly leaves, trunks and wooden walls burn away. Stone, metal and the ground never do. At 0 nothing does'),
+      num('fuel', 'Fuel', 6, 0.5, 60, 0.5, 's', 'How long it can burn with full tanks'),
+      num('reload', 'Reload time', 2.5, 0.1, 10, 0.1, 's', 'Changing the tank'),
+    ] },
+    { key: 'bow', label: 'Bow and standard arrows', note: 'Hold the left mouse button to draw the string, let go to shoot. The middle mouse button changes between standard and explosive arrows.', fields: [
+      num('damage', 'Damage', 100, 1, 1000, 5, 'HP', 'Of a standard arrow with the string fully drawn. Half drawn it does half as much'),
+      num('draw', 'Drawing takes', 0.7, 0.1, 5, 0.1, 's', 'Until the string is fully drawn'),
+      num('nock', 'Next arrow after', 0.7, 0.1, 5, 0.1, 's', 'So long the hand needs to take an arrow, after a shot and to change between the two kinds'),
+      num('speed', 'Arrow speed', 60, 10, 150, 5, 'm/s', 'With the string fully drawn. Slower arrows fly in a higher arc'),
+      num('drop', 'Arrows drop', 100, 0, 400, 10, '%', 'How strongly gravity pulls them down. At 0 they fly straight'),
+      num('accuracy', 'Accuracy', 96, 0, 100, 1, '%', '100: every arrow goes to the crosshair. 0: up to 10° off'),
+      num('hole', 'Size of holes', 10, 0, 100, 5, 'cm', 'How much a standard arrow breaks out of walls, trees and the ground'),
+      num('quiver', 'Standard arrows', 12, 1, 100, 1, 'arrows', 'In the quiver, until it has to be filled'),
+      num('reload', 'Filling the quiver', 2, 0.1, 20, 0.1, 's'),
+      num('stay', 'Arrows stay', 20, 0, 120, 5, 's', 'So long they stick in what they hit, or lie on the ground. At most 48 at once'),
+      { key: 'color', label: 'Colour of the bow', kind: 'color', start: '#b5482a' },
+    ] },
+    { key: 'boomarrow', label: 'Explosive arrows', note: 'For the bow. Speed, arc and accuracy are those of its standard arrows.', fields: [
+      num('damage', 'Damage', 300, 10, 5000, 10, 'HP', 'In the middle of the explosion. It gets less towards its edge, down to a quarter'),
+      num('reach', 'Damage up to', 2.5, 0.2, 12, 0.1, 'm', 'From the explosion. A red ring on the ground shows it while you draw'),
+      num('radius', 'Blast radius', 1.6, 0.3, 6, 0.1, 'm', 'Size of the explosion and of the holes it tears into ground, walls and trees'),
+      num('fuse', 'Explodes after', 0, 0, 10, 0.1, 's', 'So long it sticks in what it hit first. At 0 it explodes at once'),
+      num('quiver', 'Explosive arrows', 4, 1, 100, 1, 'arrows', 'In the quiver, until it has to be filled'),
+      num('reload', 'Filling the quiver', 6, 0.1, 60, 0.1, 's'),
+    ] },
     { key: 'grenade', label: 'Grenade', fields: [
       num('damage', 'Range 1: damage', 400, 10, 5000, 10, 'HP', 'The centre of the explosion, with the biggest damage'),
       num('near', 'Range 1: up to', 1, 0.2, 12, 0.1, 'm', 'From the explosion to the closest side of an object'),
@@ -156,10 +216,16 @@ export const SECTIONS: SectionDef[] = [
       num('time', 'Swinging', 2.2, 0.3, 8, 0.1, 's', 'Until they are calm again'),
       num('leaves', 'Leaves shaken off', 100, 0, 400, 10, '%', 'How many leaves fall from the trees around. At 0 none do'),
     ] },
+    { key: 'smoke', label: 'Weapon smoke and fire', note: 'Of all guns. The flamethrower has its own under Weapons.', fields: [
+      num('firing', 'While firing', 100, 0, 200, 5, '%', 'How much smoke each shot blows out of the barrel. At 0 there is none'),
+      num('after', 'After firing', 100, 0, 200, 5, '%', 'How well one sees the thin smoke that rises from a rifle or the machine gun when it stops. At 0 there is none'),
+      num('time', 'It rises for', 3, 0.5, 15, 0.5, 's', 'After a long burst. After a single shot it is less than half of that'),
+      num('ball', 'Pistol fireball', 100, 0, 250, 5, '%', 'Size of the fire that bursts out of the pistol with each shot. At 0 there is only the small flash'),
+    ] },
   ] },
   { key: 'picture', label: 'Picture', note: 'How the picture is drawn. In co-op these settings stay your own.', items: [
     { key: 'quality', label: 'Picture quality', fields: [
-      { key: 'quality', label: 'Quality', kind: 'choice', start: 'auto', options: QUALITIES, hint: 'Lower: rougher shadows and edges, coarser mist and mirror images, and on Low a less sharp picture. Auto changes it while you play, and never by more than the frames per second need' },
+      { key: 'quality', label: 'Quality', kind: 'choice', start: 'auto', options: QUALITIES, hint: 'Lower: rougher shadows and edges, coarser mist and mirror images, and on Low a less sharp picture. Auto changes it while you play, and never by more than the frames per second need. Ultra is for strong graphics cards: details further away, and finer shadows and edges' },
       num('fps', 'Frames per second', 90, 30, 240, 5, 'fps', 'For Auto: it lowers the quality if there are fewer, and raises it when there is time. A display with 60 Hz never shows more than 60'),
       num('sharp', 'Lowest sharpness', 60, 50, 100, 5, '%', 'For Auto: how much of its sharpness the picture may lose, as a last resort. Displays with very fine pixels, like those of MacBooks, lose some of it first, as it hardly shows there'),
     ] },

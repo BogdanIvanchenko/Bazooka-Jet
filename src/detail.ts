@@ -87,6 +87,7 @@ export class Details {
     let next: Item | null = null, nearest = Infinity;
     for (const i of this.items) {
       const { p } = i;
+      if (!i.slot && p.mesh?.parent?.visible === false) continue; // out of sight, see areas.ts
       if (p.changes !== i.as && i.seen !== p.changes) {
         // it was hit: all of it is drawn until the simpler ones look like that too
         this.show(i, 0, now, false);
@@ -117,6 +118,19 @@ export class Details {
       if (want !== i.level) this.show(i, want, now, this.view.intersectsBox(p.box));
     }
     if (next && crew.free) this.ask(next);
+  }
+
+  /** Draws something with a simpler version of all that is farther than `near` metres. */
+  simpler(eye: THREE.Vector3, near: number, draw: () => void) {
+    const back: [THREE.Mesh, THREE.BufferGeometry][] = [];
+    if (this.on) for (const i of this.items) {
+      const m = i.p.mesh!;
+      if (i.level || i.slot || !i.made || i.as !== i.p.changes || !m.visible || m.children.length || !m.parent!.visible || i.p.box.distanceToPoint(eye) < near) continue;
+      back.push([m, m.geometry]);
+      m.geometry = i.made[0];
+    }
+    draw();
+    for (const [m, g] of back) m.geometry = g;
   }
 
   /** Makes the simpler versions of everything ahead of time, until then (performance.now()). True once all are there. */

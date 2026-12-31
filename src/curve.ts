@@ -79,7 +79,7 @@ export function loopCurve(points: Pt[], step: number): Pt[] {
 }
 
 /** Many points on the curve, from point number `from` to number `to`. */
-function bends(points: Pt[], step: number, from = 0, to = points.length - 1): Pt[] {
+export function bends(points: Pt[], step: number, from = 0, to = points.length - 1): Pt[] {
   const n = points.length, len = points.map((p, i) => (i ? Math.max(1e-6, dist(points[i - 1], p)) : 0));
   const way = points.map((_, i): Pt => {
     const slope = (k: number): Pt => [(points[k][0] - points[k - 1][0]) / len[k], (points[k][1] - points[k - 1][1]) / len[k]];

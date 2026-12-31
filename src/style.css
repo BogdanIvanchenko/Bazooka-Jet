@@ -71,14 +71,14 @@ body.free-mouse #app canvas { cursor: default; }
 #role:hover { border-color: rgba(255, 255, 255, 0.3); }
 #role b { color: #e6e9ee; }
 #role span { font-size: 12px; white-space: nowrap; }
-/* weapon slots (click, 1/2 keys or mouse wheel) */
-#slots { display: flex; gap: 6px; margin-bottom: 8px; }
+/* weapon slots (click, number keys or mouse wheel) */
+#slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
 #slots .slot {
-  pointer-events: auto; cursor: pointer; flex: 1; padding: 4px 6px; border-radius: 4px;
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em; color: #8f97a3;
+  pointer-events: auto; cursor: pointer; padding: 3px 5px; border-radius: 4px; white-space: nowrap;
+  font-size: 10px; font-weight: 600; letter-spacing: 0.02em; color: #8f97a3;
   background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1);
 }
-#slots .slot b { display: inline-block; min-width: 14px; color: #5d6673; }
+#slots .slot b { display: block; color: #5d6673; }
 #slots .slot:hover { border-color: rgba(255, 255, 255, 0.3); color: #e6e9ee; }
 #slots .slot.active { color: #e6e9ee; border-color: #ff9a3c; background: rgba(255, 154, 60, 0.14); }
 #slots .slot.active b { color: #ff9a3c; }

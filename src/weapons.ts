@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Level } from './level';
 import type { VoxelTarget } from './voxel';
-import { CONFIG, onConfig, type GunConfig } from './config';
+import { CONFIG, onConfig, type GunConfig, type RifleKey } from './config';
 
 export interface GunSpec {
   name: string;
@@ -15,6 +15,20 @@ export interface GunSpec {
   craterRadius: number; // m of voxels removed per hit
   tracer: number; // tracer colour
   tracerWidth: number;
+  /** A flamethrower: `magazine` counts its puffs, `rpm` how many there are in a minute. It shoots no bullets, see flame.ts. */
+  flame?: boolean;
+  /** A bow: the arrows are in arrows.ts, and `magazine` is what its quiver holds. */
+  bow?: boolean;
+  /** Its name on the button, where there is little room. */
+  tag: string;
+  /** A pistol: another sound, a fireball, and no smoke rises from it afterwards. */
+  small?: boolean;
+  /** How big its sound is: above 1 deeper and louder. */
+  size: number;
+  /** Its flash at the muzzle, 1 is an ordinary one. */
+  flash: number;
+  /** Random cone half-angle on its bipod, for someone who lies still. */
+  restDeg?: number;
 }
 
 /** The numbers come from the configurator. */
@@ -22,6 +36,9 @@ const fromConfig = (c: GunConfig) => ({ damage: c.damage, range: c.range, rpm: c
 
 export const RIFLE: GunSpec = {
   name: 'Assault rifle',
+  tag: 'RIFLE',
+  size: 1,
+  flash: 1,
   ...fromConfig(CONFIG.weapons.rifle),
   tracer: 0xffe08a,
   tracerWidth: 0.035,
@@ -29,13 +46,47 @@ export const RIFLE: GunSpec = {
 
 export const PISTOL: GunSpec = {
   name: 'Pistol',
+  tag: 'PISTOL',
+  small: true,
+  size: 1,
+  flash: 1,
   ...fromConfig(CONFIG.weapons.pistol),
   tracer: 0xbfe6ff,
   tracerWidth: 0.05,
 };
 
-/** Weapon slots: index i is bound to key i+1. */
-export const GUNS = [RIFLE, PISTOL];
+/** So often in a second the flame does damage. */
+export const PUFFS = 10;
+const flameSpec = () => {
+  const f = CONFIG.weapons.flamethrower;
+  return { damage: f.damage / PUFFS, range: f.range, magazine: Math.round(f.fuel * PUFFS), reloadTime: f.reload };
+};
+export const FLAMER: GunSpec = { name: 'Flamethrower', tag: 'FLAME', size: 1, flash: 0, ...flameSpec(), rpm: 60 * PUFFS, spreadDeg: 0, recoil: 0, craterRadius: 0, tracer: 0xffa040, tracerWidth: 0, flame: true };
+
+const TRACER = { tracer: 0xffe08a, tracerWidth: 0.035 };
+const rifleSpec = (key: RifleKey) => {
+  const c = CONFIG.weapons[key];
+  return { ...fromConfig(c), ...(c.bipod === undefined ? {} : { restDeg: (100 - c.bipod) / 10 }) };
+};
+/** The machine gun and the newer rifles. The flash suppressor of the AUG leaves little of its flash. */
+const ARMS: Record<RifleKey, GunSpec> = {
+  pkm: { name: 'PKM', tag: 'PKM', ...rifleSpec('pkm'), ...TRACER, tracer: 0x9dff8a, tracerWidth: 0.045, size: 1.45, flash: 1.5 },
+  ak74m: { name: 'AK-74M', tag: 'AK-74M', ...rifleSpec('ak74m'), ...TRACER, tracer: 0x9dff8a, size: 1.15, flash: 1.15 },
+  ar15: { name: 'AR-15', tag: 'AR-15', ...rifleSpec('ar15'), ...TRACER, size: 0.9, flash: 0.8 },
+  aug: { name: 'AUG A4', tag: 'AUG', ...rifleSpec('aug'), ...TRACER, size: 0.8, flash: 0.2 },
+};
+
+const BOWS = { rpm: 60, range: 100, recoil: 0.15, tracer: 0xffffff, tracerWidth: 0, tag: 'BOW', size: 1, flash: 0, bow: true };
+const bowSpec = () => {
+  const b = CONFIG.weapons.bow, x = CONFIG.weapons.boomarrow, spreadDeg = (100 - b.accuracy) / 10;
+  return [{ damage: b.damage, craterRadius: b.hole / 100, magazine: b.quiver, reloadTime: b.reload, spreadDeg }, { damage: x.damage, craterRadius: x.radius, magazine: x.quiver, reloadTime: x.reload, spreadDeg }];
+};
+/** The bow with ordinary arrows, and with explosive ones. */
+export const ARCHERY: GunSpec[] = [{ name: 'Bow · standard arrows', ...BOWS, ...bowSpec()[0] }, { name: 'Bow · explosive arrows', ...BOWS, ...bowSpec()[1] }];
+export const BOW_SLOT = 7;
+
+/** Weapon slots: index i is bound to key i+1. The models in body.ts and arms.ts have the same order. */
+export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0]];
 
 export const BULLET_SPEED = 110; // m/s
 
@@ -45,6 +96,9 @@ onConfig(() => {
   const { rifle, pistol, grenade: g } = CONFIG.weapons;
   Object.assign(RIFLE, fromConfig(rifle));
   Object.assign(PISTOL, fromConfig(pistol));
+  Object.assign(FLAMER, flameSpec());
+  for (const key of Object.keys(ARMS) as RifleKey[]) Object.assign(ARMS[key], rifleSpec(key));
+  bowSpec().forEach((s, i) => Object.assign(ARCHERY[i], s));
   const near = g.near, mid = Math.max(near, g.mid), less = Math.min(g.damage, g.damage2);
   const ranges = [{ r: near, damage: g.damage }, { r: mid, damage: less }, { r: Math.max(mid, g.far), damage: Math.min(less, g.damage3) }];
   Object.assign(GRENADE, { ranges, cooldown: g.cooldown, radius: g.radius, maxRange: g.range });
@@ -291,7 +345,7 @@ export class Projectiles {
 
   /** Everything it draws with. */
   materials(): THREE.Material[] {
-    for (const g of GUNS) this.tracer(g);
+    for (const g of GUNS) if (!g.flame && !g.bow) this.tracer(g);
     return [this.nadeMat, ...this.tracerMats.values()];
   }
 

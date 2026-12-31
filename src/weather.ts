@@ -10,6 +10,8 @@ const MOST = 14000; // drops at full amount
 const MOST_SPLASHES = 2600;
 const HIGH = 18; // metres of air that is filled with it
 const FLASH = 0.55; // seconds
+/** Once a minute lightning is very powerful: `first` and `every` in seconds, `calm` until the next usual one, and how much longer and brighter it flashes. */
+const GREAT = { first: 15, every: 60, calm: 4, long: 2, bright: 1.7 };
 
 /** Colour of light that falls on things in the air. */
 export function airLight(def: LightingDef, out: THREE.Color): THREE.Color {
@@ -56,12 +58,14 @@ export class Weather {
   private bolt: THREE.Mesh | null = null;
   private readonly boltMat = new THREE.MeshBasicMaterial();
   private wait = 1.5; // until the next lightning
+  private great = GREAT.first; // until the next very powerful one
+  private mighty = false; // the last one was
   private age = 99; // of the last one
   private readonly wind = new THREE.Vector3();
   /** How far the wind has carried the mist. */
   readonly drift = new THREE.Vector3();
-  /** Lightning struck here. */
-  onStrike: (p: THREE.Vector3) => void = () => {};
+  /** Lightning struck here. `great`: the very powerful one. */
+  onStrike: (p: THREE.Vector3, great: boolean) => void = () => {};
 
   constructor(private readonly scene: THREE.Scene) {
     const quad = new THREE.PlaneGeometry(1, 1);
@@ -142,6 +146,7 @@ ${end}
     this.started = false;
     this.age = 99;
     this.wait = 1.5;
+    this.great = GREAT.first;
     this.dropBolt();
   }
 
@@ -250,17 +255,26 @@ ${end}
     this.age += dt;
     if (w.bolts) {
       this.wait = Math.min(this.wait, 100 / w.bolts) - dt;
-      if (this.wait <= 0) {
+      this.great -= dt;
+      if (this.great <= 0) {
+        this.great += GREAT.every;
+        this.wait = Math.max(this.wait, GREAT.calm);
+        this.strike(focus, sky, true);
+      } else if (this.wait <= 0) {
         this.wait = (60 / w.bolts) * (0.4 + 1.2 * Math.random());
         this.strike(focus, sky);
       }
-    } else this.dropBolt();
-    if (this.age > FLASH || !w.bolts) {
+    } else {
+      this.great = GREAT.first;
+      this.dropBolt();
+    }
+    const long = FLASH * (this.mighty ? GREAT.long : 1), power = w.boltPower * (this.mighty ? GREAT.bright : 1);
+    if (this.age > long || !w.bolts) {
       this.dropBolt();
       return;
     }
     // two or three quick pulses that die away
-    const t = this.age / FLASH, k = (1 - t) ** 2 * (0.55 + 0.45 * Math.cos(this.age * 42)) * w.boltPower;
+    const t = this.age / long, k = (1 - t) ** 2 * (0.55 + 0.45 * Math.cos(this.age * 42)) * power;
     const blend = (a: string, x: number) => `#${new THREE.Color(a).lerp(new THREE.Color(w.boltColor), Math.min(1, x)).getHexString()}`;
     now.ambient += 1.6 * k;
     now.sun += 2.2 * k;
@@ -268,7 +282,7 @@ ${end}
     now.sunColor = blend(now.sunColor, k * 2);
     now.background = blend(now.background, k * 0.25);
     if (this.bolt) {
-      this.bolt.visible = this.age < 0.4 && k > 0.12 * w.boltPower;
+      this.bolt.visible = this.age < 0.73 * long && k > 0.12 * power;
       this.boltMat.color.set(w.boltColor).multiplyScalar(2 + 10 * k);
     }
   }
@@ -281,8 +295,9 @@ ${end}
   }
 
   /** A crooked line of blocks from the sky to a place in view. */
-  private strike(focus: THREE.Vector3, sky: Skyline) {
+  private strike(focus: THREE.Vector3, sky: Skyline, great = false) {
     this.dropBolt();
+    this.mighty = great;
     const lim = Math.max(1, sky.half - 1), near = (v: number, r: number) => THREE.MathUtils.clamp(v + (Math.random() - 0.5) * 2 * r, -lim, lim);
     const x = near(focus.x, 13), z = near(focus.z - 4, 10), hit = new THREE.Vector3(x, Math.max(sky.at(x, z), this.shared.uSea.value), z);
     const parts: THREE.BufferGeometry[] = [], up = new THREE.Vector3(0, 1, 0);
@@ -306,13 +321,14 @@ ${end}
         y += step;
       }
     };
-    line(hit, 26, 0.13, new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, -0.35));
+    line(hit, 26, great ? 0.34 : 0.13, new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, -0.35));
+    // the powerful one comes down in several branches
+    if (great) for (let i = 0; i < 3; i++) line(hit, 26, 0.12, new THREE.Vector3((i - 1) * 0.55 + (Math.random() - 0.5) * 0.3, 0, -0.35 - Math.random() * 0.3));
     this.bolt = new THREE.Mesh(mergeGeometries(parts), this.boltMat);
     this.bolt.frustumCulled = false;
     this.scene.add(this.bolt);
     for (const g of parts) g.dispose();
     this.age = 0;
-    this.onStrike(hit);
-
+    this.onStrike(hit, great);
   }
 }

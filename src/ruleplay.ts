@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mix, type Day } from './day';
 import { itemLabels, itemsOf } from './editor/items';
 import type { Effects } from './effects';
 import type { Fires } from './fire';
@@ -17,6 +18,9 @@ export interface RulePlayHost {
   effects: Effects;
   lighting: Lighting;
   fires: Fires;
+  day: Day;
+  /** Seconds on the clock of all players. */
+  time(): number;
   lamps(): PlacedBox[];
   players(): RulePlayer[];
   impact(m: ImpactMsg, fx: boolean): void;
@@ -41,7 +45,7 @@ export class RulePlay implements RuleWorld {
   private tell = 0; // until the next time, seconds
   private test = false;
   private lampOn: { on: boolean; k: number; power: number }[] = [];
-  private fade: { from: LightingDef; to: LightingDef; t: number; secs: number } | null = null;
+  private fade: { from: LightingDef; to: LightingDef | null; t: number; secs: number } | null = null;
   private names = new Map<string, string>();
   private readonly bodies: { body: ZoneBody; flash: number }[] = [];
   private readonly zones = new THREE.Group();
@@ -69,6 +73,7 @@ export class RulePlay implements RuleWorld {
   start(test: boolean) {
     const { data, terrain } = this.host.level;
     this.test = test;
+    this.host.day.start(data);
     this.finished = this.fade = this.latest = null;
     this.running = false;
     this.told = '';
@@ -121,10 +126,12 @@ export class RulePlay implements RuleWorld {
       l.k = k;
       this.dim(i);
     });
+    const { level, day } = this.host;
+    if (day.runs) level.lighting = day.light;
     if (this.fade) {
-      const f = this.fade;
+      const f = this.fade, to = f.to ?? level.lighting; // it changes meanwhile
       f.t = f.secs ? Math.min(1, f.t + dt / f.secs) : 1;
-      this.host.level.lighting = f.t < 1 ? mix(f.from, f.to, f.t) : f.to;
+      level.lighting = f.t < 1 ? mix(f.from, to, f.t) : to;
       if (f.t >= 1) this.fade = null;
     }
     if (this.left > 0 && (this.left -= dt) <= 0) this.msg.classList.add('hidden');
@@ -197,7 +204,7 @@ export class RulePlay implements RuleWorld {
     const [kind, no] = String(p.what).split(':');
     if ((p.type === 'blow' || p.type === 'remove') && (p.what === null || this.gone(String(p.what)))) return;
     const m = p.type === 'blow' && kind === 'wall' ? this.host.level.doorSpots(null, 0, Number(no)) : [];
-    if (!this.host.share({ t: 'act', p, ...(m.length && { m }), ...((p.type === 'blow' || p.type === 'motion') && { w: this.host.level.scenery.moment }) })) this.run({ t: 'act', p }, true);
+    if (!this.host.share({ t: 'act', p, ...(m.length && { m }), ...((p.type === 'blow' || p.type === 'motion') && { w: this.host.level.scenery.moment }), ...(p.type === 'mood' && { w: this.host.time() }) })) this.run({ t: 'act', p }, true);
   }
 
   /** Does what a rule says, here. Without `fx` it happened before this player came. */
@@ -213,7 +220,11 @@ export class RulePlay implements RuleWorld {
       this.msg.classList.remove('hidden');
       this.left = Number(p.secs);
     } else if (p.type === 'weather') level.weather = p.to === 'Off' ? null : { ...WEATHERS[String(p.to)], ...(p.sun === 'stays' && { dim: 0 }) };
-    else if (p.type === 'mood') this.fade = { from: level.lighting, to: moodOf(String(p.to), level.data, level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
+    else if (p.type === 'mood') {
+      const { day } = this.host, to = String(p.to);
+      if (day.runs) day.jump(to, w); // and goes on from there
+      this.fade = { from: level.lighting, to: day.runs ? null : moodOf(to, level.data, level.lighting), t: 0, secs: fx ? Number(p.secs) : 0 };
+    }
     else if (p.type === 'finish') this.finished = String(p.text) || 'Level complete';
     else if (p.what === null || p.what === undefined) return; // nothing was chosen
     else if (p.type === 'move') fx && this.host.move(level.standAt(start()));
@@ -257,19 +268,4 @@ export class RulePlay implements RuleWorld {
       this.host.impact({ t: 'impact', p: [at.x, at.y, at.z], r: 1.4, s: i * 7919 + k * 31 + 5, k: 'x', w: level.scenery.moment }, fx);
     }
   }
-}
-
-const mixed = new THREE.Color(), other = new THREE.Color();
-/** Light between two others. */
-function mix(a: LightingDef, b: LightingDef, t: number): LightingDef {
-  const out: Record<string, string | number> = { ...b };
-  for (const [k, v] of Object.entries(a)) {
-    const w = b[k as keyof LightingDef];
-    if (k === 'sunTurn') { // the shorter way round
-      out[k] = (Number(v) + (((Number(w) - Number(v) + 540) % 360) - 180) * t + 360) % 360;
-      continue;
-    }
-    out[k] = typeof v === 'number' ? v + (Number(w) - v) * t : `#${mixed.set(v).lerp(other.set(w), t).getHexString()}`;
-  }
-  return out as unknown as LightingDef;
 }

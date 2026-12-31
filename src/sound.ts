@@ -7,13 +7,15 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the thunder, fires, the steps on snow, on hard ground and in water, magazines that land and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines that land, the string of the bow, shots of the pistol, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 }, // it is recorded very quietly
   heavyRain: { file: new URL('./sounds/heavyrain.mp3', import.meta.url).href, level: 0.45 },
   sandstorm: { file: new URL('./sounds/sandstorm.webm', import.meta.url).href, level: 0.8 },
 };
+/** What one hears with the head under water, instead of the weather. */
+const DEPTHS = { file: new URL('./sounds/underwater.webm', import.meta.url).href, level: 0.4 };
 const CALM = 3; // m/s: with more wind than this, rain sounds heavy
 function backgroundOf(w: WeatherDef | null) {
   if (w?.kind === 'sun') return BACKGROUNDS.clear;
@@ -43,6 +45,14 @@ const FLOOR = {
 };
 /** An empty magazine falls on something hard: the whole fall, then, from `clack` on, another one that doesn't jump. `jumps`: when the first one comes down again. */
 const MAGAZINE = { file: new URL('./sounds/magazine.wav', import.meta.url).href, clack: 0.94, jumps: 0.255, louder: 2.2 };
+const GRENADE = new URL('./sounds/grenade.wav', import.meta.url).href;
+/** The string of the bow is drawn: it creaks more and more. `last`: when the loudest creak comes, at the end. */
+const STRING = { file: new URL('./sounds/bowstring.wav', import.meta.url).href, last: 1.30 };
+/** So much of it is left out if drawing takes `secs`, so that the last creak comes when the string is fully drawn. */
+export const stringFrom = (secs: number) => max(0, STRING.last - secs);
+const PISTOL = new URL('./sounds/pistol.wav', import.meta.url).href;
+const COLLAPSE = { file: new URL('./sounds/collapse.webm', import.meta.url).href, from: 0.06 }; // without the silence before it
+const TANK = new URL('./sounds/tank.wav', import.meta.url).href;
 const CLICK = new URL('./sounds/flashlight.wav', import.meta.url).href;
 /** Lightning that strikes nearby. `from`: the seconds before the crack are left out, so that it comes with the flash. */
 const THUNDER = [
@@ -51,6 +61,8 @@ const THUNDER = [
 ];
 export const FIRE_HEARD = 5; // metres from its flames up to which one hears a fire
 const FIRE = { file: new URL('./sounds/fire.webm', import.meta.url).href, level: 1.3, most: 4 };
+/** The very powerful one, once a minute. */
+const BIG_THUNDER = { file: new URL('./sounds/bigthunder.webm', import.meta.url).href, level: 1.1, from: 0.155 };
 const JOIN = 1.5; // seconds in which the end of one fades into its beginning
 const SMALL = 0.12, MOST = [24, 44]; // sounds at the same time: of quiet ones, and of all
 
@@ -65,6 +77,7 @@ export interface Heard {
   size?: number; // 1 is normal; bigger ones are deeper and louder
   loud?: number;
   wait?: number; // s
+  from?: number; // s of its beginning that are left out
   who?: string; // whoever makes it: their next shot covers the end of this one
   place?: Place;
   behind?: boolean; // there is a wall in between
@@ -93,6 +106,8 @@ export class Sound {
   private fire: AudioBuffer | null = null;
   private fireAsked = false;
   private readonly burning = new Map<number, { src: AudioBufferSourceNode; gain: GainNode; dull: BiquadFilterNode; pan: StereoPannerNode }>(); // the fires one hears
+  private readonly jetting = new Map<number, { src: AudioBufferSourceNode; gain: GainNode; dull: BiquadFilterNode; pan: StereoPannerNode }>(); // flamethrowers
+  private under = false; // the head is under water
   private struck = 0; // which thunder was heard last
   on = true;
 
@@ -108,6 +123,7 @@ export class Sound {
       if (!document.hidden) return;
       this.background(null);
       this.fires([]);
+      this.jets([]);
     });
   }
 
@@ -123,12 +139,22 @@ export class Sound {
       this.steps(HARD).then((w) => (this.waves.hard = w)),
       this.steps(FLOOR).then((w) => (this.waves.floor = w)),
       this.magazines().then((w) => (this.waves.mag = w)),
+      this.whole(STRING.file).then((w) => (this.waves.string = [w])),
+      this.whole(PISTOL).then((w) => (this.waves.pistol = [w])),
+      this.whole(GRENADE).then((w) => (this.waves.grenade = [w])),
+      this.whole(COLLAPSE.file).then((w) => (this.waves.collapse = [w.map((s) => s.slice(COLLAPSE.from * RATE))])),
+      this.whole(TANK).then((w) => (this.waves.tank = [w])),
       this.recording(CLICK).then((w) => this.waves.click.push([w])),
     ]);
   }
 
   private async decoded(file: string): Promise<AudioBuffer> {
     return new OfflineAudioContext(1, 1, RATE).decodeAudioData(await (await fetch(file)).arrayBuffer());
+  }
+  /** All sides of a recording. */
+  private async whole(file: string): Promise<Wave[]> {
+    const b = await this.decoded(file);
+    return Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
   }
   /** The left side of a recording. */
   private async recording(file: string): Promise<Wave> {
@@ -216,19 +242,25 @@ export class Sound {
     return b;
   }
 
-  /** For every frame: what the weather is, and how much is one inside? Its sound swells and fades slowly, and walls and a roof keep most of it out. */
-  background(weather: WeatherDef | null, inside = 0) {
-    const { ctx, master } = this, now = backgroundOf(weather);
+  /**
+   * For every frame: what the weather is, and how much is one inside? Its sound swells and fades slowly, and walls and a roof keep most of it out.
+   * `water`: is one in water, or even the head? Then that is heard, at once, and hardly anything of the weather.
+   */
+  background(weather: WeatherDef | null, inside = 0, water: '' | 'in' | 'under' = '') {
+    const { ctx, master } = this, now = backgroundOf(weather), under = water === 'under', shut = under ? 1 : inside;
     if (!ctx || !master || ctx.state !== 'running') return;
     if (now && !this.backgrounds.has(now.file)) void this.load(now.file, ctx, master);
+    if (water && !this.backgrounds.has(DEPTHS.file)) void this.load(DEPTHS.file, ctx, master); // before the head goes under
     if (weather?.bolts && !this.thunders.length) void this.loadThunder(ctx);
     for (const [file, b] of this.backgrounds) {
       if (!b) continue;
-      const on = now?.file === file, level = on ? now.level * (1 - 0.6 * inside) : 0;
-      if (Math.abs(level - b.level) > 0.01 * (now?.level ?? 1) || (!level && b.level)) b.gain.gain.setTargetAtTime((b.level = level), ctx.currentTime, on ? 0.7 : 0.5);
-      if (on && Math.abs(inside - b.inside) > 0.02) b.dull.frequency.setTargetAtTime(12000 * exp(-3.4 * (b.inside = inside)), ctx.currentTime, 0.4);
+      const deep = file === DEPTHS.file, on = deep ? under : now?.file === file, quick = deep || under !== this.under;
+      const level = !on ? 0 : deep ? DEPTHS.level : now!.level * (under ? 0.08 : 1 - 0.6 * inside);
+      if (Math.abs(level - b.level) > 0.01 * (now?.level ?? 1) || (!level && b.level)) b.gain.gain.setTargetAtTime((b.level = level), ctx.currentTime, quick ? 0.12 : on ? 0.7 : 0.5);
+      if (on && !deep && Math.abs(shut - b.inside) > 0.02) b.dull.frequency.setTargetAtTime(12000 * exp(-3.4 * (b.inside = shut)), ctx.currentTime, quick ? 0.08 : 0.4);
     }
-    if (now) master.gain.value = this.volume;
+    this.under = under;
+    if (now || under) master.gain.value = this.volume;
   }
   /** For every frame: the fires around. Those further away than FIRE_HEARD are silent, but the first one makes the recording load. */
   fires(around: HeardFire[]) {
@@ -239,18 +271,30 @@ export class Sound {
       this.loop(FIRE.file, ctx).then((b) => (this.fire = b), (e) => console.warn('The sound of fire is missing:', e));
     }
     if (!this.fire) return;
-    const near = around.filter((f) => f.far < FIRE_HEARD && f.loud > 0).sort((a, b) => a.far - b.far).slice(0, FIRE.most), now = ctx.currentTime;
-    for (const [id, b] of burning) if (!near.some((f) => f.id === id)) {
-      b.gain.gain.setTargetAtTime(0, now, 0.15);
+    const near = around.filter((f) => f.far < FIRE_HEARD && f.loud > 0).sort((a, b) => a.far - b.far).slice(0, FIRE.most);
+    // it is heard clearly from the first step into its reach on
+    this.keep(burning, this.fire, near, (f) => FIRE.level * f.loud * (0.3 + 0.7 * (1 - f.far / FIRE_HEARD)) * (f.behind ? 0.5 : 1), 0.12, 0.15);
+  }
+  /** For every frame: the flamethrowers that burn. */
+  jets(all: HeardFire[]) {
+    const { ctx, master, jetting } = this, wave = this.waves.jet[0];
+    if (!ctx || !master || ctx.state !== 'running' || !wave || (!all.length && !jetting.size)) return;
+    this.keep(jetting, this.buffer(wave), all, (f) => this.level('jet', f.far) * f.loud * (f.behind ? 0.5 : 1), 0.03, 0.06);
+  }
+  /** Sounds that go on: those of `all` are heard, the others end. They swell and fade in so many seconds. */
+  private keep(playing: typeof this.burning, wave: AudioBuffer, all: HeardFire[], level: (f: HeardFire) => number, swell: number, fade: number) {
+    const ctx = this.ctx!, master = this.master!, now = ctx.currentTime;
+    for (const [id, b] of playing) if (!all.some((f) => f.id === id)) {
+      b.gain.gain.setTargetAtTime(0, now, fade);
       b.src.stop(now + 1);
-      burning.delete(id);
+      playing.delete(id);
     }
-    for (const f of near) {
-      let b = burning.get(f.id);
+    for (const f of all) {
+      let b = playing.get(f.id);
       if (!b) {
         b = { src: ctx.createBufferSource(), gain: ctx.createGain(), dull: ctx.createBiquadFilter(), pan: ctx.createStereoPanner() };
         const { src, gain, dull, pan } = b;
-        src.buffer = this.fire;
+        src.buffer = wave;
         src.loop = true;
         dull.type = 'lowpass';
         dull.Q.value = 0.3;
@@ -258,19 +302,19 @@ export class Sound {
         gain.gain.value = 0;
         src.connect(dull).connect(gain).connect(pan).connect(master);
         src.onended = () => pan.disconnect();
-        src.start(now, random() * this.fire.duration); // so that two fires don't crackle together
-        burning.set(f.id, b);
+        src.start(now, random() * wave.duration); // so that two of them don't sound together
+        playing.set(f.id, b);
       }
-      // it is heard clearly from the first step into its reach on
-      b.gain.gain.setTargetAtTime(FIRE.level * f.loud * (0.3 + 0.7 * (1 - f.far / FIRE_HEARD)) * (f.behind ? 0.5 : 1), now, 0.12);
+      b.gain.gain.setTargetAtTime(level(f), now, swell);
       b.dull.frequency.setTargetAtTime(f.behind ? 1600 : 20000, now, 0.15);
       b.pan.pan.setTargetAtTime(max(-0.7, min(0.7, f.side * min(1, f.far / 2))), now, 0.08);
     }
-    if (near.length) master.gain.value = this.volume;
+    if (all.length) master.gain.value = this.volume;
   }
   private async loadThunder(ctx: AudioContext) {
-    this.thunders.push(...THUNDER.map(() => null));
-    await Promise.all(THUNDER.map(async ({ file }, i) => {
+    const all = [...THUNDER, BIG_THUNDER];
+    this.thunders.push(...all.map(() => null));
+    await Promise.all(all.map(async ({ file }, i) => {
       try {
         this.thunders[i] = await ctx.decodeAudioData(await (await fetch(file)).arrayBuffer());
       } catch (e) {
@@ -278,11 +322,11 @@ export class Sound {
       }
     }));
   }
-  /** Lightning struck. `side`: −1 left to 1 right. */
-  thunder(side: number, inside: number) {
+  /** Lightning struck. `side`: −1 left to 1 right. `great`: the very powerful one. */
+  thunder(side: number, inside: number, great = false) {
     const { ctx, master } = this;
-    if (random() < 0.7) this.struck = (this.struck + 1) % THUNDER.length; // mostly the other one
-    const wave = this.thunders[this.struck], { level, from } = THUNDER[this.struck];
+    if (!great && random() < 0.7) this.struck = (this.struck + 1) % THUNDER.length; // mostly the other one
+    const wave = this.thunders[great ? THUNDER.length : this.struck], { level, from } = great ? BIG_THUNDER : THUNDER[this.struck];
     if (!ctx || !master || ctx.state !== 'running' || !this.on || !wave) return;
     master.gain.value = this.volume;
     const src = ctx.createBufferSource(), dull = ctx.createBiquadFilter(), gain = ctx.createGain(), pan = ctx.createStereoPanner();
@@ -348,8 +392,8 @@ export class Sound {
     return level / (1 + (far / near) ** 1.3);
   }
 
-  /** Sounds from further away come later, softer and duller, and with more echo. */
-  play(kind: SoundKind, { far = 0, side = 0, size = 1, loud = 1, wait = 0, who = '', place, behind = false }: Heard = {}) {
+  /** Sounds from further away come later, softer and duller, and with more echo. What it returns ends the sound early. */
+  play(kind: SoundKind, { far = 0, side = 0, size = 1, loud = 1, wait = 0, from = 0, who = '', place, behind = false }: Heard = {}): (() => void) | undefined {
     const { ctx, master } = this, all = this.waves[kind], k = KINDS[kind], inside = place?.inside ?? 0;
     const level = this.level(kind, far) * loud * min(1.3, Math.sqrt(size)) * (behind ? 0.5 : 1) * (STEPS.has(kind) ? MINE.steps : 1);
     if (!ctx || !master || ctx.state !== 'running' || !this.on || !MINE.volume || !all.length || level < 0.002) return;
@@ -383,6 +427,12 @@ export class Sound {
       for (const n of nodes) n.disconnect();
       if (this.last.get(who)?.gain === gain) this.last.delete(who);
     };
-    src.start(at);
+    src.start(at, from);
+    if (from) gain.gain.setValueAtTime(0, at).linearRampToValueAtTime(level, at + 0.02);
+    return () => {
+      gain.gain.cancelScheduledValues(0);
+      gain.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+      src.stop(ctx.currentTime + 0.1);
+    };
   }
 }

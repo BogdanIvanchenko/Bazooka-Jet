@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Areas } from './areas';
+import { hideIndoors } from './indoors';
+import { join, leave } from './joined';
 import { AIR, BARE, GrassMotion, type Tuft, type Walker } from './grass';
 import { BLADES, lookOf } from './tufts';
 import { CONFIG } from './config';
@@ -34,9 +37,11 @@ export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'pole
 };
 
 const TILE = 4; // metres
+const MIRROR = { grass: 22, fine: 14 }; // metres: how far grass is mirrored, and things in full detail
 const ROCKS = 10; // different rocks per patch and size
 
 const MESH_TIME = 3.5; // milliseconds per frame for meshes of what broke
+export const COLLAPSE = 2; // m³ of a building that fall at once are heard as a collapse; a grenade alone loosens less than 0.6
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
 const STILL = 0.03; // a wind that bends plants less than this doesn't turn a falling tree
@@ -144,9 +149,10 @@ export class TreePiece extends VoxelPiece {
   /** Takes a part out of the tree and lets it fall the way the wind blows, or away from the last hit if there is none. */
   private fell(goes: (i: number) => boolean, y: number, seed: number) {
     const { nx, nz, shape, origin: o } = this, v = this.cell.x, cells = new Uint32Array(this.cells.length);
-    let mx = 0, mz = 0, n = 0;
+    let mx = 0, mz = 0, n = 0, wood = 0;
     for (let i = 0; i < cells.length; i++) if (this.cells[i] && goes(i)) {
       cells[i] = this.cells[i];
+      if (!(cells[i] & SOFT)) wood++;
       const x = i % nx, z = Math.floor(i / nx) % nz;
       mx += x;
       mz += z;
@@ -166,7 +172,7 @@ export class TreePiece extends VoxelPiece {
       dir.add(new THREE.Vector3(o.x + (mx / n) * v - at.x, 0, o.z + (mz / n) * v - at.z).multiplyScalar(0.5));
       if (dir.length() < 0.1) dir.set(Math.cos(a), 0, Math.sin(a));
     }
-    this.felled.push({ shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => {
+    this.felled.push({ wood, shape: { ...shape, cells }, origin: o.clone(), sway: this.sway, at, dir: dir.normalize(), ready: () => {
       if (--this.falling) return;
       this.wait = 0;
       this.rush = true; // the part that falls is drawn from now on
@@ -278,7 +284,12 @@ export class Scenery {
   private readonly group = new THREE.Group();
   /** Simpler versions of what is far away. */
   readonly details = new Details();
+  private readonly areas = new Areas(this.group);
+  /** Pieces that something happened to since they were looked at last. */
+  private readonly awake = new Set<VoxelPiece>();
+  private look = 0; // number of the ray
   private readonly tiles = new Map<number, VoxelPiece[]>();
+  private readonly reaches = [Infinity, -Infinity, Infinity, -Infinity]; // of the tiles with pieces, x and z
   private readonly tufts = new Map<number, Tuft[]>();
   private readonly fields: THREE.InstancedMesh[] = []; // of grass
   private readonly motion = new GrassMotion();
@@ -307,7 +318,14 @@ export class Scenery {
     const res = d.objectRes, v = 1 / res, half = terrain.half, taken = new Set<number>();
     this.sea = d.water?.level ?? -Infinity;
     const put = (p: VoxelPiece) => {
-      this.pieces.push(p);
+      p.no = this.pieces.push(p);
+      p.woken = this.awake;
+      if (p.dirty || p.shaken) this.awake.add(p);
+      const a = this.reaches, { min, max } = p.box;
+      a[0] = Math.min(a[0], Math.floor(min.x / TILE));
+      a[1] = Math.max(a[1], Math.floor(max.x / TILE));
+      a[2] = Math.min(a[2], Math.floor(min.z / TILE));
+      a[3] = Math.max(a[3], Math.floor(max.z / TILE));
       for (let b = Math.floor(p.box.min.z / TILE); b <= Math.floor(p.box.max.z / TILE); b++)
         for (let a = Math.floor(p.box.min.x / TILE); a <= Math.floor(p.box.max.x / TILE); a++) {
           const k = a + 512 + 1024 * (b + 512), list = this.tiles.get(k);
@@ -349,6 +367,7 @@ export class Scenery {
       d.houses.forEach((h, i) => {
         const { piece, geo } = placeHouse(h, i, terrain);
         this.show(piece, geo);
+        hideIndoors(piece);
         this.details.add(piece);
         put(piece);
       });
@@ -486,7 +505,7 @@ export class Scenery {
       mesh.computeBoundingSphere();
       mesh.boundingSphere!.radius += 1; // it leans out of it
       this.fields.push(mesh);
-      this.group.add(mesh);
+      this.areas.add(mesh, mesh.boundingSphere!.center.x, mesh.boundingSphere!.center.z);
     }
   }
 
@@ -590,11 +609,16 @@ export class Scenery {
     return [Math.floor((x - o.x) / s.x), Math.floor((y - o.y) / s.y), Math.floor((z - o.z) / s.z)];
   }
 
+  /** Draws small things that don't move together, for playing. In the editor they change all the time. */
+  join() {
+    join(this.pieces.filter((p) => p.mesh && p.mesh.material === this.mat && !p.mesh.children.length && (p instanceof RoadPiece || p instanceof PolePiece || p.constructor === VoxelPiece)), (m, x, z) => this.areas.add(m, x, z));
+  }
+
   private show(p: VoxelPiece, geo: THREE.BufferGeometry, mat = this.mat) {
     p.mesh = new THREE.Mesh(geo, mat);
     p.mesh.position.copy(p.origin);
     p.mesh.castShadow = p.mesh.receiveShadow = true;
-    this.group.add(p.mesh);
+    this.areas.add(p.mesh, (p.box.min.x + p.box.max.x) / 2, (p.box.min.z + p.box.max.z) / 2);
   }
 
   /** Something broke around c: holes of radius `hole` in rocks and walls, `inTree` in trees and `inRoad` in roads. `ground` says that the ground did too. */
@@ -628,6 +652,9 @@ export class Scenery {
   private readonly stale = new Set<VoxelPiece>();
   private late = false; // it waits for the next frame
 
+  /** Buildings, or large parts of them, that lost their last support: where, and how many m³ came down. Whoever lets them be heard empties it. */
+  readonly collapsed: { at: THREE.Vector3; much: number }[] = [];
+
   /** Once per frame: lets loose pieces fall and brings the meshes in line, which may take a few frames. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
     for (const g of this.glowing) {
@@ -647,21 +674,35 @@ export class Scenery {
     }
     const now = performance.now() / 1000;
     let broke = false;
-    for (const p of this.pieces) {
-      if (p instanceof MoverPiece) p.watch();
+    for (const p of this.movers) p.watch();
+    const woken = [...this.awake].sort((a, b) => a.no - b.no);
+    this.awake.clear();
+    for (const p of woken) {
+      if (p.alive && (p.dirty || p.shaken) && now < p.wait) this.awake.add(p); // later
       if (!p.alive || !(p.dirty || p.shaken)) continue;
       if (p instanceof TreePiece || p instanceof HousePiece || p instanceof CraftBlock || p instanceof MoverPiece || p instanceof Fragile) {
         if (p instanceof PolePiece && p.felled.length) this.felled.push(...p.felled.splice(0)); // broken by a shot
         if (now < p.wait) continue;
         p.wait = now + REMESH;
       }
+      const before = out.length;
       p.settle(terrain, out);
+      if (p instanceof HousePiece || p instanceof CraftBlock || p instanceof CraftPiece) {
+        const n = out.length - before, much = n * p.cell.x ** 3;
+        if (much >= COLLAPSE) {
+          const at = new THREE.Vector3();
+          for (let i = before; i < out.length; i++) at.add(new THREE.Vector3(out[i].x, out[i].y, out[i].z));
+          this.collapsed.push({ at: at.divideScalar(n), much });
+        }
+      }
+      if (p.dirty || p.shaken) this.awake.add(p);
       if (p instanceof TreePiece || p instanceof PolePiece) {
         this.felled.push(...p.felled.splice(0));
         if (p.wait === Infinity) continue;
       }
       if (!p.dirty) continue;
       p.dirty = false;
+      if (!p.shaken) this.awake.delete(p);
       p.rush ||= !p.alive;
       p.cracks = true;
       this.stale.add(p);
@@ -682,6 +723,11 @@ export class Scenery {
   }
 
   private redraw(p: VoxelPiece, until: number) {
+    if (p.seat) { // from now on it is drawn on its own
+      const { whole } = p.seat;
+      leave(p);
+      if (whole) this.show(p, whole);
+    }
     if (p.glass && p.cracks) {
       p.cracks = false;
       if (p.glass.userData.own) p.glass.geometry.dispose();
@@ -707,7 +753,27 @@ export class Scenery {
 
   raycast(o: THREE.Vector3, d: THREE.Vector3, max: number, trees = true): { t: number; piece: VoxelPiece } | null {
     let t = max, piece: VoxelPiece | null = null;
-    for (const p of this.pieces) {
+    const look = ++this.look, r = this.reaches;
+    // along the tiles below the ray, from where it comes to the first of them, until the next one is behind what was hit
+    let from = 0, to = max;
+    for (const [at, way, lo, hi] of [[o.x, d.x, r[0], r[1]], [o.z, d.z, r[2], r[3]]]) {
+      const a = (lo * TILE - at) / way, b = ((hi + 1) * TILE - at) / way;
+      if (Math.abs(way) < 1e-9) {
+        if (at < lo * TILE || at > (hi + 1) * TILE) return null;
+      } else {
+        from = Math.max(from, Math.min(a, b));
+        to = Math.min(to, Math.max(a, b));
+      }
+    }
+    if (!(from <= to)) return null;
+    const sx = d.x < 0 ? -1 : 1, sz = d.z < 0 ? -1 : 1, clamp = THREE.MathUtils.clamp;
+    let a = clamp(Math.floor((o.x + d.x * from) / TILE), r[0], r[1]), b = clamp(Math.floor((o.z + d.z * from) / TILE), r[2], r[3]);
+    const px = Math.abs(d.x) < 1e-9 ? Infinity : TILE / Math.abs(d.x), pz = Math.abs(d.z) < 1e-9 ? Infinity : TILE / Math.abs(d.z);
+    let tx = px === Infinity ? Infinity : ((a + Number(sx > 0)) * TILE - o.x) / d.x, tz = pz === Infinity ? Infinity : ((b + Number(sz > 0)) * TILE - o.z) / d.z;
+    for (let near = from; near <= t && a >= r[0] && a <= r[1] && b >= r[2] && b <= r[3]; ) {
+     for (const p of this.tiles.get(a + 512 + 1024 * (b + 512)) ?? []) {
+      if (p.looked === look) continue;
+      p.looked = look;
       if (!trees && p instanceof TreePiece) continue;
       let hit = p.raycast(o, d, t);
       if (this.hidden && p instanceof TreePiece) for (let k = 0; hit && this.hidden(hit.point) && k < 200; k++) {
@@ -718,6 +784,15 @@ export class Scenery {
       if (!hit || hit.t >= t) continue;
       t = hit.t;
       piece = p;
+     }
+     near = Math.min(tx, tz);
+     if (tx < tz) {
+       a += sx;
+       tx += px;
+     } else {
+       b += sz;
+       tz += pz;
+     }
     }
     return piece && { t, piece };
   }
@@ -758,19 +833,33 @@ export class Scenery {
 
   /** Draws what is far away in a simpler way. Call every frame before drawing; `lines` is the height of the picture in pixels. */
   simplify(camera: THREE.PerspectiveCamera, lines: number) {
+    this.areas.update(camera.position, camera.far);
     this.details.update(camera, lines, this.stale);
     this.motion.simplify(camera.position, this.details.reach(1), this.fields);
+  }
+
+  /** Draws the mirror image on water: simpler things, and only the grass that is close. */
+  mirrored(eye: THREE.Vector3, draw: () => void) {
+    const gone = this.fields.filter((f) => f.visible && f.boundingSphere!.center.distanceTo(eye) > MIRROR.grass);
+    for (const f of gone) f.visible = false;
+    this.details.simpler(eye, MIRROR.fine, draw);
+    for (const f of gone) f.visible = true;
   }
 
   clear() {
     this.details.clear();
     this.stale.clear();
     for (const p of this.pieces) p.free();
-    for (const m of this.group.children as THREE.Mesh[]) {
+    for (const m of [...this.areas.meshes(), ...(this.group.children as THREE.Mesh[])]) {
+      if (!m.isMesh) continue;
       if (m.userData.own || m.userData.grass) m.geometry.dispose();
       if (m instanceof THREE.InstancedMesh) m.dispose();
     }
+    this.areas.clear();
     this.group.clear();
+    this.awake.clear();
+    this.reaches.splice(0, 4, Infinity, -Infinity, Infinity, -Infinity);
+    for (const p of this.pieces) p.woken = null;
     this.pieces.length = 0;
     this.trees.length = this.felled.length = this.loose.length = this.fragile.length = this.movers.length = this.poleCount = 0;
     this.crafts.length = 0;

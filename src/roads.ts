@@ -204,7 +204,7 @@ export class RoadPiece extends VoxelPiece {
     /** One side: from corner a to b, c and d. */
     const quad = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, dx: number, dy: number, dz: number, n0: number, n1: number, n2: number, rgb: number, shade: number) => {
       sheet.room(1);
-      const { pos, nor, col, ind } = sheet, v = sheet.count, r = LINEAR[(rgb >> 16) & 255] * shade, g = LINEAR[(rgb >> 8) & 255] * shade, b = LINEAR[rgb & 255] * shade;
+      const { pos, nor, col } = sheet, v = sheet.count, k = shade * 65535, r = LINEAR[(rgb >> 16) & 255] * k + 0.5, g = LINEAR[(rgb >> 8) & 255] * k + 0.5, b = LINEAR[rgb & 255] * k + 0.5;
       let i = 3 * v;
       pos[i] = ax * s;
       pos[i + 1] = ay * s;
@@ -218,19 +218,17 @@ export class RoadPiece extends VoxelPiece {
       pos[i + 9] = dx * s;
       pos[i + 10] = dy * s;
       pos[i + 11] = dz * s;
-      for (const end = i + 12; i < end; i += 3) {
-        nor[i] = n0;
-        nor[i + 1] = n1;
-        nor[i + 2] = n2;
+      i = 4 * v;
+      for (const end = i + 16; i < end; i += 4) {
+        nor[i] = n0 * 127;
+        nor[i + 1] = n1 * 127;
+        nor[i + 2] = n2 * 127;
+        nor[i + 3] = 0;
         col[i] = r;
         col[i + 1] = g;
         col[i + 2] = b;
+        col[i + 3] = 65535;
       }
-      i = 1.5 * v;
-      ind[i] = ind[i + 3] = v;
-      ind[i + 1] = v + 1;
-      ind[i + 2] = ind[i + 4] = v + 2;
-      ind[i + 5] = v + 3;
       sheet.count += 4;
     };
     for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) for (let x = 0; x < nx; ) {

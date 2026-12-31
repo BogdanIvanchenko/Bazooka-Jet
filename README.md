@@ -40,9 +40,10 @@ In the normal game the level is called "Suburb" and is in the level gallery (L).
 | In water too deep to stand in | He swims, with the weapon on his back: WASD to swim, Shift for faster, Left Ctrl to dive (a tap for a short dive, hold it to go deeper), Space to come up. Space at the bank climbs out; there is no jumping in deep water |
 | Left Ctrl (hold) | Crouch: slower and lower, to hide behind low cover and to pass under low ceilings (1.05 m). Play in full screen with the button at the top left: elsewhere Ctrl+W closes the browser tab (it asks first) |
 | X | Lie down and crawl, X or Space to get up: slowest, but fits under 0.55 m |
-| Left mouse (hold) | Fire the current gun |
-| 1 / 2, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol |
-| R | Reload (1 s; automatic when empty) |
+| Left mouse (hold) | Fire the current gun; with the bow: draw the string, let go to shoot |
+| Middle mouse button | With the bow: change between standard and explosive arrows |
+| 1 – 8, mouse wheel, or click the slot | Switch weapon: assault rifle / pistol / flamethrower / PKM / AK-74M / AR-15 / AUG A4 / bow |
+| R | Reload (how long depends on the weapon; automatic when empty) |
 | Hold right mouse | Aim down the sights: the weapon comes up to the eye, the camera zooms in by 30%, and accuracy is 80%. With Left Ctrl held as well (crouching), or lying down, it is 100%. A weapon that is more accurate by itself stays so |
 | Hold G | Show the grenade's dashed arc and its three damage ranges as rings; release to throw (40 s cooldown, 18 m max range) |
 | F | Flashlight on or off, with any weapon. It shines where the barrel points: up in a sprint, when the rifle is raised |
@@ -65,15 +66,26 @@ These are the defaults; the configurator changes them.
 
 | | Damage | Fire rate | Range | Accuracy | Magazine | Reload |
 |---|---|---|---|---|---|---|
-| Assault rifle | 10 | 1000 rpm | 60 m | 78% (2.2° spread) | 30 | 1 s |
+| Assault rifle | 10 | 1000 rpm | 60 m | 60% (4° spread) | 30 | 1 s |
 | Pistol | 20 | 200 rpm | 40 m | 100% | 8 | 1 s |
+| PKM machine gun | 18 | 650 rpm | 90 m | 50%, on its bipod 95% | 100 | 4 s |
+| AK-74M | 13 | 650 rpm | 65 m | 65% | 30 | 1.4 s |
+| AR-15 | 20 | 400 rpm | 80 m | 92% | 30 | 1.3 s |
+| AUG A4 | 11 | 720 rpm | 70 m | 80% | 30 | 1.6 s |
 | Grenade | 400 up to 1 m from the middle, 200 up to 2 m, 100 up to 3 m | every 40 s | thrown 18 m, crater 2.6 m | – | – | – |
+
+The PKM stands on its bipod when its owner lies down (X). Lying still, it is accurate and kicks half as much. In a sprint and on the back the legs are folded. The flash suppressor of the AUG leaves a fifth of the flash at the muzzle.
+
+The bow (8) is a modern compound bow. The longer the string is drawn (up to 0.7 s), the faster the arrow and the more damage it does. Arrows fly in an arc; while the string is drawn, a line shows the flight. Standard arrows (12) do 100 HP and stick in what they hit for 20 s. Explosive arrows (4) do 300 HP in the middle of an explosion that reaches 2.5 m, which a red ring shows.
+
+The flamethrower (3) burns as long as the left mouse button is held: 150 HP per second, 9 m far, fuel for 6 s, reload 2.5 s. What it hits burns on for 3 s (20 HP per second). It burns away leaves, trunks and
+wooden walls, but not stone, metal or the ground, and it doesn't work in water. Players take no damage from it, as from other weapons. The longer it burns, the more its upper pipe glows orange.
 
 ## Configurator
 
 *Menu → Configurator* in the level editor, or `http://localhost:5173/?config`. It sets:
 
-- **Weapons**: damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown. *Aiming down the sights*: zoom (30%), accuracy (80%), and accuracy while crouching or lying (100%).
+- **Weapons**: for the bow damage, time to draw, arrow speed, drop, accuracy, holes, number of arrows, how long they stay, its colour, and damage, reach, blast radius and fuse of the explosive ones; for the guns damage, fire rate, range, accuracy, recoil strength (0–100%), magazine and reload time, for the PKM also its accuracy on the bipod; for grenades damage and reach of each of the three ranges, blast radius (the crater), throwing range and cooldown. *Flamethrower*: the flame's gradient (four colours from the nozzle to the tip, and where the two in the middle are, with a preview), its brightness, length, width, density, speed, light, smoke and sparks, how fast the pipe heats up and cools down, damage, burning on, fuel and reload. *Aiming down the sights*: zoom (30%), accuracy (80%), and accuracy while crouching or lying (100%).
 - **Inventory**: brightness, range, beam width and colour of the flashlight, and *Grass shadows*: how much of the grass in its beam casts a shadow.
   At 0 none does, for weak computers. In co-op this one stays everybody's own.
 - **Objects**: health. An object explodes when it is gone. Walls, doors, rocks and drawn walls break bit by bit; theirs is per m³. So do bridges, with rocks that stick out over the ground: more health, smaller holes.
@@ -85,7 +97,7 @@ These are the defaults; the configurator changes them.
   *Shockwave push*: explosions within 10 m push characters away as the wave reaches them, up to 1.2 m, and throw the upper body back. Strength, reach and body
   reaction can be set. Closer than 3 m an explosion knocks characters down: they are thrown 5 m, lie there for 0.7 s and get up. All three can be set; at a distance of 0 nobody is knocked down. *Plants and explosions*: grass and trees bend away as the wave reaches them, swing back and calm down, and leaves are shaken off: strength (0 turns it off), reach (14 m), how long they swing (2.2 s) and
   how many leaves fall.
-- **Picture**: *Picture quality*: *Low*, *Medium*, *High* or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
+- **Picture**: *Picture quality*: *Low*, *Medium*, *High*, *Ultra* (for strong graphics cards; Auto never picks it) or *Auto*, also with the button at the top right of the game. Lower means rougher shadows and
   edges, coarser mist and mirror images, and on Low 75% of the sharpness. Auto aims at *Frames per second* (90): if there are fewer it goes down within a second or two, and
   after 15 s with time to spare it tries to go up again. It never gets less sharp than *Lowest sharpness* (60%).
   *Motion blur*: what rushes past while one moves or looks around is smeared a little; one's own character and the crosshair stay sharp, and shots and explosions blur nothing. *Strength* (30%; 100% is as in a movie) and *Longest trail* (3% of the height of the picture).
@@ -219,7 +231,9 @@ pattern, height, thickness, colours, wear. A change shows on all walls of that d
 *Road* and *Wire poles* are drawn like paths as well, and changed by their dots. A road has 1 to 6 traffic lanes of 2 to 5 m, a depth (how thick the tarmac is), and pavements if wanted, plain with thin lines across them (every 3 m, or none). *Voxels*: 12.5, 8.3, 6.3 or 4.2 cm, for all roads of the level together. It evens the ground out, and roads that cross each other join.
 Grenades tear holes into it. Poles have a distance (3 to 40 m), height, thickness, up to 4 wires and optional lamps with a brightness, reach and colour. A pole that has taken enough damage falls over, and its lamp and wires go with it. If only its top is shot away, what hung there comes off too: a wire swings down from the other pole and falls (`src/wires.ts`), and a lamp goes out.
 
-**Erase.** Rubs out grass, rocks, walls, roads, poles or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
+**Out of reach.** The brush of that name, next to *Grass*, paints zones that players can't enter: not on foot, by jumping, climbing or swimming, and not when an explosion throws them. A zone counts at every height, also in a tunnel below it. In the editor it is pink; in the game nobody sees it, and bullets and grenades go through. It is painted, erased and changed by its dots like grass; without a tool, a click selects it. The checks don't complain about places that only such a zone keeps players from, but they do when a spawn is in one or a spawn or trigger zone is cut off (`src/keepout.ts`).
+
+**Erase.** Rubs out grass, rocks, walls, roads, poles, out of reach zones or everything, with a size of its own. A wall that is erased in the middle becomes two separate walls, drawn ones and those from the bottom bar. Doors stay.
 
 **Objects in tunnels.** *Open tunnels* (X) shows the level with the ground above the tunnels cut
 away; objects placed or dragged there stand on the tunnel floor. Objects on the ground that is cut
@@ -285,8 +299,8 @@ makes the sun brighter, shadows sharper and the air clearer (*Sunshine*, *Sun ti
 sunlight away, as *Dims the sun* tells: the sun gets weaker, shadows softer and colours paler. At 0 the light stays as set, which is how levels from before
 start. Changes draw in slowly, also those that a rule makes; there *Sunlight: stays as it is* leaves the light alone. All have
 values that suit them, to tune with *Amount*, *Size*, speed, *Wind*, *Wind direction*, *Colour*, *In the air* (mist) and *Wet ground* or
-*Cover*. *Lightning* (strikes per minute) works with every kind. Rain and snow stay out of tunnels and off what is
-under a roof. Weather is only for the eye: lightning does no damage, and there is no sound.
+*Cover*. *Lightning* (strikes per minute) works with every kind; once a minute a very powerful one comes on top, with a thicker bolt, a brighter flash and its own thunder. Rain and snow stay out of tunnels and off what is
+under a roof. Weather is only for the eye: lightning does no damage.
 
 **Sky.** The sky box follows the light and the weather by itself: blue by day, warm around a low sun, dark with stars and a moon when the sun's colour
 is blue, grey in rain and snow, brown in a sandstorm. You see it with the camera behind the character, in the editor when you tilt the view, and
@@ -331,7 +345,10 @@ the haze, which makes the air shine around lights. Both are off at 0, and walls 
 *Time* sets all of this at once: Morning, Day (the default), Evening, Early dusk, Moonlit night, Dark night, and
 the other moods Sunset, Night, Lanterns (*Overcast* is weather by now; levels that had it as light keep it). Each can be tuned: whatever is set under *Light*, *Fog* and *Picture*
 belongs to the one that is chosen, and the level keeps it when another is chosen. Changed ones have a `*`, and
-*Reset* brings back how they were. Rules that change the light use the tuned ones. A *soft box* (K) is a
+*Reset* brings back how they were. Rules that change the light use the tuned ones.
+In play the time goes on by itself: a whole day and night last 30 real minutes (*Day length*, 0 to 120; at 0 time stands still). It begins at the
+chosen *Time* and passes through the others, with their tuned light; the sun crosses the sky, then the moon. All players see the same, and a reset
+brings back the first moment. A rule that changes the light sets the clock to that time, and it goes on from there. In the editor and the demo time stands still. A *soft box* (K) is a
 glowing box that lights what its front faces: bigger ones give softer light and shadows, not more
 light. Its panel sets height, size, brightness, reach, shadow softness, tilt, direction and colour. A level holds up to
 32 lights; the 6 soft boxes nearest to the view cast shadows, the others shine through walls. Lights
@@ -404,6 +421,8 @@ exported level to change it.
 - **Light**: `src/light.ts` adds area lights and soft shadows to three.js's Lambert materials by
   replacing parts of its shaders (check it when updating three.js). `src/post.ts` draws occlusion, glow,
   mist and haze and grades the picture. The moods are `MOODS` in `src/leveldata.ts`.
+  `src/day.ts` goes from one to the next as time passes: `KEYS` says which light there is at what hour, `SUN` and `MOON` where they stand. They move 4 times a second (`TICK`), as each move draws the sun's
+  shadows anew. The relay tells when the level started (`at`), so everybody has the same hour.
 - **Visible things first**: `src/depthfirst.ts` draws ground, houses, walls, trees and other massive things once without colour before the scene, so the graphics card
   works out light only for what one sees. No lamp is ever left out, and what is behind the camera still lights and casts shadows. The other half is in `src/cutaway.ts`: the shader
   that cuts holes for tunnels, roofs and trees keeps the card from skipping hidden pixels, so things only have it while something is cut open (`HOLES`). `Holes` makes these
@@ -415,6 +434,13 @@ exported level to change it.
 - **All processor cores**: the game itself and all drawing run on one core, as browsers want it. `src/pool.ts` starts helpers on the others, one for each thread of the processor but one
   (`src/worker.ts`). They build trees, houses, vehicles and poles before a level starts (`src/ahead.ts`: the demo, and *Play* in the level gallery), and simpler versions of them at any time. `src/jobs.ts` lists what
   they can do; nothing there may need the page. If a browser doesn't allow helpers, the same work is done on the first core. Levels that open in the editor or come from another player are built on the first core too.
+- **Fewer and smaller shapes**: `src/voxel.ts` joins neighbouring sides with the same colour and shade, and all shapes share one list of corners. Its small functions are
+  small on purpose: browsers were ten times slower with one long one. While one plays, `src/joined.ts` draws roads, fences and poles that are close together as one shape; a piece leaves it when it is hit.
+  `src/hidden.ts` finds the sides in a house that nobody can see from outside, and `src/indoors.ts` leaves them out while the house is whole and more than 9 m away.
+- **Only what is near**: `src/areas.ts` sorts the level into areas of 32 m. Those beyond the view are skipped, and after 20 s the graphics card lets go of them. The whole level still is in memory.
+- **Moved by the graphics card**: debris (`src/debris.ts`) and leaves (`src/leaves.ts`), through `src/swarm.ts`. The processor only says when something changes its way. Falling trees are cut into blocks
+  on another core (`src/chunks.ts`).
+- **Mirror image on water**: things more than 14 m away are drawn in their simpler version there, and grass only up to 22 m (`MIRROR` in `src/scenery.ts`).
 - **Simpler far away**: `src/detail.ts` draws trees, houses and vehicles with voxels twice, then four times as large once their own ones look smaller than
   `far` pixels (`src/quality.ts`, so it depends on the quality). Colours and shades of the large ones are the mean of the sides they stand for. `src/simpler.ts` makes them on
   other processor cores, before a level starts or while one plays; what was hit is drawn in full until its simpler versions show the damage too. One version fades into the other. Distant grass has blades with three sides, and
@@ -447,6 +473,9 @@ exported level to change it.
   the edge of the water and the skyline only around the hit. `src/main.ts` keeps one of each surface that fights need in the scene, so that no shader
   has to be prepared in the middle of one.
 - **Fire**: `src/fire.ts`, cubes that the shader moves.
+- **PKM, AK-74M, AR-15, AUG A4**: their models are in `src/arms.ts`, how they are held, reloaded and carried in the tables at the top of `src/character.ts` (`HOLD`, `SIGHTS`, `RELOAD`, `SLUNG`, `LAMP`, `PORT`), in the order of `GUNS` in `src/weapons.ts`. Their shots are the sound of the assault rifle, deeper or higher (`size`).
+- **Bow**: models in `src/bow.ts`, flight, sticking and explosions in `src/arrows.ts`, drawing and shooting in `shootBow` in `src/main.ts`, the hands in `pose` in `src/character.ts` (`ARCHER`). In co-op a shot carries the speed and kind of the arrow; the explosion comes from the one who shot it.
+- **Flamethrower**: `src/flame.ts` moves the cubes of the flame and of the small fires it leaves; `flamePuff` in `src/main.ts` does the damage ten times a second. The model is `flamer` in `src/body.ts`. In co-op the state of a player says what the flame aims at (`j`), and every hit is an impact of kind `f`.
 - **Flowing water**: `src/flow.ts`, a grid of 25 cm cells. Each step, a cell takes its height from its highest neighbour, a bit lower.
   `course()` finds the way down from every block, and only the cells along it take water until it spreads at the end.
   It is drawn as boxes that the shader moves.
@@ -467,6 +496,8 @@ exported level to change it.
   and the blast (2.2 m) damages nearby targets, so explosions can chain.
 - **Effects**: debris, sparks, muzzle flashes and dust are cubes drawn with instanced meshes; the scorch mark is a
   blocky pixel decal. `src/effects.ts`
+- **Weapon smoke**: `src/gunsmoke.ts`. Each shot blows a few see-through cubes out of the barrel, moved by the shader. When the assault rifle stops, thin smoke rises from its
+  muzzle: a veil between two strands that wind around each other, and a strand by itself. Every computer draws it for all players by itself. `Effects.fireball` is the fire of the pistol: cubes, and sparks drawn as streaks. The settings of both are in the configurator (Effects → Weapon smoke and fire).
 - **Quality**: `src/quality.ts`. `LOOKS` says what the levels do; nothing in it needs new shaders, so Auto can switch while one plays. Auto only sees the time between frames. It picks the
   step whose cost (`COST`, measured) fits, goes back if that didn't help (then it is the processor, or all the display shows), and waits longer each time a better step was too slow.
 - **Shockwave push**: `updateRams` in `src/main.ts`, `shove` in `src/motor.ts`, `stagger` in `src/character.ts`. Every computer moves its own player.
@@ -483,7 +514,7 @@ exported level to change it.
 - **Swimming**: in `src/motor.ts` (`float`), with its postures in `src/stunts.ts`: front crawl at the surface, breaststroke below it, treading water in one place.
 - **Health**: `src/harm.ts`. Everyone's own computer works out what falls and fire do to its player.
 - **Splashes**: `Projectiles.dips` (`src/weapons.ts`) finds where a bullet goes through the surface, on every computer by itself. `waterHit` and `waterBlast` in `src/effects.ts` throw up the drops and the rings of foam; an explosion in water shows less fire.
-- **Sound**: clear weather, rain, heavy rain (more than 3 m/s of wind, or a thunderstorm) and a sandstorm have a recording in the background (`src/sounds`; they repeat without a gap, swell and fade with the weather, and are duller and quieter indoors), and lightning has two recordings of thunder. Steps on snow are cut from a recording too: on ground painted as snow, and in snowfall on everything it covers. So are steps on hard ground (inside a building they come from another recording), and those in water, which are louder and lower the deeper it is. Fires crackle (another recording) for players less than 5 m away from the flames: louder the closer they are, from the side where the fire is, and dull behind a wall. Empty magazines that land on hard ground and the click of the flashlight are recordings as well. There are no other recordings: `src/synth.ts` works out every other sound once at the start, on another processor core: shots, reloading, explosions, steps on grass and soil, sand, rock, swimming and diving, bullets that go into water, cartridge cases that land on hard or soft ground, magazines that land on soft ground, bullets that hit wood, metal or glass, twigs, trunks and falling trees. There are 3 to 8 of each, so that they don't repeat exactly.
+- **Sound**: clear weather, rain, heavy rain (more than 3 m/s of wind, or a thunderstorm) and a sandstorm have a recording in the background (`src/sounds`; they repeat without a gap, swell and fade with the weather, and are duller and quieter indoors), and lightning has two recordings of thunder, and a third for the very powerful one. With the head under water one hears a recording of the depths instead, and hardly anything of the weather. Steps on snow are cut from a recording too: on ground painted as snow, and in snowfall on everything it covers. So are steps on hard ground (inside a building they come from another recording), and those in water, which are louder and lower the deeper it is. Fires crackle (another recording) for players less than 5 m away from the flames: louder the closer they are, from the side where the fire is, and dull behind a wall. The string of the bow while it is drawn, shots of the pistol, exploding grenades, buildings that collapse (when more than 2 m³ of one lose their last support at once), the full tank that clicks into the flamethrower, empty magazines that land on hard ground and the click of the flashlight are recordings as well. There are no other recordings: `src/synth.ts` works out every other sound once at the start, on another processor core: shots of the other guns, reloading, other explosions, steps on grass and soil, sand, rock, swimming and diving, bullets that go into water, cartridge cases that land on hard or soft ground, magazines that land on soft ground, bullets that hit wood, metal or glass, twigs, trunks and falling trees. There are 3 to 8 of each, so that they don't repeat exactly.
   `src/sound.ts` plays them: from further away they come later, softer and duller. `src/acoustics.ts` looks for a roof and walls around the place where something sounds (13 rays), and for walls in between. The reload of each weapon is five sounds, each played at its moment of the animation (`RATTLE` in `src/main.ts`), so they fit any reload time. Outdoors the echo comes back from afar, in a house at once, and in a tunnel it lasts long. A step sounds like what is under the boot (`Level.footing`); for painted ground its colour decides. What a bullet hits is worked out in `src/stuff.ts`: from what the voxel belongs to, and for houses and models of one's own from its colour (brown is wood, plain grey is metal).
 - **Climbing**: `src/climb.ts` finds out if there is something to climb (its height, and room above and behind it), and has the way of the body and its poses.
   `src/motor.ts` starts it and moves the player along; `src/character.ts` puts hands and feet there. The others get start, end and progress (`v` in `PlayerState`). What is moving isn't climbed.

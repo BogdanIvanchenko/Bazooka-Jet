@@ -6,18 +6,19 @@ import { MINE } from './config';
  * shaders, so it never stops for it. Who draws something reads it from `LOOK`.
  */
 export interface Look {
-  samples: 0 | 2 | 4; // per pixel at edges
+  samples: 0 | 2 | 4 | 8; // per pixel at edges
   fine: 2 | 3 | 4; // occlusion, mist and bounced light are drawn this many times coarser than the picture
-  mirror: 2 | 3 | 4; // the same for the mirror image on water
+  mirror: 1 | 2 | 3 | 4; // the same for the mirror image on water
   taps: number[]; // looks at the shadow map per pixel: sun and lamps, each first to find what blocks the light and then for the shadow
   far: number; // trees, houses and vehicles are drawn simpler where their voxels are smaller than this, pixels; see detail.ts
   grass: number; // share of the grass that casts shadows in a flashlight, of what the settings say
 }
-export type Level = 'low' | 'medium' | 'high';
+export type Level = 'low' | 'medium' | 'high' | 'ultra';
 const LOOKS: Record<Level, Look> = {
   low: { samples: 0, fine: 4, mirror: 4, taps: [4, 6, 5, 8], far: 4, grass: 0.3 },
   medium: { samples: 2, fine: 3, mirror: 3, taps: [5, 9, 8, 12], far: 3.2, grass: 0.6 },
   high: { samples: 4, fine: 2, mirror: 2, taps: [6, 12, 12, 20], far: 2.6, grass: 1 },
+  ultra: { samples: 8, fine: 2, mirror: 1, taps: [10, 24, 18, 36], far: 1.4, grass: 1 }, // for graphics cards with time to spare; Auto doesn't use it
 };
 export const LOOK: Look = { ...LOOKS.high };
 /** The same numbers for the shaders, which share this array. */
@@ -26,7 +27,7 @@ export const taps = new Float32Array(LOOK.taps);
 /** One step of quality: a level, and how many pixels are drawn per point of the window. */
 interface Step { level: Level; ratio: number }
 /** Roughly the time a frame takes the graphics card, compared with others: measured in a village at night, with 8 lamps. */
-const COST: Record<Level, number> = { low: 0.58, medium: 0.72, high: 1 };
+const COST: Record<Level, number> = { low: 0.58, medium: 0.72, high: 1, ultra: 1.6 };
 const cost = (s: Step) => COST[s.level] * (0.65 + 0.35 * s.ratio * s.ratio);
 
 const LOOKING = 700; // milliseconds between two decisions
@@ -79,7 +80,7 @@ export class Quality {
     this.made = this.wanted;
     if (quality === 'low') this.steps = [{ level: 'low', ratio: res * Math.max(0.75 * Math.min(1, full), full / 2) }];
     else if (quality === 'medium') this.steps = [{ level: 'medium', ratio: res * Math.max(Math.min(1, full), 0.75 * full) }];
-    else if (quality === 'high') this.steps = [{ level: 'high', ratio: res * full }];
+    else if (quality === 'high' || quality === 'ultra') this.steps = [{ level: quality, ratio: res * full }];
     else {
       const least = full * sharp, s: Step[] = [];
       let ratio = full;

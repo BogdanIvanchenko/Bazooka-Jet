@@ -16,6 +16,7 @@ let log = [];
 let level = null; // null = the arena that comes with the game
 let config = null; // settings of weapons, objects and roles, from the one who brought the level or came first
 let rules = null; // where the rules are, as the lead told last
+let began = performance.now(); // when the level started, for the time of day
 let round = 1; // counts restarts: what was sent before one no longer counts
 let lead = 0;
 let empty = 0; // timer
@@ -42,11 +43,13 @@ setInterval(chooseLead, 500);
 function restart() {
   log = [];
   rules = null;
+  began = performance.now();
   round++;
 }
 
 wss.on('connection', (ws) => {
   clearTimeout(empty);
+  if (!players.size && !level && !config) began = performance.now(); // nobody has played yet
   const id = nextId++;
   const used = new Set([...players.values()].map((p) => p.color));
   const color = COLORS.find((c) => !used.has(c)) ?? COLORS[id % COLORS.length];
@@ -59,6 +62,7 @@ wss.on('connection', (ws) => {
       id,
       color,
       n: round,
+      at: began,
       level,
       config,
       log,
@@ -114,18 +118,18 @@ wss.on('connection', (ws) => {
         restart();
         level = msg.data;
         config = msg.config ?? config;
-        broadcast({ t: 'level', from: id, n: round, data: level, config });
+        broadcast({ t: 'level', from: id, n: round, at: began, data: level, config });
         console.log(`player ${id} brought the level "${level?.name}"`);
         break;
       case 'config':
         if (config) return;
         restart();
         config = msg.data;
-        broadcast({ t: 'config', from: id, n: round, data: config });
+        broadcast({ t: 'config', from: id, n: round, at: began, data: config });
         break;
       case 'reset':
         restart();
-        broadcast({ t: 'reset', from: id, n: round });
+        broadcast({ t: 'reset', from: id, n: round, at: began });
         console.log(`level reset by player ${id}`);
         break;
     }

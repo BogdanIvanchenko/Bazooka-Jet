@@ -9,9 +9,9 @@ export const GRASS_LOOKS = ['blades', 'jointed', 'cubes'] as const;
 export type GrassLook = (typeof GRASS_LOOKS)[number];
 /** How thick their blades are at first, or how large the cubes, metres. */
 export const LOOK_WIDE: Record<GrassLook, number> = { blades: 0.07, jointed: 0.055, cubes: 0.05 };
-/** Rocks or grass painted on the ground. What grows where depends only on this and what stands in the way. */
+/** Rocks or grass painted on the ground, or a zone that players can't enter (`bar`, see keepout.ts). What grows where depends only on this and what stands in the way. */
 export interface PatchDef {
-  kind: 'rock' | 'grass';
+  kind: 'rock' | 'grass' | 'bar';
   look?: GrassLook; // of grass; without one it has straight blades
   loops?: Pt[][]; // where it grows: points of closed curves; one inside of another is a hole
   strokes: Pt[][]; // the ways of the brush that are not in `loops` yet
@@ -57,7 +57,9 @@ export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
 export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, loops: 300, loopPoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 800, grass: 80000, wall: 1500 } as const;
 
-export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'rock'
+export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'bar'
+  ? { kind, r: 2, soft: 0, density: 1, size: 1, wide: 0.07, vary: 0, color: '#ff2d95', color2: '#ff2d95', sway: 0, ...REACT }
+  : kind === 'rock'
   ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
   : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, wide: 0.07, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...REACT });
 export const defaultDesigns = (): DesignDef[] => [
@@ -79,7 +81,7 @@ const spots = new WeakMap<PatchDef, { key: string; list: Spot[] }>();
 export const patchKey = (p: PatchDef) => JSON.stringify([p.r, p.soft, p.density, p.size, p.vary, p.seed, p.loops, p.strokes, p.cuts.length, p.cuts.at(-1)]);
 
 /** The way a brush stroke of a patch goes. */
-const strokeCurve = (p: PatchDef, s: Pt[]): Pt[] => (s.length > 1 ? sampleCurve(s, Math.min(0.5, Math.max(0.2, p.r / 4))) : s);
+export const strokeCurve = (p: PatchDef, s: Pt[]): Pt[] => (s.length > 1 ? sampleCurve(s, Math.min(0.5, Math.max(0.2, p.r / 4))) : s);
 
 /** The edges of a patch, as closed lines. */
 export const patchEdges = (p: PatchDef, step = 0.25): Pt[][] => (p.loops ?? []).map((l) => loopCurve(l, step));
@@ -87,7 +89,7 @@ export const patchEdges = (p: PatchDef, step = 0.25): Pt[][] => (p.loops ?? []).
 /** Turns everything that was painted and erased into the edges of what is left. */
 export function settlePatch(p: PatchDef) {
   if (!p.strokes.length && !p.cuts.length) return;
-  p.loops = outline({ loops: p.loops ?? [], strokes: p.strokes.map((s) => strokeCurve(p, s)), r: p.r, cuts: p.cuts }).map((l) => l.map(([x, z]): Pt => [Math.round(x * 1000) / 1000, Math.round(z * 1000) / 1000]));
+  p.loops = outline({ loops: p.loops ?? [], strokes: p.strokes.map((s) => strokeCurve(p, s)), r: p.r, cuts: p.cuts, exact: p.kind === 'bar' }).map((l) => l.map(([x, z]): Pt => [Math.round(x * 1000) / 1000, Math.round(z * 1000) / 1000]));
   p.strokes = [];
   p.cuts = [];
 }

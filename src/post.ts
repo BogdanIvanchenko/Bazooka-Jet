@@ -44,7 +44,7 @@ export class Post {
   private readonly upward: THREE.WebGLRenderTarget[];
   private readonly fog: THREE.WebGLRenderTarget[];
   private readonly wet: THREE.WebGLRenderTarget;
-  private readonly water = new Water();
+  readonly water = new Water();
   private readonly bounce = new Bounce();
   private readonly blur = new Blur();
   readonly motion = new Motion();

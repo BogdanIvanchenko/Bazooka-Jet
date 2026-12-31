@@ -262,7 +262,7 @@ export const knowTrunk = (s: TreeShape, m: Float32Array) => void middles.set(s.c
 const bends = new WeakMap<TreeShape, { high: Float64Array; wide: Float64Array }>();
 /** Tells the vertices of a tree how much they move. */
 export function addSway(geo: THREE.BufferGeometry, s: TreeShape, sway: number): THREE.BufferGeometry {
-  const p = geo.getAttribute('position').array, n = p.length / 3, out = new Float32Array(n * 2), v = s.voxel, big = Math.min(2, (s.ny * v - s.y) / 4), w = s.nx + 1;
+  const p = geo.getAttribute('position').array, n = p.length / 3, out = new Uint16Array(n * 2), v = s.voxel, big = Math.min(2, (s.ny * v - s.y) / 4), w = s.nx + 1;
   let m = bends.get(s);
   if (!m) bends.set(s, (m = { high: new Float64Array((s.ny + 1) * 2).fill(NaN), wide: new Float64Array(w * (s.nz + 1)).fill(NaN) }));
   const { high, wide } = m;
@@ -275,9 +275,9 @@ export function addSway(geo: THREE.BufferGeometry, s: TreeShape, sway: number): 
       high[h + 1] = up ** 0.5;
     }
     if (Number.isNaN(wide[k])) wide[k] = Math.min(1, Math.hypot(x - s.x, z - s.z) / ((Math.max(s.nx, s.nz) * v) / 2)) ** 1.3;
-    out[i * 2] = sway * high[h] * big;
-    out[i * 2 + 1] = sway * high[h + 1] * wide[k] * big;
+    out[i * 2] = THREE.DataUtils.toHalfFloat(sway * high[h] * big);
+    out[i * 2 + 1] = THREE.DataUtils.toHalfFloat(sway * high[h + 1] * wide[k] * big);
   }
-  geo.setAttribute('aSway', new THREE.BufferAttribute(out, 2));
+  geo.setAttribute('aSway', new THREE.Float16BufferAttribute(out, 2));
   return geo;
 }

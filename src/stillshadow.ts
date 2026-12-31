@@ -47,6 +47,12 @@ const shapeOf = (o: Caster): number[] => {
   const g = o.geometry, p = g.getAttribute('position') as THREE.BufferAttribute;
   return [g.id, p.version, g.index?.version ?? -1, g.drawRange.start, g.drawRange.count, o.isInstancedMesh ? o.instanceMatrix!.version : -1, o.isInstancedMesh ? o.count! : -1, (o.material as THREE.Material).userData.as ?? (o.material as THREE.Material).id];
 };
+/** Is it still what `shapeOf` said? Without making a list, as this is asked for everything in every frame. */
+const sameShape = (o: Caster, s: number[]): boolean => {
+  const g = o.geometry, { userData, id } = o.material as THREE.Material;
+  return s[0] === g.id && s[1] === (g.attributes.position as THREE.BufferAttribute).version && s[2] === (g.index?.version ?? -1) && s[3] === g.drawRange.start && s[4] === g.drawRange.count
+    && s[5] === (o.isInstancedMesh ? o.instanceMatrix!.version : -1) && s[6] === (o.isInstancedMesh ? o.count! : -1) && s[7] === (userData.as ?? id);
+};
 const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -124,19 +130,19 @@ export class StillShadows {
 
   private one(o: Caster, now: number, round: number, ready: Seen[] | null) {
     if (!o.geometry.getAttribute('position') || (o.isInstancedMesh && !o.count)) return;
-    const shape = shapeOf(o), place = o.matrixWorld.elements;
+    const place = o.matrixWorld.elements;
     let s = this.seen.get(o);
-    if (!s) this.seen.set(o, (s = { o, place: new Float32Array(place), shape, since: now, settled: false, sways: !!o.customDepthMaterial, round, mid: new THREE.Vector3(), r: 0 }));
+    if (!s) this.seen.set(o, (s = { o, place: new Float32Array(place), shape: shapeOf(o), since: now, settled: false, sways: !!o.customDepthMaterial, round, mid: new THREE.Vector3(), r: 0 }));
     else {
       s.round = round;
       now32.set(place);
-      if (same(now32, s.place) && same(shape, s.shape)) {
+      if (same(now32, s.place) && sameShape(o, s.shape) && !o.userData.alive) {
         if (ready && !s.settled && !o.isSkinnedMesh && !o.userData.only && now - s.since > CALM) ready.push(s);
         return;
       }
       this.left(s);
       s.place.set(place);
-      s.shape = shape;
+      s.shape = shapeOf(o);
       s.since = now;
     }
     this.measure(s);

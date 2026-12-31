@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cut, cutaway, isSolid } from './cutaway';
+import { drawn } from './indoors';
 import { treeDepth, treeMat } from './tree';
 
 const SMALL = 0.02; // things that look smaller than this (radius : distance) hide too little
@@ -45,7 +46,7 @@ export class DepthFirst {
       const { center, radius } = geometry.boundingSphere!, away = mid.copy(center).applyMatrix4(o.matrixWorld).distanceTo(eye);
       if (radius * o.matrixWorld.getMaxScaleOnAxis() < SMALL * away) continue;
       o.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, o.matrixWorld);
-      r.renderBufferDirect(camera, scene, geometry, by, o as THREE.Mesh, null as unknown as THREE.Group);
+      drawn(o, r, scene, camera, geometry, by, () => r.renderBufferDirect(camera, scene, geometry, by, o as THREE.Mesh, null as unknown as THREE.Group));
     }
   }
 }

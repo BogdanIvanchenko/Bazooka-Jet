@@ -18,6 +18,7 @@ import type { Footing } from './synth';
 import { Coat, noCoat } from './coat';
 import { GroundMesh, Terrain, groundMaterial } from './terrain';
 import { PLAYER_RADIUS } from './character';
+import { KeepOut } from './keepout';
 import { cutaway } from './cutaway';
 import { Door, type DoorState } from './door';
 
@@ -97,6 +98,7 @@ export class Level {
   weather: WeatherDef | null = null;
   lighting!: LightingDef;
   solids: Solid[] = [];
+  private keepOut = new KeepOut([]);
   /** Half-size of the playable square, metres. */
   arena = 22;
   data!: LevelData;
@@ -151,10 +153,12 @@ export class Level {
     for (const m of this.glowMats) m.dispose();
     this.glowMats.length = 0;
     this.arena = data.arena / 2;
+    this.keepOut = new KeepOut(data.patches);
     if (ground) this.setTerrain(data.terrain, null, false, undefined, ground);
     else this.setTerrain(data.terrain);
     this.setCoat(data.terrain.coat ? Coat.decode(data.terrain.coat) : null);
     this.scenery.build(data, this.terrain);
+    this.scenery.join();
     this.buildWalls();
     this.spawnTargets();
     this.runWater();
@@ -486,6 +490,7 @@ export class Level {
     this.clearWalls();
     this.terrain.restore();
     this.scenery.build(this.data, this.terrain);
+    this.scenery.join();
     this.ground.sync(this.terrain, !this.data.border);
     this.terrainHit = this.groundOld = false;
     this.buildWalls();
@@ -511,6 +516,7 @@ export class Level {
       this.settle();
       this.settle(); // the meshes follow one frame later
     }
+    this.scenery.collapsed.length = 0; // that was only a trial
     return kinds.size > 0;
   }
 
@@ -526,6 +532,12 @@ export class Level {
     return dug || walls.length > 0 || this.scenery.near(c.x, c.z, r * 1.3).length > 0;
   }
 
+  /** Fire around c burns away leaves and wood, but neither rocks nor the ground. */
+  burn(c: THREE.Vector3, r: number, seed: number, out?: RemovedVoxel[]) {
+    for (const w of this.walls) if (!w.strong && w.box.distanceToPoint(c) <= r * w.soft * 1.25) w.carve(c, r * w.soft, seed, out);
+    this.scenery.damage(c, r, 0, r * softness('tree'), 0, seed, false, out);
+  }
+
   /** The ground under a destroyed target no longer holds. */
   released(t: VoxelTarget) {
     this.terrain.hold(t.box, -1);
@@ -536,7 +548,7 @@ export class Level {
   ride(pos: THREE.Vector3, grounded: boolean, tall: number) {
     const r = PLAYER_RADIUS, near = this.scenery.near(pos.x, pos.z, r + 0.5).filter((p): p is MoverPiece => p instanceof MoverPiece && p.alive && !p.through);
     if (!near.length) return;
-    const free = (x: number, y: number, z: number) => !this.blocked(x, z, r, y, tall), on = grounded ? near.find((p) => Math.abs(p.stoodAt(pos, r * 0.6) - pos.y) < 0.04) : undefined;
+    const free = (x: number, y: number, z: number) => !this.offLimits(x, z, pos) && !this.blocked(x, z, r, y, tall), on = grounded ? near.find((p) => Math.abs(p.stoodAt(pos, r * 0.6) - pos.y) < 0.04) : undefined;
     if (on) {
       const to = on.along(pos);
       if (free(to.x, to.y, to.z)) pos.copy(to);
@@ -647,6 +659,11 @@ export class Level {
   afloat({ x, y, z }: THREE.Vector3): number {
     const f = this.flow.at(x, z, y + 0.02), w = this.data.water;
     return Math.max(w?.swim ? w.level : -Infinity, f?.src ? f.top : -Infinity);
+  }
+
+  /** Is (x, z) in a zone that players can't enter? Someone who is in one already may move, to get out. */
+  offLimits(x: number, z: number, from: { x: number; z: number }): boolean {
+    return !this.keepOut.empty && this.keepOut.at(x, z) && !this.keepOut.at(from.x, from.z);
   }
 
   /** How deep something at height y is under the water of the level, metres (0 = dry). */

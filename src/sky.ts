@@ -58,6 +58,8 @@ export class Sky {
   private gloom = -1;
   private more = 0; // clouds that the weather brings, below 0 takes away
   private readonly tint = new THREE.Color(1, 1, 1);
+  /** How much it is the time between sun and moon, 0–1. */
+  twilight = 0;
 
   constructor(scene: THREE.Scene) {
     this.mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({
@@ -198,8 +200,8 @@ export class Sky {
     this.tint.lerp(own, k);
 
     const night = nightOf(light), amb = new THREE.Color(light.ambientColor).multiplyScalar(light.ambient), sun = new THREE.Color(light.sunColor).multiplyScalar(light.sun);
-    // little sun for so much light means that it is overcast anyway
-    const dull = Math.max(this.gloom, (1 - night) * 0.8 * (1 - smoothstep(light.sun / Math.max(light.ambient, 0.01), 0.25, 0.6)));
+    // little sun for so much light means that it is overcast anyway, unless the sun has just set
+    const dull = Math.max(this.gloom, (1 - night) * 0.8 * (1 - this.twilight) * (1 - smoothstep(light.sun / Math.max(light.ambient, 0.01), 0.25, 0.6)));
     const low = 1 - smoothstep(light.sunHeight, 14, 45), dim = lerp(1, 0.2, night);
     const grey = (amb.r + amb.g + amb.b) / 3, mist = new THREE.Color(grey, grey, grey).lerp(amb, 0.4).multiply(this.gloom > 0.01 ? this.tint : new THREE.Color(1, 1, 1)).multiplyScalar(dim);
     u.uTop.value.setRGB(amb.r * 0.24, amb.g * 0.46, amb.b * 0.95).multiplyScalar(dim * 0.95).lerp(mist.clone().multiplyScalar(0.62), dull);

@@ -741,11 +741,70 @@ function glassChip(): Wave[] {
   return finish([out], 1.2, 0.15);
 }
 
+/**
+ * The flame of a flamethrower as long as it burns: a deep, uneven roar, the hiss of the fuel, and air that flaps. Only rough noise, no tones.
+ * Its end fades into its beginning, so that it can go on without a gap. Each ear has its own.
+ */
+function flameRoar(): Wave[] {
+  const secs = 4, join = round(0.6 * RATE), n = round(secs * RATE);
+  const ears = [0, 1].map(() => {
+    const long = wave(secs + 0.6), deep = rough(secs + 0.6, 9, 0.35), flap = rough(secs + 0.6, 31, 0.6), hiss = rough(secs + 0.6, 60, 0.3);
+    noise(long, (t) => 1.1 * deep(t), () => 170, 32);
+    noise(long, (t) => 0.8 * flap(t) * deep(t), () => 620, 110);
+    noise(long, (t) => 0.3 * hiss(t), (t) => 2600 + 900 * deep(t), 500);
+    noise(long, (t) => 0.06 * hiss(t), () => 8000, 2800);
+    const out = long.slice(0, n) as Wave;
+    for (let i = 0; i < join; i++) out[i] = long[i] * sqrt(i / join) + long[n + i] * sqrt(1 - i / join);
+    return out;
+  });
+  return finish(ears, 1.1, 0.00002);
+}
+/** It is lit: a click of the igniter, then the fuel catches with a soft, deep push. */
+function flameLit(): Wave[] {
+  const out = wave(0.7), flap = rough(0.7, 38, 0.6);
+  noise(out, (t) => 0.5 * exp(-t / 0.0015), () => 7000, 1200, 0.001, 0.012);
+  noise(out, (t) => 1.3 * min(1, t / 0.035) * exp(-t / 0.11) * flap(t), (t) => 900 * exp(-t / 0.12) + 260, 45, 0.02);
+  noise(out, (t) => 0.3 * min(1, t / 0.02) * exp(-t / 0.09), () => 3800, 700, 0.02);
+  return finish([out], 1.3, 0.2);
+}
+/** It goes out: the rest of the fuel puffs, and the hiss dies away. */
+function flameOut(): Wave[] {
+  const out = wave(0.8), flap = rough(0.8, 24, 0.8);
+  noise(out, (t) => 0.9 * exp(-t / 0.09) * flap(t), (t) => 700 * exp(-t / 0.15) + 180, 45, 0.001);
+  noise(out, (t) => 0.22 * exp(-t / 0.2), (t) => 5000 * exp(-t / 0.3) + 900, 900, 0.001);
+  return finish([out], 1.2, 0.25);
+}
+
+/** The string of a bow is let go: it snaps, the limbs knock, and the arrow is off with a soft rush of air. */
+function bowShot(): Wave[] {
+  const out = wave(0.45), flap = rough(0.45, 140, 0.7);
+  noise(out, (t) => 0.9 * exp(-t / 0.0022), () => 5200, 500, 0.001, 0.02);
+  noise(out, (t) => 1.1 * min(1, t / 0.001) * exp(-t / 0.013), () => 750, 90, 0.002, 0.1);
+  noise(out, (t) => 0.45 * flap(t) * exp(-t / 0.035), () => 1500, 220, 0.004, 0.25); // the string trembles
+  noise(out, (t) => 0.2 * min(1, t / 0.02) * exp(-t / 0.075), (t) => 4800 * exp(-t / 0.12) + 700, 900, 0.01);
+  return finish([out], 1.4, 0.12);
+}
+/** An arrow goes into something. */
+function arrowIn(): Wave[] {
+  const out = wave(0.3), shake = rough(0.3, 75, 0.9);
+  thud(out, 1, 1500, 0.014, 0.001);
+  noise(out, (t) => 0.5 * exp(-t / 0.002), () => 6000, 900, 0.001, 0.015);
+  noise(out, (t) => 0.22 * shake(t) * exp(-t / 0.05), () => 900, 200, 0.006); // the shaft trembles
+  return finish([out], 1.3, 0.1);
+}
+
 /** Of each sound: how many versions, so that it never repeats exactly; how it is made; its loudness; metres until it is half as loud; and how much of it comes back outdoors and indoors. */
 export const KINDS = {
   rifle: { n: 6, make: rifle, level: 0.55, near: 14, out: 0.27, in: 0.7 },
-  pistol: { n: 4, make: pistol, level: 0.36, near: 13, out: 0.25, in: 0.42 },
+  pistol: { n: 1, make: pistol, level: 0.62, near: 13, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
+  grenade: { n: 1, make: explosion, level: 1.3, near: 22, out: 0.18, in: 0.5 }, // only until its recording is there, see sound.ts
+  bow: { n: 5, make: bowShot, level: 0.3, near: 7, out: 0.06, in: 0.4 },
+  string: { n: 0, make: () => [], level: 1.3, near: 4, out: 0.02, in: 0.25 }, // it is drawn: a recording, see sound.ts
+  arrow: { n: 6, make: arrowIn, level: 0.26, near: 8, out: 0.08, in: 0.4 },
+  jet: { n: 1, make: flameRoar, level: 0.42, near: 9, out: 0, in: 0 }, // it goes on as long as the flame, see Sound.jets
+  lit: { n: 3, make: flameLit, level: 0.34, near: 9, out: 0.1, in: 0.4 },
+  unlit: { n: 3, make: flameOut, level: 0.26, near: 8, out: 0.12, in: 0.4 },
   grass: { n: 8, make: STEP.grass, level: 0.17, near: 5, out: 0.03, in: 0.3 },
   sand: { n: 5, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 },
   snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
@@ -767,6 +826,8 @@ export const KINDS = {
   insert: { n: 4, make: magIn, level: 0.24, near: 5, out: 0.05, in: 0.4 },
   pull: { n: 4, make: boltBack, level: 0.29, near: 5, out: 0.06, in: 0.45 },
   shut: { n: 4, make: boltHome, level: 0.28, near: 6, out: 0.06, in: 0.45 },
+  collapse: { n: 0, make: () => [], level: 1.1, near: 28, out: 0.16, in: 0.35 }, // a building comes down: a recording, see sound.ts
+  tank: { n: 0, make: () => [], level: 0.36, near: 6, out: 0.05, in: 0.4 }, // a full one clicks into the flamethrower: a recording, see sound.ts
   clipLoose: { n: 4, make: clipLoose, level: 0.19, near: 4, out: 0.04, in: 0.4 },
   clipTouch: { n: 4, make: clipTouch, level: 0.1, near: 4, out: 0.03, in: 0.4 },
   clipIn: { n: 4, make: clipIn, level: 0.22, near: 5, out: 0.05, in: 0.4 },

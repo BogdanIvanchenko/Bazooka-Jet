@@ -14,7 +14,7 @@ import { POLE, defaultPole, type PoleDef } from './poles';
 import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
 import { CRAFT, parseCraft, type CraftDef, type CraftSpot } from './craft';
 import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './vehicles';
-import { DESIGN, GRASS_LOOKS, PATCH, REACT, SCENERY, defaultDesigns, type DesignDef, type GrassLook, type LineDef, type PatchDef } from './scatter';
+import { DESIGN, GRASS_LOOKS, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, type DesignDef, type GrassLook, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
 import { SKY, defaultSky, type SkyDef } from './sky';
@@ -260,6 +260,8 @@ export const MOODS: Record<string, Partial<LightingDef>> = {
 export const OLD_MOODS = ['Overcast'];
 /** How many of them are times of day. */
 export const TIMES = 6;
+/** How long a day lasts, real minutes. */
+export const DAY = { minutes: 30, max: 120 };
 /** The name for light from before a level knew its time of day. */
 export const CUSTOM = 'Custom';
 
@@ -318,7 +320,7 @@ export interface LevelData {
   models: CraftDef[]; // made in the model editor, those that stand in this level
   crafts: CraftSpot[]; // where they stand
   poles: PoleDef[]; // rows of them
-  patches: PatchDef[]; // painted rocks and grass
+  patches: PatchDef[]; // painted rocks and grass, and zones players can't enter
   lines: LineDef[]; // drawn walls
   designs: DesignDef[]; // how those look
   spawns: SpawnDef[];
@@ -333,6 +335,7 @@ export interface LevelData {
   lighting: LightingDef;
   time: string; // the time of day or mood that is the light of
   times: Record<string, LightingDef>; // other ones that were changed in this level
+  day: number; // real minutes that a day lasts, beginning at `time`; 0: time stands still
 }
 
 /** Checks untrusted JSON and returns a clean level; throws an Error that says what is wrong. */
@@ -617,12 +620,13 @@ export function parseLevel(raw: unknown): LevelData {
       };
     }),
     patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {
-      if (p.kind !== 'rock' && p.kind !== 'grass') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
-      const k = p.kind, look = (p.look ?? 'blades') as GrassLook;
+      if (p.kind !== 'rock' && p.kind !== 'grass' && p.kind !== 'bar') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
+      if (p.kind === 'bar') p = { ...defaultPatch('bar'), seed: 0, loops: p.loops, strokes: p.strokes, r: p.r, cuts: p.cuts }; // only its outline counts
+      const k = p.kind as PatchDef['kind'], look = (p.look ?? 'blades') as GrassLook;
       if (!GRASS_LOOKS.includes(look)) throw new Error(`${at}.look “${String(look)}” is unknown`);
       return {
         kind: k, ...(k === 'grass' && look !== 'blades' && { look }), ...(p.loops !== undefined && { loops: few(p.loops, `${at}.loops`, SCENERY.loops).map((s, i) => points(s, `${at}.loops[${i}]`, 3, SCENERY.loopPoints)) }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
-        r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: num(p.density, `${at}.density`, k === 'grass' ? 0.1 : PATCH.rockDensity[0], PATCH[`${k}Density`][1]), size: num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
+        r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: k === 'bar' ? 1 : num(p.density, `${at}.density`, k === 'grass' ? 0.1 : PATCH.rockDensity[0], PATCH[`${k}Density`][1]), size: k === 'bar' ? 1 : num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
         wide: num(p.wide ?? (typeof p.thick === 'number' ? Math.min(0.2, (p.thick * 7) / 3) : 0.07), `${at}.wide`, ...PATCH.wide), vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
         push: num(p.push ?? REACT.push, `${at}.push`, 0, 1), reach: num(p.reach ?? REACT.reach, `${at}.reach`, ...PATCH.reach), wobble: num(p.wobble ?? REACT.wobble, `${at}.wobble`, 0, 1), pace: num(p.pace ?? REACT.pace, `${at}.pace`, ...PATCH.pace), seed: Math.round(num(p.seed, `${at}.seed`, 0, 1e6)),
         cuts: few(p.cuts ?? [], `${at}.cuts`, SCENERY.cuts).map((c, i): [number, number, number] => {
@@ -705,6 +709,7 @@ export function parseLevel(raw: unknown): LevelData {
     lighting,
     time,
     times,
+    day: num(l.day ?? DAY.minutes, 'day', 0, DAY.max),
   };
 }
 
@@ -713,5 +718,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {} };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes };
 }

@@ -49,6 +49,7 @@ export interface Settings {
   lighting: LightingDef; // of `time`
   time: string;
   times: Record<string, LightingDef>; // the other changed ones
+  day: number; // minutes, see LevelData
   water: WaterDef | null;
   weather: WeatherDef | null;
   sky: SkyDef | null;
@@ -114,7 +115,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], zones: [], lighting: s.lighting, time: s.time, times: s.times, day: s.day,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {

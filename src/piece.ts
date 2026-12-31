@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import type { Shape } from './scatter';
 import { CLEAR, GLASS, GLOWS, glowOf } from './model';
 import type { Terrain } from './terrain';
+import type { Seat } from './joined';
 import type { Fine } from './simpler';
-import { VoxelGrid, type RemovedVoxel } from './voxel';
+import { VoxelGeometry, VoxelGrid, type RemovedVoxel } from './voxel';
 
 let spare = new Uint32Array(0);
 /** Room for `n` numbers, which the next one who asks gets too. */
@@ -11,9 +12,6 @@ function scratch(n: number): Uint32Array {
   if (spare.length < n) spare = new Uint32Array(n);
   return spare;
 }
-
-/** In which block each side of a voxel is, of meshes that several pieces share. */
-const blocksOf = new WeakMap<THREE.BufferAttribute | THREE.InterleavedBufferAttribute, Uint32Array>();
 
 /** Which voxels hang together: each has the number of its lump, from 1. */
 export function lumps(cells: Uint32Array, nx: number, ny: number, nz: number): { of: Uint32Array; sizes: number[] } {
@@ -48,9 +46,30 @@ export type Origin = { patch?: number; line?: number; tree?: number; house?: num
 /** A rock, or a piece of a drawn wall. It shares its model until it is damaged. */
 export class VoxelPiece extends VoxelGrid {
   mesh: THREE.Mesh | null = null;
-  dirty = false;
+  seat: Seat | null = null; // it is drawn as a part of a larger mesh
+  no = 0; // which one of the level it is
+  looked = 0; // the last ray that came by
+  /** Where it reports when something happened to it. */
+  woken: Set<VoxelPiece> | null = null;
+  private old = false;
+  /** Voxels of it are gone, and nobody looked at that yet. */
+  get dirty(): boolean {
+    return this.old;
+  }
+  set dirty(on: boolean) {
+    this.old = on;
+    if (on) this.woken?.add(this);
+  }
   changes = 0; // goes up with every voxel that is lost
-  shaken = false; // the ground near it broke
+  private shook = false;
+  /** The ground near it broke. */
+  get shaken(): boolean {
+    return this.shook;
+  }
+  set shaken(on: boolean) {
+    this.shook = on;
+    if (on) this.woken?.add(this);
+  }
   through = false; // characters walk through it
   wait = 0; // seconds of performance.now(): it isn't worked out again before then
   rush = false; // its mesh can't wait until there is time for it
@@ -69,7 +88,6 @@ export class VoxelPiece extends VoxelGrid {
   /** Of large ones only the blocks of voxels that were hit are made again: as meshes of their own, while they are left out of the first one. */
   private readonly hit = new Set<number>();
   private parts: Map<number, THREE.Mesh> | null = null;
-  private quads: Uint32Array = new Uint32Array(0); // the block of every side of a voxel in the first mesh
 
   constructor(protected cells: Uint32Array, s: Shape, at: THREE.Vector3, voxel: number, readonly from: Origin, readonly slot: { mesh: THREE.InstancedMesh; i: number } | null) {
     super(s.nx, s.ny, s.nz, at, new THREE.Vector3(voxel, voxel, voxel));
@@ -193,6 +211,7 @@ export class VoxelPiece extends VoxelGrid {
   fine(): Fine {
     return { cells: this.cells, nx: this.nx, ny: this.ny, nz: this.nz, voxel: this.cell.x, burnt: null, airy: this.airy };
   }
+  indoors: Uint8Array | null = null;
   protected airy = false;
   /** What a mesh of it needs besides places and colours. */
   dress(g: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -220,24 +239,17 @@ export class VoxelPiece extends VoxelGrid {
       return false;
     }
     if (!this.parts) {
-      // the same vertices, but an index of its own
-      const all = m.geometry, g = m.userData.own ? all : new THREE.BufferGeometry(), p = all.getAttribute('position').array, n = all.getAttribute('normal').array, c = this.cell;
-      for (const [name, a] of Object.entries(all.attributes)) g.setAttribute(name, a);
-      const index = all.index!.clone();
-      index.setUsage(THREE.DynamicDrawUsage);
-      g.setIndex(index);
-      g.boundingSphere = all.boundingSphere!.clone();
-      const known = blocksOf.get(all.getAttribute('position'));
-      this.quads = known ?? new Uint32Array(index.count / 6);
-      if (!known) {
-        blocksOf.set(all.getAttribute('position'), this.quads);
-        const mid = (i: number, s: number) => Math.floor((p[i] + p[i + 3] + p[i + 6] + p[i + 9]) / (4 * s) - n[i] * 0.5); // of the four corners, half a voxel inwards
-        for (let q = 0; q < this.quads.length; q++) this.quads[q] = this.block(mid(12 * q, c.x), mid(12 * q + 1, c.y), mid(12 * q + 2, c.z));
+      // the same corners, but some sides of it will be left out
+      const all = m.geometry as VoxelGeometry, g = m.userData.own ? all : new VoxelGeometry(all.sides);
+      if (g !== all) {
+        for (const [name, a] of Object.entries(all.attributes)) g.setAttribute(name, a);
+        g.boundingSphere = all.boundingSphere!.clone();
+        g.userData = all.userData;
       }
       this.parts = new Map();
       m.geometry = g;
     }
-    const index = m.geometry.index!.array as Uint32Array, fresh = new Set<number>();
+    const fresh = new Set<number>();
     for (const b of this.hit) {
       const x = 16 * (b & 63), y = 16 * ((b >> 6) & 63), z = 16 * (b >> 12), geo = this.geometry(x, x + 16, y, y + 16, z, z + 16), old = this.parts.get(b);
       this.hit.delete(b);
@@ -255,9 +267,8 @@ export class VoxelPiece extends VoxelGrid {
       if (performance.now() > until) break;
     }
     if (fresh.size) {
-      const { quads } = this;
-      for (let q = 0; q < quads.length; q++) if (fresh.has(quads[q])) index.fill(0, 6 * q, 6 * q + 6);
-      m.geometry.index!.needsUpdate = true;
+      const g = m.geometry as VoxelGeometry, { blocks } = g.userData as { blocks: Uint32Array };
+      for (let i = 0; i < blocks.length; i += 3) if (fresh.has(blocks[i])) g.drop(blocks[i + 1], blocks[i + 2]);
     }
     return true;
   }
@@ -331,5 +342,9 @@ export class VoxelPiece extends VoxelGrid {
   }
 }
 
-/** Mesh of a whole model. */
-export const meshOf = (s: Shape & { voxel: number }) => new VoxelPiece(s.cells, s, new THREE.Vector3(), s.voxel, {}, null).geometry();
+/** Mesh of a whole model. `hidden`: places that one only sees from close by, see hidden.ts. */
+export function meshOf(s: Shape & { voxel: number }, hidden: Uint8Array | null = null) {
+  const p = new VoxelPiece(s.cells, s, new THREE.Vector3(), s.voxel, {}, null);
+  p.indoors = hidden;
+  return p.geometry();
+}

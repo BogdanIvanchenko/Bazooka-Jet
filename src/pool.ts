@@ -7,6 +7,7 @@ const MOST = Math.min(16, Math.max(1, (navigator.hardwareConcurrency || 4) - 1))
 
 interface Task {
   job: Job;
+  away: ArrayBuffer[];
   done(r: never): void;
   fail(e: unknown): void;
 }
@@ -30,8 +31,9 @@ class Crew {
     await Promise.all(this.hands.map((h) => h.up));
   }
 
-  run<J extends Job>(job: J): Promise<Result<J>> {
-    return new Promise((done, fail) => this.give({ job, done, fail }));
+  /** `away`: memory of the job that is handed over instead of copied, so nobody else may need it. */
+  run<J extends Job>(job: J, away: ArrayBuffer[] = []): Promise<Result<J>> {
+    return new Promise((done, fail) => this.give({ job, away, done, fail }));
   }
 
   private give(t: Task) {
@@ -40,7 +42,7 @@ class Crew {
     if (this.alone) return void setTimeout(() => this.here(t));
     to ??= this.hands.reduce((a, b) => (b.tasks.length < a.tasks.length ? b : a));
     to.tasks.push(t);
-    to.worker.postMessage(t.job);
+    to.worker.postMessage(t.job, t.away.splice(0));
   }
 
   private start() {

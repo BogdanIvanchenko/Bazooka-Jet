@@ -1,4 +1,4 @@
-import { loopCurve, simplify, type Pt } from './curve';
+import { bends, loopCurve, simplify, type Pt } from './curve';
 
 /** What an area of grass or rocks is made of: closed curves (one inside of another is a hole), brush strokes and what was erased. */
 interface Parts {
@@ -6,6 +6,7 @@ interface Parts {
   strokes: Pt[][]; // sampled densely
   r: number; // of the strokes
   cuts: [x: number, z: number, r: number][];
+  exact?: boolean; // the curves stay close to what was painted, with more points if need be
 }
 
 /** Is a point inside? `curves` are sampled loops. */
@@ -29,7 +30,7 @@ export function toSegment(a: Pt, b: Pt, x: number, z: number): number {
  * The outline of all parts together, as closed curves through few points. Points of the old curves
  * stay where they are, as long as they are still on the outline.
  */
-export function outline({ loops, strokes, r, cuts }: Parts): Pt[][] {
+export function outline({ loops, strokes, r, cuts, exact }: Parts): Pt[][] {
   const fine = Math.min(r, ...cuts.map((c) => c[2])), old = loops.map((l) => loopCurve(l, 0.1));
   const reach = (pts: Pt[], k: number) => pts.flatMap(([x, z]) => [[x - k, z - k], [x + k, z + k]]);
   const all = [...old.flatMap((c) => reach(c, 0)), ...strokes.flatMap((s) => reach(s, r))];
@@ -100,7 +101,10 @@ export function outline({ loops, strokes, r, cuts }: Parts): Pt[][] {
       e = to !== undefined && next.has(to) ? to : undefined;
     }
     const area = line.reduce((s, p, i) => s + p[0] * line[(i + 1) % line.length][1] - p[1] * line[(i + 1) % line.length][0], 0) / 2;
-    if (line.length > 5 && Math.abs(area) > 0.08) out.push(few(line, loops, old, g, eps));
+    if (line.length > 5 && Math.abs(area) > 0.08) {
+      const loop = few(line, loops, old, g, eps);
+      out.push(exact ? closer(line, loop, Math.max(0.1, g)) : loop);
+    }
   }
   return out;
 }
@@ -130,6 +134,35 @@ function few(line: Pt[], loops: Pt[][], old: Pt[][], g: number, eps: number): Pt
       out.push(...(untouched ? [a.p] : simplify(run, e).slice(0, -1)));
     });
     if (out.length < 3) return [0, 1, 2, 3].map((k) => line[Math.floor((k * n) / 4)]);
-    if (out.length <= 150) return out;
+    if (out.length <= Math.max(150, kept.length)) return out;
   }
+}
+
+/** Adds points to a loop where its curve is more than `most` metres away from the line it was made of. */
+function closer(line: Pt[], loop: Pt[], most: number): Pt[] {
+  const n = line.length, away = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let out = loop.map((p) => {
+    let i = 0;
+    for (let k = 1; k < n; k++) if (away(line[k], p) < away(line[i], p)) i = k;
+    return { p, i };
+  });
+  for (let round = 0; round < 10 && out.length < 150; round++) {
+    const more: { after: number; i: number; off: number }[] = [], m = out.length, at = (k: number) => out[(k + m) % m];
+    for (let k = 0; k < m; k++) {
+      const a = at(k), b = at(k + 1), run = (b.i - a.i + n) % n, curve = bends([at(k - 1).p, a.p, b.p, at(k + 2).p], 0.4, 1, 2), step = Math.max(1, Math.floor(run / 40));
+      const worst = { after: k, i: -1, off: most };
+      for (let q = step; q < run; q += step) {
+        const i = (a.i + q) % n, [x, z] = line[i];
+        if (away(line[i], a.p) < 0.25 || away(line[i], b.p) < 0.25) continue;
+        let off = Infinity;
+        for (let c = 1; c < curve.length; c++) off = Math.min(off, toSegment(curve[c - 1], curve[c], x, z));
+        if (off > worst.off) Object.assign(worst, { i, off });
+      }
+      if (worst.i >= 0) more.push(worst);
+    }
+    if (!more.length) break;
+    const add = new Map(more.sort((a, b) => b.off - a.off).slice(0, 150 - m).map((q) => [q.after, q.i]));
+    out = out.flatMap((q, k) => (add.has(k) ? [q, { p: line[add.get(k)!], i: add.get(k)! }] : [q]));
+  }
+  return out.map((q) => q.p);
 }

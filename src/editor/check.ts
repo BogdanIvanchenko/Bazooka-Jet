@@ -10,6 +10,7 @@ import type { Terrain } from '../terrain';
 import { itemBox, itemFoot, itemName, movesOf, refFits, type FireItem, type Item, type LightItem, type Prop, type SpringItem, type ZoneItem } from './items';
 import { ACTS, IFS, WHENS, refsOf, type Part, type PartDef } from '../rules';
 import { library } from './library';
+import type { KeepOut } from '../keepout';
 import { insideLoop } from './outline';
 import { ruleRefs, type EditRule } from './rulecards';
 
@@ -75,7 +76,7 @@ export function outside(b: THREE.Box3, half: number): boolean {
   return b.min.x < -half - EPS || b.max.x > half + EPS || b.min.z < -half - EPS || b.max.z > half + EPS;
 }
 
-export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null, rules: EditRule[] = [], lines: { t: number; h: number; points: [number, number][] }[] = []): CheckResult {
+export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: WaterDef | null, rules: EditRule[] = [], lines: { t: number; h: number; points: [number, number][] }[] = [], keepOut: KeepOut | null = null): CheckResult {
   const items = all.filter((i): i is Exclude<Prop, Airy> => i.kind !== 'area' && !airy(i));
   const issues: Issue[] = [];
   const half = arena / 2;
@@ -112,6 +113,8 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
     if (outside(b, half)) issues.push({ text: `${itemName(l)} is outside the arena`, ids: [l.id] });
     else if (l.kind === 'light' && terrain.solid(b.getCenter(new THREE.Vector3()))) issues.push({ text: `${itemName(l)} is inside the ground`, ids: [l.id] });
   }
+
+  for (const s of spawns) if (keepOut?.at(s.x, s.z)) issues.push({ text: `${name(s)} is in an out of reach zone`, ids: [s.id] });
 
   const deepest = water ? water.level - DEEP : -Infinity; // players don't get lower than this
   for (const s of spawns) if (water && !water.swim && terrain.floorOf(s) < deepest) issues.push({ text: `${name(s)} is in deep water`, ids: [s.id] });
@@ -167,8 +170,10 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
     const near = floorsAt(items.indexOf(spawns[0]), 0.5).sort((a, b) => away(a) - away(b));
     if (near.length) first = n * n + near[0];
   }
-  /** Everything connected to the first spawn: going there, or (back) able to return to it. */
-  const flood = (back: boolean): Uint8Array => {
+  const shut = new Uint8Array(keepOut && !keepOut.empty ? n * n : 0); // out of reach zones
+  for (let i = 0; i < shut.length; i++) shut[i] = Number(keepOut!.at(pos(i % n), pos(Math.floor(i / n))));
+  /** Everything connected to the first spawn: going there, or (back) able to return to it. `anywhere`: as if there were no out of reach zones. */
+  const flood = (back: boolean, anywhere = false): Uint8Array => {
     const high = back ? Math.min(...reaches()) : Math.max(...reaches()); // somebody gets there, but everybody has to get back
     // places are the cells (standing on h), then the tunnel floors
     const seen = new Uint8Array(n * n + tunnels.y.length);
@@ -191,13 +196,14 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
       for (const [nx, nz] of [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
         if (nx < m || nz < m || nx >= n - m || nz >= n - m) continue;
         const d = nx + n * nz;
+        if (!anywhere && (back ? shut[cell] && !shut[d] : shut[d] && !shut[cell])) continue;
         go(d);
         for (const t of tunnels.at.get(d) ?? []) go(n * n + t);
       }
     }
     return seen;
   };
-  const seen = flood(false), returns = flood(true);
+  const seen = flood(false), returns = flood(true), open = shut.length ? flood(false, true) : seen; // what such a zone keeps players from is meant to be out of reach
   const strips = (test: (i: number) => boolean): { list: Strip[]; area: number } => {
     const list: Strip[] = [];
     let cells = 0;
@@ -217,18 +223,18 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   };
   // points right below a cliff or wall count as its top, so leave them out
   const floor = (i: number) => !wall[i] && (terrain.flat || terrain.at(pos(i % n), pos(Math.floor(i / n))) === h[i]);
-  const far = strips((i) => !seen[i] && floor(i) && (water?.swim || h[i] >= deepest)); // deep water is meant to be out of reach
+  const far = strips((i) => !open[i] && floor(i) && (water?.swim || h[i] >= deepest)); // deep water is meant to be out of reach
   if (far.list.length) issues.push({ text: `About ${Math.round(far.area)} m² of floor can’t be reached (shown in red)`, ids: [] });
   const trap = strips((i) => !!seen[i] && !returns[i] && floor(i));
   if (trap.list.length) issues.push({ text: `Players can’t get out of about ${Math.round(trap.area)} m² of floor (shown in yellow)`, ids: [] });
   items.forEach((t, k) => {
     if (t.kind === 'wall' || t === spawns[0]) return;
-    const b = boxes[k], pad = t.kind === 'target' ? 0.5 : 0;
+    const got = t.kind === 'spawn' ? seen : open, b = boxes[k], pad = t.kind === 'target' ? 0.5 : 0;
     if (inTunnel[k]) {
-      if (floorsAt(k, pad).some((q) => seen[n * n + q])) return;
+      if (floorsAt(k, pad).some((q) => got[n * n + q])) return;
     } else
     for (let iz = at(b.min.z - pad); iz <= at(b.max.z + pad); iz++)
-      for (let ix = at(b.min.x - pad); ix <= at(b.max.x + pad); ix++) if (seen[ix + n * iz]) return;
+      for (let ix = at(b.min.x - pad); ix <= at(b.max.x + pad); ix++) if (got[ix + n * iz]) return;
     if (outside(b, half)) return; // already reported
     issues.push({ text: `${name(t)} can’t be reached from the first spawn`, ids: [t.id] });
   });

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AIR } from './grass';
-import { blowAt, shaken } from './jolt';
+import { JOLTS, blowAt, shaken } from './jolt';
+import { Swarm } from './swarm';
 import { SOFT, type TreeLook } from './tree';
 
 /** A tree that may lose leaves: how it looks, its voxels, and where their corner is. */
@@ -17,38 +18,43 @@ export interface Shedding {
 const MOST = 4000; // leaves at a time, of all trees
 const LIE = 8; // seconds they stay on the ground
 const FADE = 0.6; // seconds of that in which they shrink away
-const LOOK = 6; // frames between two looks at what is under a leaf
+const STEP = 1 / 16; // seconds between two looks at a leaf that flies: until then it goes on the same way
+const CALM = 0.3; // … and at one that lies
+const TURN = 1.5; // radians per second
 const TRIES = 60; // to find a voxel with leaves in the box around a tree
 
 /** Leaves that come off the trees, sail down with the wind and lie on the ground for a while. Only for the eye: every player sees his own. */
 export class Leaves {
-  private readonly mesh: THREE.InstancedMesh;
-  private n = 0;
-  private turn = 0; // whose turn it is to look down
-  /** x, y, z, floor, size, age, seconds on the ground, way of sailing 0–6.28, tilt x, turn y, tilt z, how fast it falls */
-  private readonly d = new Float32Array(MOST * 12);
-  private readonly col: Float32Array;
+  /**
+   * The graphics card moves them, see swarm.ts. x, y, z, when it was there | its speed then, ground |
+   * size, when it came off, way of sailing 0–6.28, when it touched down or −1 | turned by then, how fast it falls, when to look at it again, when it is gone
+   */
+  private readonly s: Swarm;
+  private clock = 0;
   private shaking: { t: Shedding; n: number; wait: number }[] = [];
   private readonly owed = new WeakMap<TreeLook, number>(); // parts of leaves that are due
 
   constructor(scene: THREE.Scene) {
-    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.14, 0.7), new THREE.MeshLambertMaterial(), MOST);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.instanceColor = new THREE.InstancedBufferAttribute((this.col = new Float32Array(MOST * 3)), 3);
-    this.mesh.count = 0;
-    this.mesh.visible = false;
-    this.mesh.frustumCulled = false;
-    this.mesh.castShadow = this.mesh.receiveShadow = true;
-    scene.add(this.mesh);
+    this.s = new Swarm(scene, new THREE.BoxGeometry(1, 0.14, 0.7), MOST, /* glsl */ `
+      vec3 turned(vec3 v) {
+        bool lies = aThree.w >= 0.0;
+        float till = lies ? aThree.w : uNow, age = till - aThree.y, swing = age * 2.6 + aThree.z, flat_ = lies ? exp(-14.0 * (uNow - till)) : 1.0;
+        vec3 a = vec3(sin(swing) * 0.9 * flat_, aFour.x + (aThree.z > 3.14 ? ${TURN} : -${TURN}) * age, sin(swing * 0.7 + aThree.z) * 0.7 * flat_), s = sin(a), c = cos(a);
+        v = vec3(c.z * v.x - s.z * v.y, s.z * v.x + c.z * v.y, v.z);
+        v = vec3(c.y * v.x + s.y * v.z, v.y, c.y * v.z - s.y * v.x);
+        return vec3(v.x, c.x * v.y - s.x * v.z, s.x * v.y + c.x * v.z);
+      }
+      float sized() { return aThree.x * max(1e-4, min(min(1.0, (uNow - aThree.y) * 4.0), aThree.w < 0.0 ? 1.0 : (aFour.w - uNow) / ${FADE})); }
+      vec3 placed() { vec3 p = aOne.xyz + aTwo.xyz * (uNow - aOne.w); p.y = max(p.y, aTwo.w); return p; }`, 'leaves');
   }
 
   get active() {
-    return this.n;
+    return this.s.n;
   }
 
   clear() {
-    this.n = this.mesh.count = 0;
-    this.mesh.visible = false;
+    this.s.clear();
+    this.clock = 0;
     this.shaking = [];
   }
 
@@ -68,12 +74,13 @@ export class Leaves {
       for (let i = 0; i < now; i++) this.shed(s.t, floor);
       return (s.n -= now) > 0;
     });
-    if (!this.n) {
-      this.mesh.visible = false;
+    if (!this.s.n) {
+      this.s.rest();
+      this.clock = 0;
       return;
     }
     this.move(dt, floor);
-    this.draw();
+    this.s.send(this.clock);
   }
 
   /** An explosion shakes leaves off the trees around it, soon after. */
@@ -85,85 +92,72 @@ export class Leaves {
   }
 
   private shed(t: Shedding, floor: (x: number, z: number, y: number) => number) {
-    if (this.n >= MOST) return;
+    if (this.s.n >= MOST) return;
     let at = -1;
     for (let i = 0; i < TRIES && at < 0; i++) {
       const k = Math.floor(Math.random() * t.cells.length);
       if (t.cells[k] & SOFT) at = k;
     }
     if (at < 0) return; // shot bare
-    const { nx, nz, voxel: v, origin: o, look } = t, i = this.n++;
+    const { nx, nz, voxel: v, origin: o, look } = t, i = this.s.n++;
     const x = o.x + ((at % nx) + 0.5) * v, z = o.z + ((Math.floor(at / nx) % nz) + 0.5) * v, y = o.y + Math.floor(at / (nx * nz)) * v;
-    this.d.set([x, y, z, floor(x, z, y), look.fallSize * (0.75 + 0.5 * Math.random()), 0, 0, Math.random() * 6.28, 0, Math.random() * 6.28, 0, 0.7 + 0.5 * Math.random()], i * 12);
-    leaf.set(look.leaf).lerp(light.set(look.leaf2), Math.random()).toArray(this.col, i * 3);
+    // not all in the same frame
+    this.s.d.set([x, y, z, this.clock, 0, 0, 0, floor(x, z, y) + lift(look.fallSize), look.fallSize * (0.75 + 0.5 * Math.random()), this.clock, Math.random() * 6.28, -1, Math.random() * 6.28, 0.7 + 0.5 * Math.random(), this.clock + Math.random() * STEP, Infinity], i * 16);
+    leaf.set(look.leaf).lerp(light.set(look.leaf2), Math.random());
+    this.s.paint(i, leaf.r, leaf.g, leaf.b);
   }
 
   private move(dt: number, floor: (x: number, z: number, y: number) => number) {
-    const { d } = this, w = AIR.wind.value, phase = AIR.phase.value;
-    this.turn = (this.turn + 1) % LOOK;
-    for (let i = this.n - 1; i >= 0; i--) {
-      const o = i * 12, own = d[o + 7];
-      d[o + 5] += dt;
-      const age = d[o + 5];
-      if (i % LOOK === this.turn) {
-        d[o + 3] = floor(d[o], d[o + 2], d[o + 1]);
-        if (d[o + 3] > d[o + 1] + 0.4) { // blown into a cliff: gone
-          d[o + 3] = d[o + 1];
-          d[o + 6] = Math.max(d[o + 6], LIE - FADE);
-        }
-      }
-      const ground = d[o + 3] + 0.02 + d[o + 4] * 0.07;
-      if (blowAt(d[o], d[o + 1], d[o + 2], blow) && (d[o + 1] > ground + 0.001 || blow.length() > 1.5)) {
-        // blown away by an explosion, also from the ground
-        d[o] += blow.x * dt;
-        d[o + 1] = Math.max(ground + 0.002, d[o + 1] + blow.y * dt);
-        d[o + 2] += blow.z * dt;
-        d[o + 6] = 0;
-      }
-      if (d[o + 1] <= ground + 0.001) {
-        // lies, but goes along with ground that is dug away
-        d[o + 1] = ground;
-        d[o + 6] += dt;
-        const flat = Math.exp(-14 * dt);
-        d[o + 8] *= flat;
-        d[o + 10] *= flat;
-        if (d[o + 6] > LIE) {
-          const last = --this.n;
-          d.copyWithin(o, last * 12, last * 12 + 12);
-          this.col.copyWithin(i * 3, last * 3, last * 3 + 3);
-        }
+    const { s } = this, { d } = s, w = AIR.wind.value, phase = AIR.phase.value, now = (this.clock += dt), storm = JOLTS.uJoltN.value > 0;
+    for (let i = s.n - 1; i >= 0; i--) {
+      const o = i * 16;
+      if (d[o + 15] <= now) {
+        s.remove(i);
         continue;
       }
+      if (now < d[o + 14] && !(storm && now - d[o + 3] >= STEP)) continue;
+      const own = d[o + 10], by = now - d[o + 3];
+      // to where the shader has brought it by now
+      d[o] += d[o + 4] * by;
+      d[o + 1] = Math.max(d[o + 7], d[o + 1] + d[o + 5] * by);
+      d[o + 2] += d[o + 6] * by;
+      d[o + 3] = now;
+      const under = floor(d[o], d[o + 2], d[o + 1]);
+      if (under > d[o + 1] + 0.4) { // blown into a cliff: gone
+        s.remove(i);
+        continue;
+      }
+      const ground = (d[o + 7] = under + lift(d[o + 8]));
+      const blown = storm && blowAt(d[o], d[o + 1], d[o + 2], blow) && (d[o + 1] > ground + 0.001 || blow.y > 0.3 || blow.length() > 1.5); // by an explosion, also from the ground
+      s.touch(i);
+      if (d[o + 1] <= ground + 0.001 && !blown) {
+        // lies, but goes along with ground that is dug away
+        d[o + 1] = ground;
+        d.fill(0, o + 4, o + 7);
+        if (d[o + 11] < 0) {
+          d[o + 11] = now;
+          d[o + 15] = now + LIE;
+        }
+        d[o + 14] = now + CALM * (0.8 + 0.4 * Math.random());
+        continue;
+      }
+      if (d[o + 11] >= 0) { // up again, turned the way it lay
+        d[o + 12] -= (own > 3.14 ? TURN : -TURN) * (now - d[o + 11]);
+        d[o + 11] = -1;
+        d[o + 15] = Infinity;
+      }
       // from side to side, slower at the ends of each swing, and with the wind
-      const swing = age * 2.6 + own, gust = w.z * 2.2 + w.w * (1 + Math.sin(d[o] * 0.6 + d[o + 2] * 0.4 - phase + own * 0.3)), soon = Math.min(1, age);
+      const age = now - d[o + 9], swing = age * 2.6 + own, gust = w.z * 2.2 + w.w * (1 + Math.sin(d[o] * 0.6 + d[o + 2] * 0.4 - phase + own * 0.3)), soon = Math.min(1, age + STEP / 2);
       const side = Math.cos(swing) * 0.7;
-      d[o] += (w.x * gust + Math.cos(own) * side) * soon * dt;
-      d[o + 2] += (w.y * gust + Math.sin(own) * side) * soon * dt;
-      d[o + 1] = Math.max(ground, d[o + 1] - d[o + 11] * (0.55 + 0.75 * Math.abs(Math.cos(swing))) * soon * dt);
-      d[o + 8] = Math.sin(swing) * 0.9;
-      d[o + 9] += dt * (own > 3.14 ? 1.5 : -1.5);
-      d[o + 10] = Math.sin(swing * 0.7 + own) * 0.7;
-    }
-  }
-
-  private draw() {
-    const { d, mesh } = this;
-    for (let i = 0; i < this.n; i++) {
-      const o = i * 12, k = Math.min(1, d[o + 5] * 4, Math.max(0, LIE - d[o + 6]) / FADE);
-      M.compose(at.set(d[o], d[o + 1], d[o + 2]), q.setFromEuler(e.set(d[o + 8], d[o + 9], d[o + 10])), size.setScalar(Math.max(1e-4, d[o + 4] * k)));
-      M.toArray(mesh.instanceMatrix.array, i * 16);
-    }
-    mesh.count = this.n;
-    mesh.visible = this.n > 0;
-    // only what is in use goes to the graphics card
-    for (const [a, n] of [[mesh.instanceMatrix, 16], [mesh.instanceColor!, 3]] as const) {
-      a.clearUpdateRanges();
-      a.addUpdateRange(0, this.n * n);
-      a.needsUpdate = true;
+      d[o + 4] = (w.x * gust + Math.cos(own) * side) * soon + (blown ? blow.x : 0);
+      d[o + 5] = -d[o + 13] * (0.55 + 0.75 * Math.abs(Math.cos(swing))) * soon + (blown ? blow.y : 0);
+      d[o + 6] = (w.y * gust + Math.sin(own) * side) * soon + (blown ? blow.z : 0);
+      d[o + 14] = now + STEP;
     }
   }
 }
+/** How high above the ground a leaf of this size lies. */
+const lift = (size: number) => 0.02 + size * 0.07;
 
 const blow = new THREE.Vector3(), q3 = new THREE.Vector3();
-const M = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), at = new THREE.Vector3(), size = new THREE.Vector3();
 const leaf = new THREE.Color(), light = new THREE.Color();

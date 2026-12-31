@@ -159,16 +159,17 @@ export class Maker {
         if (a >= 0 && b >= 0 && d >= 0 && a < X && b < Y && d < Z) add(24 * (c + n[0] * step[0] + n[1] * step[1] + n[2] * step[2]) + 4 * f);
         if (!m) for (let q = 0; q < 6; q++) add(24 * c + 4 * q);
         if (m) last = [r / m, g / m, l / m];
-        const { pos, nor, col, glow, ind } = sheet, v = sheet.count, at = [x, y, z];
+        const { pos, nor, col, glow } = sheet, v = sheet.count, at = [x, y, z];
         for (let j = 0; j < 4; j++) {
           glow[v + j] = 0;
           for (let e = 0; e < 3; e++) {
             pos[3 * (v + j) + e] = Math.min(size[e], (at[e] + corners[j][e]) * k) * voxel;
-            nor[3 * (v + j) + e] = n[e];
-            col[3 * (v + j) + e] = last[e];
+            nor[4 * (v + j) + e] = n[e] * 127;
+            col[4 * (v + j) + e] = last[e] * 65535 + 0.5;
           }
+          nor[4 * (v + j) + 3] = 0;
+          col[4 * (v + j) + 3] = 65535;
         }
-        ind.set([v, v + 1, v + 2, v, v + 2, v + 3], 1.5 * v);
         sheet.count += 4;
       }
     }

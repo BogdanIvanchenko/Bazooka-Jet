@@ -37,13 +37,62 @@ export const AO_CURVE = [0.52, 0.7, 0.85, 1.0];
 /** sRGB byte → linear */
 export const LINEAR = Array.from({ length: 256 }, (_, v) => new THREE.Color(v).b);
 
+/** All meshes of voxels are lists of sides with four corners each, so they share one list of what the triangles are made of. */
+let short: THREE.BufferAttribute | null = null, long: THREE.BufferAttribute | null = null;
+function sides(into: Uint16Array | Uint32Array) {
+  for (let i = 0, v = 0; i < into.length; i += 6, v += 4) {
+    into[i] = into[i + 3] = v;
+    into[i + 1] = v + 1;
+    into[i + 2] = into[i + 4] = v + 2;
+    into[i + 5] = v + 3;
+  }
+  return into;
+}
+function indexOf(n: number): THREE.BufferAttribute {
+  if (n <= 16384) return (short ??= new THREE.BufferAttribute(sides(new Uint16Array(6 * 16384)), 1));
+  if (!long || long.count < 6 * n) long = new THREE.BufferAttribute(sides(new Uint32Array(6 * Math.max(65536, 2 ** Math.ceil(Math.log2(n))))), 1);
+  return long;
+}
+
+/** A mesh of voxels. In `userData`: `blocks`, which sides are in which block (block, first side, how many), and `outer`, how many of them come first that one sees from far away. */
+export class VoxelGeometry extends THREE.BufferGeometry {
+  private own = false;
+  constructor(readonly sides = 0) {
+    super();
+    this.setIndex(indexOf(sides));
+    this.setDrawRange(0, 6 * sides);
+  }
+  /** From now on some of its sides can be left out. */
+  private split(): THREE.BufferAttribute {
+    if (!this.own) {
+      this.own = true;
+      this.setIndex(new THREE.BufferAttribute((this.index!.array as Uint32Array).slice(0, 6 * this.sides), 1).setUsage(THREE.DynamicDrawUsage) as THREE.BufferAttribute);
+    }
+    return this.index!;
+  }
+  /** Leaves out so many sides from one on. */
+  drop(from: number, n: number) {
+    if (!n) return;
+    const index = this.split();
+    (index.array as Uint32Array).fill(0, 6 * from, 6 * (from + n));
+    index.addUpdateRange(6 * from, 6 * n);
+    index.needsUpdate = true;
+  }
+  dispose() {
+    // the graphics card keeps the shared list for the others
+    const { index } = this;
+    if (!this.own) this.index = null;
+    super.dispose();
+    this.index = index;
+  }
+}
+
 /** Collects the sides of voxels in memory that is used again and again, as meshes are made while one plays. */
-class Sheet {
+export class Sheet {
   pos = new Float32Array(3 << 12);
-  nor = new Float32Array(3 << 12);
-  col = new Float32Array(3 << 12);
+  nor = new Int8Array(4 << 12); // −127 to 127. Graphics cards want four numbers
+  col = new Uint16Array(4 << 12); // 0 to 65535, the same
   glow = new Float32Array(1 << 12);
-  ind = new Uint32Array(6 << 10);
   count = 0; // corners so far
 
   clear() {
@@ -53,27 +102,33 @@ class Sheet {
   room(n: number) {
     const need = this.count + 4 * n;
     if (need <= this.glow.length) return;
-    const size = Math.max(need, 2 * this.glow.length), more = (a: Float32Array, k: number) => {
-      const b = new Float32Array(k * size);
+    const size = Math.max(need, 2 * this.glow.length), more = <T extends Float32Array | Int8Array | Uint16Array>(a: T, k: number): T => {
+      const b = new (a.constructor as new (n: number) => T)(k * size);
       b.set(a);
       return b;
     };
     this.pos = more(this.pos, 3);
-    this.nor = more(this.nor, 3);
-    this.col = more(this.col, 3);
+    this.nor = more(this.nor, 4);
+    this.col = more(this.col, 4);
     this.glow = more(this.glow, 1);
-    const ind = new Uint32Array(1.5 * size);
-    ind.set(this.ind);
-    this.ind = ind;
+  }
+  /** Adds all that another one collected. */
+  append(o: Sheet) {
+    const { count: n } = this, m = o.count;
+    this.room(m / 4);
+    this.pos.set(o.pos.subarray(0, 3 * m), 3 * n);
+    this.nor.set(o.nor.subarray(0, 4 * m), 4 * n);
+    this.col.set(o.col.subarray(0, 4 * m), 4 * n);
+    this.glow.set(o.glow.subarray(0, m), n);
+    this.count += m;
   }
   /** What was collected, as a mesh. */
-  geometry(glows: boolean): THREE.BufferGeometry {
-    const geo = new THREE.BufferGeometry(), n = this.count, m = 1.5 * n, p = this.pos.slice(0, 3 * n);
+  geometry(glows: boolean): VoxelGeometry {
+    const n = this.count, geo = new VoxelGeometry(n / 4), p = this.pos.slice(0, 3 * n);
     geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(this.nor.slice(0, 3 * n), 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, 3 * n), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(this.nor.slice(0, 4 * n), 4, true));
+    geo.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, 4 * n), 4, true));
     if (glows) geo.setAttribute('glow', new THREE.BufferAttribute(this.glow.slice(0, n), 1));
-    geo.setIndex(new THREE.BufferAttribute(n > 65535 ? this.ind.slice(0, m) : new Uint16Array(this.ind.subarray(0, m)), 1));
     // like computeBoundingSphere()
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], c = new THREE.Vector3();
     for (let k = 0; k < 3; k++) for (let i = k; i < p.length; i += 3) {
@@ -88,6 +143,46 @@ class Sheet {
   }
 }
 export const sheet = new Sheet();
+const rest = new Sheet(); // sides that go behind the others
+
+const B = 16; // voxels: the size of the blocks that are made again on their own, so no side reaches from one into another
+const OVER = 0.0005; // metres that joined sides are larger, as tiny gaps would show next to the corners of others along their edges
+/** What each voxel of a block shows on each of its six sides, 0 for nothing: its colour, how dark the four corners are, and marks. */
+const looks = new Float64Array(6 * B * B * B), some = new Uint16Array(6 * B);
+const SHADES = 2 ** 24, SHINES = 2 ** 32, INSIDE = 2 ** 33;
+/** The two axes along each side, the corner that is at their low or high ends, and for every way its corners can be dark whether that stays the same along the first and the second. */
+const PLANES = FACES.map(({ n, c }) => {
+  const axis = n.findIndex((k) => k !== 0), [u, v] = [0, 1, 2].filter((a) => a !== axis), at = (a: number, b: number) => c.findIndex((q) => q[u] === a && q[v] === b);
+  const [ll, hl, lh, hh] = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)], shade = (code: number, k: number) => (code >> (2 * k)) & 3;
+  return {
+    axis, u, v,
+    along: Uint8Array.from({ length: 256 }, (_, q) => Number(shade(q, ll) === shade(q, hl) && shade(q, lh) === shade(q, hh))),
+    across: Uint8Array.from({ length: 256 }, (_, q) => Number(shade(q, ll) === shade(q, lh) && shade(q, hl) === shade(q, hh))),
+  };
+});
+/** What `surface` is making, for its parts. */
+const now = { x0: 0, x1: 0, w: 0, all: new Uint8Array(0), front: new Int32Array(6), beside: new Int32Array(48), ahead: [0], glass: false, linear: false, glassy: false, kind: 1, cell: [1, 1, 1], low: [0, 0, 0] };
+const at3 = [0, 0, 0];
+/** Ambient occlusion: two bits per corner, from the 3 voxels that touch it in the layer in front of the side. */
+function shades(all: Uint8Array, beside: Int32Array, o: number, e: number): number {
+  let code = 0;
+  for (let k = 0; k < 4; k++, e += 2) {
+    const s1 = beside[e], s2 = beside[e + 1], a = all[o + s1] ? 1 : 0, d = all[o + s2] ? 1 : 0;
+    code |= (a && d ? 0 : 3 - (a + d + (all[o + s1 + s2] ? 1 : 0))) << (2 * k);
+  }
+  return code;
+}
+/** How many sides next to each other look like that. */
+function wideness(at: number, i: number, look: number): number {
+  let n = 1;
+  while (i + n < B && looks[at + n] === look) n++;
+  return n;
+}
+/** … and how many such rows there are. */
+function highness(at: number, j: number, wide: number, look: number): number {
+  for (let n = 1; j + n < B; n++) for (let k = 0; k < wide; k++) if (looks[at + k + B * n] !== look) return n;
+  return B - j;
+}
 let mask = new Uint8Array(0); // what is where, for `surface`: 0 nothing, 1 a voxel, 2 one that one sees through
 
 /** A box of voxels in the world: rays, craters and collisions, whatever the storage. */
@@ -139,6 +234,8 @@ export abstract class VoxelGrid {
   protected get list(): Uint32Array | null {
     return null;
   }
+  /** Places without a voxel that one only sees from close by, 1 for each: what faces them can be left out from far away. */
+  protected indoors: Uint8Array | null = null;
   /** How much light of its own colour each voxel gives. Null if none does. */
   protected shine: ((x: number, y: number, z: number) => number) | null = null;
 
@@ -158,9 +255,9 @@ export abstract class VoxelGrid {
 
   /**
    * Mesh of the voxels in a range of the grid (face culling + per-vertex AO), relative to
-   * the origin. `linear` matches the colours of plain materials.
+   * the origin. `linear` matches the colours of plain materials. Sides next to each other that look the same are one.
    */
-  protected surface(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, linear = false, glass = false): THREE.BufferGeometry {
+  protected surface(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, linear = false, glass = false): VoxelGeometry {
     const { nx, ny, nz, cell: s, glassy, shine, list } = this;
     x1 = Math.max(x0, Math.min(x1, nx));
     y1 = Math.max(y0, Math.min(y1, ny));
@@ -178,69 +275,118 @@ export abstract class VoxelGrid {
       if (glassy) for (let x = xa; x < xb; x++) if (all[to + x] && this.clear(x, y, z)) all[to + x] = 2;
     }
     // where the neighbours are in the mask: in front of each side, and next to that at its corners
-    const front = new Int32Array(6), beside = new Int32Array(6 * 4 * 2), corners = new Float64Array(6 * 4 * 3), step = [1, area, w];
+    const front = new Int32Array(6), beside = new Int32Array(6 * 4 * 2), step = [1, area, w];
     FACES.forEach(({ n, c }, f) => {
-      const axis = n.findIndex((k) => k !== 0);
+      const { axis } = PLANES[f];
       front[f] = n[axis] * step[axis];
       c.forEach((at, k) => {
         [0, 1, 2].filter((a) => a !== axis).forEach((a, i) => (beside[8 * f + 2 * k + i] = (at[a] * 2 - 1) * step[a]));
-        for (let a = 0; a < 3; a++) corners[12 * f + 3 * k + a] = at[a];
       });
     });
-    const kind = glass ? 2 : 1, shade = [0, 0, 0, 0];
+    const ahead = FACES.map(({ n }) => n[0] + nx * (n[2] + nz * n[1])); // in `indoors`
+    const blocks: number[] = [], later: number[] = [];
+    Object.assign(now, { x0, x1, w, all, front, beside, ahead, glass, linear, glassy: !!glassy, kind: glass ? 2 : 1, cell: [s.x, s.y, s.z] });
     sheet.clear();
-    for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) {
-      const row = 1 - x0 + w * (z - z0 + 1) + area * (y - y0 + 1);
-      for (let x = x0; x < x1; x++) {
-        const at = row + x;
-        if (glassy ? all[at] !== kind : !all[at]) continue;
-        let own = 0, r = 0, g = 0, b = 0, fresh = true;
-        for (let f = 0; f < 6; f++) {
-          const o = at + front[f], next = all[o];
-          if (next && (glass || next === 1)) continue;
-          if (fresh) {
-            fresh = false;
-            const c = this.colorAt(x, y, z), R = (c >> 16) & 255, G = (c >> 8) & 255, B = c & 255;
-            if (linear) {
-              r = LINEAR[R];
-              g = LINEAR[G];
-              b = LINEAR[B];
-            } else {
-              r = R / 255;
-              g = G / 255;
-              b = B / 255;
-            }
-            if (shine) own = shine(x, y, z);
-            sheet.room(6);
-          }
-          const { pos, nor, col, glow, ind } = sheet, v = sheet.count, n = FACES[f].n;
-          for (let k = 0; k < 4; k++) {
-            // ambient occlusion: the 3 voxels that touch this corner in the layer in front of the side
-            const e = 8 * f + 2 * k, s1 = beside[e], s2 = beside[e + 1], a = all[o + s1] ? 1 : 0, d = all[o + s2] ? 1 : 0;
-            const dark = AO_CURVE[own ? 3 : a && d ? 0 : 3 - (a + d + (all[o + s1 + s2] ? 1 : 0))], q = 3 * (v + k), j = 12 * f + 3 * k;
-            shade[k] = dark;
-            glow[v + k] = own;
-            pos[q] = (x + corners[j]) * s.x;
-            pos[q + 1] = (y + corners[j + 1]) * s.y;
-            pos[q + 2] = (z + corners[j + 2]) * s.z;
-            nor[q] = n[0];
-            nor[q + 1] = n[1];
-            nor[q + 2] = n[2];
-            col[q] = r * dark;
-            col[q + 1] = g * dark;
-            col[q + 2] = b * dark;
-          }
-          // the diagonal goes where the shades run smoothly
-          const i = 1.5 * v, turn = shade[0] + shade[2] > shade[1] + shade[3] ? 0 : 1;
-          ind[i] = ind[i + 3] = v + turn;
-          ind[i + 1] = v + 1 + turn;
-          ind[i + 2] = ind[i + 4] = v + 2 + turn;
-          ind[i + 5] = turn ? v : v + 3;
-          sheet.count += 4;
-        }
+    rest.clear();
+    for (let c0 = Math.floor(z0 / B) * B; c0 < z1; c0 += B) for (let b0 = Math.floor(y0 / B) * B; b0 < y1; b0 += B) for (let a0 = Math.floor(x0 / B) * B; a0 < x1; a0 += B) {
+      const from = sheet.count, back = rest.count;
+      let any = false;
+      for (let y = Math.max(y0, b0); y < Math.min(y1, b0 + B); y++) for (let z = Math.max(z0, c0); z < Math.min(z1, c0 + B); z++) {
+        any = this.survey(a0, b0, c0, y, z, 1 - x0 + w * (z - z0 + 1) + area * (y - y0 + 1)) || any;
       }
+      if (!any) continue;
+      now.low = [a0, b0, c0];
+      for (let f = 0; f < 6; f++) for (let layer = 0; layer < B; layer++) if (some[B * f + layer]) this.merge(f, layer);
+      const no = (a0 >> 4) + 64 * ((b0 >> 4) + 64 * (c0 >> 4));
+      if (sheet.count > from) blocks.push(no, from / 4, (sheet.count - from) / 4);
+      if (rest.count > back) later.push(no, back / 4, (rest.count - back) / 4);
     }
-    return sheet.geometry(!!shine);
+    const outer = sheet.count / 4;
+    if (rest.count) sheet.append(rest);
+    for (let i = 0; i < later.length; i += 3) blocks.push(later[i], later[i + 1] + outer, later[i + 2]);
+    const geo = sheet.geometry(!!shine);
+    geo.userData.blocks = Uint32Array.from(blocks);
+    if (rest.count) geo.userData.outer = outer;
+    return geo;
+  }
+
+  // The parts of `surface` that do the work. They are small functions on purpose: browsers keep starting over with making a long one fast, which took ten times as long.
+
+  /** Notes how the sides of a row of voxels in a block look. `row`: where it is in the mask. False if there are none. */
+  private survey(a0: number, b0: number, c0: number, y: number, z: number, row: number): boolean {
+    const { all, front, glassy, glass, kind } = now, end = Math.min(now.x1, a0 + B);
+    let any = false;
+    for (let x = Math.max(now.x0, a0); x < end; x++) {
+      const at = row + x;
+      if (glassy ? all[at] !== kind : !all[at]) continue;
+      let open = 0;
+      for (let f = 0; f < 6; f++) {
+        const next = all[at + front[f]];
+        if (!next || (!glass && next !== 1)) open |= 1 << f;
+      }
+      if (!open) continue;
+      any = true;
+      this.record(x, y, z, a0, b0, c0, at, open);
+    }
+    return any;
+  }
+  /** The same for one voxel, of which the sides in `open` can be seen. */
+  private record(x: number, y: number, z: number, a0: number, b0: number, c0: number, at: number, open: number) {
+    const { nx, ny, nz, shine, indoors } = this, { all, front, ahead } = now, color = this.colorAt(x, y, z) & 0xffffff, own = shine ? shine(x, y, z) : 0;
+    const room = indoors && x > 0 && y > 0 && z > 0 && x < nx - 1 && y < ny - 1 && z < nz - 1 ? indoors : null, a = x - a0, b = y - b0, c = z - c0;
+    for (let f = 0; f < 6; f++) {
+      if (!(open & (1 << f))) continue;
+      const o = at + front[f], code = own ? 255 : shades(all, now.beside, o, 8 * f), deep = room && !all[o] && room[x + nx * (z + nz * y) + ahead[f]];
+      // by side, layer, and place in it
+      const { axis, u, v } = PLANES[f], layer = axis === 0 ? a : axis === 1 ? b : c;
+      looks[B * B * (B * f + layer) + (u === 0 ? a : u === 1 ? b : c) + B * (v === 0 ? a : v === 1 ? b : c)] = 1 + color + SHADES * code + (own ? SHINES : 0) + (deep ? INSIDE : 0);
+      some[B * f + layer]++;
+    }
+  }
+  /** Makes one layer of sides that look the same way in a block, as few as possible. */
+  private merge(f: number, layer: number) {
+    const base = B * B * (B * f + layer), { along, across } = PLANES[f];
+    let left = some[B * f + layer];
+    some[B * f + layer] = 0;
+    for (let q = 0; left > 0; q++) {
+      const look = looks[base + q];
+      if (!look) continue;
+      const i = q % B, code = Math.floor((look - 1) / SHADES) & 255, bright = look > SHINES && (Math.floor((look - 1) / SHINES) & 1) === 1;
+      const wide = !bright && along[code] ? wideness(base + q, i, look) : 1, high = !bright && across[code] ? highness(base + q, (q - i) / B, wide, look) : 1;
+      for (let r = 0; r < high; r++) for (let k = 0; k < wide; k++) looks[base + q + B * r + k] = 0;
+      left -= wide * high;
+      this.side(f, layer, i, (q - i) / B, wide, high, look, code, bright);
+    }
+  }
+  /** Adds a side to what is collected. */
+  private side(f: number, layer: number, i: number, j: number, wide: number, high: number, look: number, code: number, bright: boolean) {
+    const { n, c } = FACES[f], { axis, u, v } = PLANES[f], { low, cell, linear } = now, to = look > INSIDE ? rest : sheet;
+    const rgb = (look - 1) % SHADES, R = (rgb >> 16) & 255, G = (rgb >> 8) & 255, L = rgb & 255;
+    const r = (linear ? LINEAR[R] : R / 255) * 65535, g = (linear ? LINEAR[G] : G / 255) * 65535, b = (linear ? LINEAR[L] : L / 255) * 65535;
+    at3[axis] = low[axis] + layer;
+    at3[u] = low[u] + i;
+    at3[v] = low[v] + j;
+    const own = bright ? this.shine!(at3[0], at3[1], at3[2]) : 0, over = wide * high > 1 ? OVER : 0;
+    to.room(1);
+    const { pos, nor, col, glow } = to, first = to.count;
+    // the diagonal goes where the shades run smoothly
+    const turn = AO_CURVE[code & 3] + AO_CURVE[(code >> 4) & 3] > AO_CURVE[(code >> 2) & 3] + AO_CURVE[(code >> 6) & 3] ? 0 : 1;
+    for (let k = 0; k < 4; k++) {
+      const m = (k + turn) & 3, corner = c[m], p = 3 * (first + k), h = 4 * (first + k), d = AO_CURVE[(code >> (2 * m)) & 3];
+      pos[p + axis] = (at3[axis] + corner[axis]) * cell[axis];
+      pos[p + u] = (at3[u] + corner[u] * wide) * cell[u] + (corner[u] * 2 - 1) * over;
+      pos[p + v] = (at3[v] + corner[v] * high) * cell[v] + (corner[v] * 2 - 1) * over;
+      nor[h] = n[0] * 127;
+      nor[h + 1] = n[1] * 127;
+      nor[h + 2] = n[2] * 127;
+      nor[h + 3] = 0;
+      col[h] = r * d + 0.5;
+      col[h + 1] = g * d + 0.5;
+      col[h + 2] = b * d + 0.5;
+      col[h + 3] = 65535;
+      glow[first + k] = own;
+    }
+    to.count += 4;
   }
 
   /**

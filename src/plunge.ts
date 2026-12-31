@@ -24,7 +24,7 @@ export function findPlunge(level: Level, pos: THREE.Vector3, dir: THREE.Vector2,
     let edge = -1, found: Plunge | null = null;
     for (let s = STEP; s <= reach + PAST[1] + 2 * STEP; s += STEP) {
       const x = pos.x + d.x * s, z = pos.z + d.y * s;
-      if (Math.abs(x) > most || Math.abs(z) > most || level.blocked(x, z, r, pos.y, BODY, CLIMB) || level.tooDeep(x, z, r * 0.6, pos.y)) break;
+      if (Math.abs(x) > most || Math.abs(z) > most || level.offLimits(x, z, pos) || level.blocked(x, z, r, pos.y, BODY, CLIMB) || level.tooDeep(x, z, r * 0.6, pos.y)) break;
       const w = level.waterAt(p.set(x, level.groundAt(x, z, 0.02, pos.y) + 0.02, z));
       if (!w || w.top > pos.y + 0.4) {
         if (edge >= 0) break; // only a puddle

@@ -93,6 +93,7 @@ export class Motor {
   /** Can the body go to (x, z)? Someone already touching a ledge may still slide off it. */
   private free(x: number, z: number, pos: THREE.Vector3): boolean {
     const r = PLAYER_RADIUS, { tall, step } = this;
+    if (this.level.offLimits(x, z, pos)) return false;
     // into deep water: only for someone who is in it already
     if (this.level.tooDeep(x, z, r * 0.6, pos.y) && !this.level.tooDeep(pos.x, pos.z, r * 0.6, pos.y)) return false;
     if (!this.level.blocked(x, z, r, pos.y, tall, step)) return true;
@@ -307,7 +308,7 @@ export class Motor {
   /** Begins to climb what is there, if one can. */
   private grab(pos: THREE.Vector3, dir: THREE.Vector2, reach: number): boolean {
     const climb = findClimb(this.level, pos, dir, reach, this.climbs);
-    if (!climb) return false;
+    if (!climb || this.level.offLimits(climb.to.x, climb.to.z, pos)) return false;
     this.climbing = { climb, k: 0 };
     this.gather = this.vy = 0;
     this.next = null;

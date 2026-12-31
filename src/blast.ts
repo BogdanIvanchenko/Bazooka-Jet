@@ -166,12 +166,11 @@ export class Blasts {
         },
       }));
       mesh.frustumCulled = false;
-      // the first is drawn once, too small to see: the shader is ready before the first grenade
-      g.instanceCount = i ? 0 : 1;
-      mesh.visible = !i;
+      // each is drawn once, too small to see: the shader is ready before the first grenade. All of them, as one that is first drawn later would get a new shader for the lights there are then
+      g.instanceCount = 1;
       mesh.material.uniforms.uAge.value = LIFE;
       scene.add(mesh);
-      this.pool.push({ mesh, age: i ? LIFE : LIFE - 0.5 });
+      this.pool.push({ mesh, age: LIFE - 0.5 });
     }
   }
 

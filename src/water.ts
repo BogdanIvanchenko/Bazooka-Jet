@@ -118,6 +118,9 @@ export class Water {
   private readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType) });
   private readonly eye = new THREE.PerspectiveCamera();
 
+  /** Draws something in which all is simpler than it is, as waves blur the mirror image anyway. */
+  simpler: (eye: THREE.Vector3, draw: () => void) => void = (_, draw) => draw();
+
   resize(w: number, h: number) {
     this.target.setSize(Math.max(1, Math.ceil(w)), Math.max(1, Math.ceil(h)));
   }
@@ -146,7 +149,7 @@ export class Water {
     const auto = r.shadowMap.autoUpdate;
     r.shadowMap.autoUpdate = false;
     r.setRenderTarget(this.target);
-    r.render(scene, eye);
+    this.simpler(camera.position, () => r.render(scene, eye));
     r.shadowMap.autoUpdate = auto;
 
     u.tMap.value = from.texture;

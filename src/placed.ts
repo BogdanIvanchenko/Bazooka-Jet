@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CRAFT, copies, craftKey, craftModel, groupsOf, roots, shareTouch, unitsOf, type CraftDef, type CraftSpot, type CraftUnit, type Crafted } from './craft';
+import { hiddenIn } from './hidden';
 import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
 import type { Felled } from './felling';
 import { unpack, type ModelJob } from './jobs';
@@ -33,7 +34,10 @@ export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number
 }
 const houseKey = (h: HouseDef, deep: number) => [h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, deep].join('/');
 const vehicleKey = (l: VehicleDef) => [l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/');
-export const madeHouse = (h: HouseDef, deep: number): Made => houses.get(houseKey(h, deep), () => make(houseModel(h, deep)));
+export const madeHouse = (h: HouseDef, deep: number): Made => houses.get(houseKey(h, deep), () => {
+  const shape = houseModel(h, deep);
+  return { shape, geo: meshOf(shape, hiddenIn(shape)) };
+});
 export const madeVehicle = (l: VehicleDef): Made => vehicles.get(vehicleKey(l), () => make(vehicleModel(l)));
 export const madePole = (p: PoleDef, turn: number): Made => poles.get(poleKey(p, turn), () => make(poleModel(p, turn)));
 /** The same ahead of time, see ahead.ts. */
@@ -351,7 +355,7 @@ export class PolePiece extends Fragile {
     const dir = new THREE.Vector3(this.foot.x - from.x, 0, this.foot.z - from.z), a = hash3(1, 2, 3, seed) * 2 * Math.PI;
     if (dir.length() < 0.03) dir.set(Math.cos(a), 0, Math.sin(a));
     this.wait = Infinity; // it is still drawn whole until the other part is ready
-    this.felled.push({ shape: { ...this.model, cells }, origin: o.clone(), sway: 0, at: new THREE.Vector3(this.foot.x, o.y + layer * v, this.foot.z), dir: dir.normalize(), ready: () => {
+    this.felled.push({ wood: n, shape: { ...this.model, cells }, origin: o.clone(), sway: 0, at: new THREE.Vector3(this.foot.x, o.y + layer * v, this.foot.z), dir: dir.normalize(), ready: () => {
       this.wait = 0;
       this.rush = true;
     } });

@@ -107,10 +107,17 @@ export class Configurator {
       reset.style.visibility = item.fields.some((f) => values()[f.key] !== f.start) ? '' : 'hidden';
       title.textContent = String(values().name ?? item.label);
     };
+    const strip = item.strip && el('div', { className: 'cf-strip' });
+    const paint = () => strip && (strip.style.background = `linear-gradient(to right, ${item.strip!(values()).map(([at, c]) => `${c} ${at * 100}%`).join(', ')})`);
     changed();
+    paint();
     const card = el('section', {}, el('div', { className: 'cf-head' }, ...(picture ? [el('img', { src: picture, alt: '' })] : []), title, reset));
     if (item.note) card.append(el('p', {}, item.note));
-    for (const f of item.fields) card.append(this.row(item, f, () => values()[f.key], changed));
+    if (strip) card.append(strip);
+    for (const f of item.fields) card.append(this.row(item, f, () => values()[f.key], () => {
+      changed();
+      paint();
+    }));
     return card;
   }
 

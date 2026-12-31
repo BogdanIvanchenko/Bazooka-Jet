@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import type { Effects } from './effects';
 import type { Level } from './level';
 import { PolePiece } from './placed';
+import { unpack } from './jobs';
+import { crew } from './pool';
 import { TreePiece } from './scenery';
 import type { SoundKind } from './synth';
-import { SOFT, treeMat, treeShadow, type TreeShape } from './tree';
+import { treeMat, treeShadow, type TreeShape } from './tree';
 import type { VoxelGrid } from './voxel';
 import { FallingWires } from './wires';
 
@@ -25,7 +27,8 @@ function isIn(level: Level, near: VoxelGrid[], p: THREE.Vector3): boolean {
 
 /** The part of a tree above the place where its trunk broke. */
 export interface Felled {
-  shape: TreeShape; // with the cells that fall
+  shape: TreeShape; // with the cells that fall; they are given away
+  wood: number; // how many of these are wood
   origin: THREE.Vector3; // of its grid
   sway: number;
   at: THREE.Vector3; // where it broke
@@ -36,30 +39,24 @@ export interface Felled {
 const FALL = {
   gravity: 9.8,
   push: 0.16, // radians per second it starts with
-  chunk: 12, // voxels: the size of the blocks it breaks into
   most: 2000, // voxels that fly around per tree; of larger trees some are left out, and the others are bigger
   loose: 1.4, // radians from which on it slips off its stump
-  build: 3, // ms a frame for making the blocks, so that the game doesn't stutter
   time: 7, // s, then what is left breaks anyway
 };
 const UP = new THREE.Vector3(0, 1, 0);
 
 interface Chunk {
   mesh: THREE.Mesh;
-  at: number[]; // x, y, z of its voxels from the place where the trunk broke
-  color: number[];
-  probes: number[]; // some of them, which feel for the ground
+  at: Float32Array; // x, y, z of its voxels from the place where the trunk broke
+  color: Uint32Array;
+  probes: Uint32Array; // some of them, which feel for the ground
   wood: boolean;
 }
 
 /** Makes a sound at a place; bigger ones are deeper. */
 type Heard = (kind: SoundKind, at: THREE.Vector3, size: number) => void;
 /** How big a part of a tree sounds: 1 is about 0.3 m³ of wood. */
-function sizeOf({ shape: { cells, voxel } }: Felled): number {
-  let n = 0;
-  for (const c of cells) if (c && !(c & SOFT)) n++;
-  return Math.min(1.7, Math.cbrt((n * voxel ** 3) / 0.3));
-}
+const sizeOf = ({ wood, shape: { voxel } }: Felled) => Math.min(1.7, Math.cbrt((wood * voxel ** 3) / 0.3));
 
 /** One falling tree. It tips over the edge of its stump and breaks block by block where it touches something. */
 class Fall {
@@ -72,51 +69,44 @@ class Fall {
   private drop = 0; // speed downwards, once it is off its stump
   private off = false;
   private time = 0;
-  private readonly step: number;
-  private readonly cube: number; // of the voxels that fly around
+  private step = 1;
+  private cube = 0; // of the voxels that fly around
   private readonly near: VoxelGrid[];
-  private readonly todo: (() => void)[] = []; // blocks to make, before it falls
+  private made = false; // its blocks are there
+  private gone = false;
   private waits = true;
   private landed = false;
   private quiet = 0; // s until the next piece is heard
 
   constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, private readonly f: Felled, private readonly heard: Heard, private readonly size: number) {
-    const { shape: s, origin, at, dir } = f, v = s.voxel, piece = new TreePiece(s, f.sway, origin, -1), blocks = new Map<number, number[]>(), n = FALL.chunk;
+    const { shape: s, origin, at, dir } = f, v = s.voxel;
     this.axis = new THREE.Vector3().crossVectors(UP, dir).normalize();
-    const reach = Math.hypot(s.nx, s.ny, s.nz) * v;
-    let count = 0;
-    for (let i = 0; i < s.cells.length; i++) {
-      if (!s.cells[i]) continue;
-      const x = i % s.nx, z = Math.floor(i / s.nx) % s.nz, y = Math.floor(i / (s.nx * s.nz)), k = Math.floor(x / n) + 64 * (Math.floor(y / n) + 64 * Math.floor(z / n)), list = blocks.get(k);
-      if (list) list.push(i);
-      else blocks.set(k, [i]);
-      count++;
-    }
-    const from = origin.clone().sub(at);
-    for (const [k, list] of blocks) this.todo.push(() => {
-      const x0 = (k % 64) * n, y0 = (Math.floor(k / 64) % 64) * n, z0 = Math.floor(k / 4096) * n;
-      const mesh = new THREE.Mesh(piece.geometry(x0, x0 + n, y0, y0 + n, z0, z0 + n), treeMat), c: Chunk = { mesh, at: [], color: [], probes: [], wood: false };
-      mesh.customDepthMaterial = treeShadow;
-      mesh.castShadow = mesh.receiveShadow = true;
-      mesh.position.copy(from);
-      this.group.add(mesh);
-      for (const i of list) {
-        const x = from.x + ((i % s.nx) + 0.5) * v, z = from.z + ((Math.floor(i / s.nx) % s.nz) + 0.5) * v, y = from.y + (Math.floor(i / (s.nx * s.nz)) + 0.5) * v, wood = !(s.cells[i] & SOFT);
-        c.at.push(x, y, z);
-        c.color.push(s.cells[i] & 0xffffff);
-        c.wood ||= wood;
-        this.centre.add(new THREE.Vector3(x, y, z));
+    const reach = Math.hypot(s.nx, s.ny, s.nz) * v, from = origin.clone().sub(at);
+    // another processor core makes the blocks, as there is enough to do here when a tree breaks
+    crew.run({ do: 'fall', shape: s, sway: f.sway, from: from.toArray() }, [s.cells.buffer as ArrayBuffer]).then(({ parts, centre, count }) => {
+      if (this.gone) return;
+      for (const { mesh: packed, ...p } of parts) {
+        const mesh = new THREE.Mesh(unpack(packed), treeMat);
+        mesh.customDepthMaterial = treeShadow;
+        mesh.castShadow = mesh.receiveShadow = true;
+        mesh.position.copy(from);
+        this.group.add(mesh);
+        this.chunks.push({ mesh, ...p });
       }
-      const every = Math.max(1, Math.floor(list.length / 12));
-      for (let i = 0; i < list.length; i += every) c.probes.push(i * 3);
-      this.chunks.push(c);
+      this.centre.fromArray(centre);
+      this.step = Math.max(1, count / FALL.most);
+      this.cube = v * Math.min(1.8, Math.cbrt(this.step)) * 0.95;
+      this.made = true;
+      f.ready();
+    }, (e) => {
+      console.warn('A falling tree could not be made:', e);
+      if (this.gone) return;
+      this.made = this.gone = true;
+      f.ready();
     });
-    this.step = Math.max(1, count / FALL.most);
-    this.cube = v * Math.min(1.8, Math.cbrt(this.step)) * 0.95;
     // what it could hit
     this.near = closeTo(level, at, reach);
     this.group.position.copy(at);
-    this.todo.push(() => this.centre.divideScalar(count || 1));
   }
 
   private solid(p: THREE.Vector3): boolean {
@@ -151,11 +141,8 @@ class Fall {
 
   /** False when nothing of it is left. */
   update(dt: number): boolean {
-    if (this.todo.length) {
-      for (const t = performance.now(); this.todo.length && performance.now() - t < FALL.build; ) this.todo.shift()!();
-      if (!this.todo.length) this.f.ready();
-      return true;
-    }
+    if (this.gone) return false;
+    if (!this.made) return true;
     if (this.waits) {
       // now the tree is drawn without it
       this.waits = false;
@@ -192,6 +179,8 @@ class Fall {
   }
 
   free() {
+    if (!this.made) this.f.ready();
+    this.gone = true;
     for (const c of this.chunks) c.mesh.geometry.dispose();
     this.chunks.length = 0;
     this.scene.remove(this.group);

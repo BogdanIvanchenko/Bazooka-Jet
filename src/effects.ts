@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Blasts } from './blast';
+import { Debris } from './debris';
 import { Shockwaves } from './shockwave';
 import type { RemovedVoxel } from './voxel';
 
@@ -28,6 +29,8 @@ interface PartOpts {
   grow?: number;
   /** They lie flat and don't turn. */
   flat?: boolean;
+  /** Drawn as long as the way they fly in so many seconds, like sparks on a photo. */
+  streak?: number;
 }
 
 /**
@@ -35,6 +38,7 @@ interface PartOpts {
  * them). Everything that flies, burns or smokes in the game is made of these,
  * so effects look like voxels too.
  */
+const FORE = new THREE.Vector3(0, 0, 1);
 class CubeParticles {
   readonly mesh: THREE.InstancedMesh;
   private readonly max: number;
@@ -51,6 +55,7 @@ class CubeParticles {
   private readonly pos = new THREE.Vector3();
   private readonly scl = new THREE.Vector3();
   private readonly c = new THREE.Color();
+  private readonly fly = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, max: number, material: THREE.Material, private o: PartOpts, castShadow = false) {
     this.max = max;
@@ -170,6 +175,12 @@ class CubeParticles {
       this.q.setFromEuler(this.e.set(r[i * 4], r[i * 4 + 1], 0));
       this.scl.setScalar(size * k);
       if (o.shape) this.scl.set(this.scl.x * o.shape[0], this.scl.y * o.shape[1], this.scl.z * o.shape[2]);
+      if (o.streak) {
+        const speed = this.fly.set(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]).length();
+        if (speed > 0.01) this.q.setFromUnitVectors(FORE, this.fly.divideScalar(speed));
+        this.scl.z = Math.max(this.scl.z, Math.min(age, o.streak) * speed);
+        this.pos.addScaledVector(this.fly, -this.scl.z / 2); // its tip is where it is
+      }
       this.m.compose(this.pos, this.q, this.scl);
       this.mesh.setMatrixAt(i, this.m);
       if (ramp.length) {
@@ -253,9 +264,10 @@ function dirOnSphere(out: THREE.Vector3): THREE.Vector3 {
 }
 
 export class Effects {
-  readonly debris: CubeParticles;
+  readonly debris: Debris;
   readonly sparks: CubeParticles;
   readonly fire: CubeParticles;
+  readonly streaks: CubeParticles; // out of a pistol
   readonly blasts: Blasts;
   readonly shockwaves = new Shockwaves();
   readonly dust: CubeParticles;
@@ -278,7 +290,7 @@ export class Effects {
   /** Screen shake "trauma" 0..1, read by the camera. */
   trauma = 0;
   /** Called for every explosion. */
-  onBlast: ((at: THREE.Vector3, radius: number) => void) | null = null;
+  onBlast: ((at: THREE.Vector3, radius: number, grenade: boolean) => void) | null = null;
   /** Where the player is. */
   readonly ear = new THREE.Vector3();
   ground: Ground = { under: () => 0, ceiling: () => Infinity, hollow: false, drape: () => new THREE.BufferGeometry() };
@@ -287,7 +299,7 @@ export class Effects {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-    this.debris = new CubeParticles(scene, 8000, new THREE.MeshLambertMaterial(), { gravity: -22, drag: 0, floor: 'bounce' }, true);
+    this.debris = new Debris(scene, 8000);
     this.sparks = new CubeParticles(
       scene, 800,
       new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
@@ -297,6 +309,10 @@ export class Effects {
     this.fire = new CubeParticles(
       scene, 400, new THREE.MeshBasicMaterial({ toneMapped: false }),
       { gravity: 5, drag: 4.5, floor: 'clamp', ramp: [0xfff8e0, 0xffd060, 0xff8a1a, 0xd8400c, 0x5a1c0c, 0x241a16] },
+    );
+    this.streaks = new CubeParticles(
+      scene, 160, new THREE.MeshBasicMaterial({ toneMapped: false }),
+      { gravity: -5, drag: 3.5, floor: 'kill', ramp: [0xfff0b0, 0xffc040, 0xff8a1a, 0xe0500c], streak: 0.045 },
     );
     this.blasts = new Blasts(scene);
     this.dust = new CubeParticles(scene, 800, new THREE.MeshLambertMaterial(), { gravity: -3, drag: 3.2, floor: 'clamp', grow: 0.15 });
@@ -431,12 +447,30 @@ export class Effects {
     this.dustBurst(pos.clone().addScaledVector(normal, 0.08), normal, 5, 2.5);
   }
 
-  /** Muzzle flash: a handful of white-hot cubes that burn out in a few frames. */
-  muzzle(pos: THREE.Vector3, dir?: THREE.Vector3) {
-    for (let i = 0; i < 4; i++) {
+  /** Muzzle flash: a handful of white-hot cubes that burn out in a few frames. `k` 1 is an ordinary one. */
+  muzzle(pos: THREE.Vector3, dir?: THREE.Vector3, k = 1) {
+    for (let i = Math.round(4 * k); i > 0; i--) {
       dirOnSphere(this.d).multiplyScalar(0.8);
       if (dir) this.d.addScaledVector(dir, 2.5);
-      this.fire.spawn(pos.x, pos.y, pos.z, this.d.x * 3, this.d.y * 3, this.d.z * 3, 0xffffff, rnd(0.05, 0.1), rnd(0.04, 0.08), 20);
+      this.fire.spawn(pos.x, pos.y, pos.z, this.d.x * 3, this.d.y * 3, this.d.z * 3, 0xffffff, rnd(0.05, 0.1) * Math.sqrt(k), rnd(0.04, 0.08), 20);
+    }
+  }
+
+  /** The fire of a pistol shot: a ball that bursts upwards over the muzzle, a smaller one in front of it, and sparks that fly ahead. `k` 1 is its normal size. */
+  fireball(pos: THREE.Vector3, dir: THREE.Vector3, k = 1) {
+    if (k <= 0) return;
+    const { d } = this;
+    for (let i = 0; i < 46; i++) {
+      const ball = i < 32, r = Math.cbrt(Math.random()), along = ball ? -0.03 : 0.09;
+      dirOnSphere(d).multiplyScalar(r);
+      const x = pos.x + (dir.x * along + d.x * 0.05) * k, y = pos.y + (dir.y * along + (ball ? 0.07 : 0) + d.y * 0.05) * k, z = pos.z + (dir.z * along + d.z * 0.05) * k;
+      const go = (ball ? 1.5 : 1) * k, ahead = (ball ? 0.2 : 1.6) * k;
+      this.fire.spawn(x, y, z, d.x * go + dir.x * ahead, d.y * go + dir.y * ahead + (ball ? 1.1 * k : 0), d.z * go + dir.z * ahead, 0xffffff, rnd(0.05, 0.1) * (1.25 - 0.6 * r) * k, rnd(0.1, 0.21) * (1.2 - 0.4 * r), 10);
+    }
+    for (let i = 0; i < 9; i++) {
+      const sp = rnd(5, 11) * Math.sqrt(k);
+      dirOnSphere(d).multiplyScalar(0.22).add(dir);
+      this.streaks.spawn(pos.x, pos.y, pos.z, d.x * sp, d.y * sp + rnd(0, 1.4), d.z * sp, 0xffffff, rnd(0.008, 0.014), rnd(0.14, 0.34), 0);
     }
   }
 
@@ -456,32 +490,37 @@ export class Effects {
   }
 
   /** An empty magazine that falls out of a weapon. */
-  magazine(at: THREE.Vector3, vx = 0, vz = 0) {
-    this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x6b7480, 0.046, 6, 8);
+  magazine(at: THREE.Vector3, vx = 0, vz = 0, tank = false, box = false) {
+    if (tank) return this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), 0x8f8c82, 0.062, 6, 5); // of a flamethrower
+    this.mags.spawn(at.x, at.y, at.z, vx * 0.6 + rnd(-0.3, 0.3), -0.5, vz * 0.6 + rnd(-0.3, 0.3), box ? 0x59603c : 0x6b7480, box ? 0.075 : 0.046, 6, 8); // `box`: of a machine gun
   }
 
-  /** Fireball, burning pieces, a ring of dust (blast.ts), sparks and a scorch. `wet`, 0–1: how much water smothers the fire. */
-  explosion(pos: THREE.Vector3, radius: number, wet = 0) {
+  /** Fireball, burning pieces, a ring of dust (blast.ts), sparks and a scorch. `wet`, 0–1: how much water smothers the fire. `grenade`: it sounds different. */
+  explosion(pos: THREE.Vector3, radius: number, wet = 0, grenade = false) {
     const floor = this.ground.under(pos.x, pos.z, pos.y);
     this.blasts.fire(pos, radius * (1 - 0.86 * wet), this.ground, this.surface ?? ((x, z, y) => this.ground.under(x, z, y)));
     this.shockwaves.fire(pos, radius, this.ground.hollow ? this.ground.ceiling(pos.x, pos.z, 0.1, pos.y) + 0.1 : Infinity);
     this.sparkBurst(pos, new THREE.Vector3(0, 0.6, 0), Math.round(60 * (1 - 0.8 * wet)), 0xffa040);
-    // scorch mark (kept, oldest recycled)
+    this.scorch(pos, radius * 1.1);
+    const f = this.flashes[this.flashIdx++ % this.flashes.length];
+    f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.9);
+    this.trauma = Math.min(1, this.trauma + 0.35 + radius * 0.1);
+    this.onBlast?.(pos, radius, grenade);
+  }
+
+  /** A burnt place on the ground. It stays, but the oldest ones go. */
+  scorch(pos: THREE.Vector3, size: number) {
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.scorchMat);
     mesh.renderOrder = 1;
     this.scene.add(mesh);
     mesh.userData.underWater = true; // it is on the ground, not on the surface
-    this.scorches.push({ mesh, x: pos.x, y: pos.y, z: pos.z, size: radius * 1.1, lift: 0.015 + (this.scorchCount++ % 30) * 0.0005, dirty: true });
-    if (this.scorches.length > 30) this.dropScorch(this.scorches.shift()!.mesh);
-    const f = this.flashes[this.flashIdx++ % this.flashes.length];
-    f.fire(pos.clone().setY(Math.max(floor + 1.5, pos.y + 1)), 60 * radius, 0.9);
-    this.trauma = Math.min(1, this.trauma + 0.35 + radius * 0.1);
-    this.onBlast?.(pos, radius);
+    this.scorches.push({ mesh, x: pos.x, y: pos.y, z: pos.z, size, lift: 0.015 + (this.scorchCount++ % 40) * 0.0005, dirty: true });
+    if (this.scorches.length > 40) this.dropScorch(this.scorches.shift()!.mesh);
   }
 
   /** Removes every particle, flash and scorch mark at once. */
   clear() {
-    for (const p of [this.debris, this.sparks, this.fire, this.dust, this.drops, this.foam, this.cases, this.mags]) p.clear();
+    for (const p of [this.debris, this.sparks, this.fire, this.streaks, this.dust, this.drops, this.foam, this.cases, this.mags]) p.clear();
     this.later = [];
     this.blasts.clear();
     this.shockwaves.clear();
@@ -524,6 +563,7 @@ export class Effects {
     this.debris.update(dt, this.ground);
     this.sparks.update(dt, this.ground);
     this.fire.update(dt, this.ground);
+    this.streaks.update(dt, this.ground);
     this.blasts.update(dt);
     this.shockwaves.update(dt);
     this.dust.update(dt, this.ground);
