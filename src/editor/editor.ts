@@ -19,7 +19,7 @@ import { curvePoints, loopCurve } from '../curve';
 import { PATH, pathOutline, type PathDef } from '../paths';
 import { SKY, defaultSky, type SkyDef } from '../sky';
 import { KeepOut, barMask, barsOf } from '../keepout';
-import { DESIGN, GRASS_LOOKS, LOOK_WIDE, PATCH, SCENERY, defaultDesigns, defaultPatch, lineCurve, patchEdges, patchNear, settlePatch, type DesignDef, type LineDef, type PatchDef } from '../scatter';
+import { DESIGN, GRASS_LOOKS, GRASS_SORTS, PATCH, SCENERY, defaultDesigns, defaultPatch, grassOf, lineCurve, patchEdges, patchNear, settlePatch, wideOf, type DesignDef, type LineDef, type PatchDef } from '../scatter';
 import { Arrows, Dots, type Grip } from './gizmo';
 import { HOLE_RISE, nearHole, roundLimit, type HoleDef, type RoundDef } from '../caves';
 import { Coat } from '../coat';
@@ -37,7 +37,7 @@ import { ACTS, RULE_LIMITS, WHENS, newPart, refsOf, say, type RefField } from '.
 import { DOOR_SECS, DOOR_WAYS, defaultDoor, doorMove } from '../door';
 import { ZoneBody, zoneSpan } from '../zones';
 import type { Shedding } from '../leaves';
-import { TREE, TREE_NAMES, TREE_TYPES, defaultTree } from '../tree';
+import { BUSH_TYPES, PLANT_TYPES, TREE, TREE_NAMES, TREE_TYPES, defaultTree, isBush } from '../tree';
 import { TreePiece, treeFoot, treeModel } from '../scenery';
 import { VoxelPiece } from '../piece';
 import { craftFloor, houseSpot } from '../placed';
@@ -83,7 +83,7 @@ const BOX_UP = 3.5;
 const LANTERN_MAX = 3; // metres wide
 
 /** Which objects the bar at the bottom shows. */
-const FILTERS = ['All', 'Objects', 'Models', 'Houses', 'Vehicles', 'Trees', 'Effects'] as const;
+const FILTERS = ['All', 'Objects', 'Models', 'Houses', 'Vehicles', 'Trees', 'Bushes', 'Effects'] as const;
 type Filter = (typeof FILTERS)[number];
 
 /** Which level of the gallery the draft belongs to. */
@@ -113,7 +113,7 @@ const PRESETS: Preset[] = [
     key: String(i + 4),
     make: () => ({ id: 0, kind: 'target', type, x: 0, z: 0, rot: 0 }),
   })),
-  ...TREE_TYPES.map((type): Preset => ({ label: TREE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'tree', x: 0, z: 0, ...defaultTree(type) }) })),
+  ...PLANT_TYPES.map((type): Preset => ({ label: TREE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'tree', x: 0, z: 0, ...defaultTree(type) }) })),
   ...HOUSE_TYPES.map((type): Preset => ({ label: HOUSE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'house', x: 0, z: 0, ...defaultHouse(type) }) })),
   ...VEHICLE_TYPES.map((type): Preset => ({ label: VEHICLE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'vehicle', x: 0, z: 0, ...defaultVehicle(type) }) })),
   { label: 'Ladder', key: '', make: () => ({ id: 0, kind: 'ladder', x: 0, z: 0, ...defaultLadder(false) }) },
@@ -2536,10 +2536,19 @@ export class Editor {
     p.append(el('h3', {}, `${live ? '' : 'New '}${rock ? 'rocks' : 'grass'}`.replace(/^./, (c) => c.toUpperCase())));
     if (tool) this.choiceField(p, 'Brush', 'Shift erases too', ['Paint', 'Erase'], Number(this.erasing), (i) => (this.erasing = !!i));
     if (tool) this.rangeField(p, 'Brush size', 'Width of the brush', next.r * 2, 20, 0.5, 'm', (v) => (next.r = v / 2), false, 0.5);
-    const look = now.look ?? 'blades';
+    const look = now.look ?? 'blades', sort = now.sort ?? 'meadow';
+    if (!rock) this.choiceField(p, 'Kind', 'Bluestem has dark spikes on tall stalks, reed grass golden plumes, and feather grass is fine pale hair that the wind combs to one side. Another kind starts with its own height, density, thickness and colours', ['Meadow', 'Bluestem', 'Reed grass', 'Feather grass'], GRASS_SORTS.indexOf(sort), (i) => [next, ...sel].forEach((q) => {
+      const to = GRASS_SORTS[i], { color3, ...own } = grassOf(to);
+      Object.assign(q, own, { wide: wideOf(q.look, to) });
+      if (color3) Object.assign(q, { sort: to, color3 });
+      else {
+        delete q.sort;
+        delete q.color3;
+      }
+    }));
     if (!rock) this.choiceField(p, 'Look', 'Straight blades, blades that bend over, or stacks of cubes', ['Straight blades', 'Jointed blades', 'Cubes'], GRASS_LOOKS.indexOf(look), (i) => [next, ...sel].forEach((q) => {
       const was = q.look ?? 'blades', to = GRASS_LOOKS[i];
-      if (q.wide === LOOK_WIDE[was]) q.wide = LOOK_WIDE[to];
+      if (q.wide === wideOf(was, q.sort)) q.wide = wideOf(to, q.sort);
       if (i) q.look = to;
       else delete q.look;
     }));
@@ -2551,6 +2560,7 @@ export class Editor {
     this.percentField(p, 'Variation', 'How much their sizes differ', now.vary, (v) => set({ vary: v }));
     this.colorField(p, 'Dark colour', '', now.color, (c) => set({ color: c }));
     this.colorField(p, 'Light colour', '', now.color2, (c) => set({ color2: c }));
+    if (now.color3) this.colorField(p, sort === 'feather' ? 'Hair colour' : sort === 'reed' ? 'Plume colour' : 'Spike colour', '', now.color3, (c) => [next, ...sel].forEach((q) => q.sort && (q.color3 = c)));
     if (!rock) {
       p.append(el('h3', {}, 'Movement'));
       this.percentField(p, 'Wind', 'How much it bends and sways in the wind. The weather sets how strong the wind is and where it blows; without weather there is a light breeze', now.sway, (v) => set({ sway: v }));
@@ -4057,7 +4067,8 @@ export class Editor {
   /** All selected trees get what is set. */
   private treeFields(p: HTMLElement, trees: TreeItem[]) {
     const t = trees[0], all = (v: Partial<TreeItem>) => trees.forEach((q) => Object.assign(q, v)), palm = trees.every((q) => q.type === 'palm');
-    this.choiceField(p, 'Kind', 'Another kind starts with its own settings', TREE_TYPES.map((k) => TREE_NAMES[k]), TREE_TYPES.indexOf(t.type), (i) => trees.forEach((q) => Object.assign(q, defaultTree(TREE_TYPES[i], q.seed), { turn: q.turn })));
+    if (isBush(t.type)) return this.bushFields(p, trees, t.type as (typeof BUSH_TYPES)[number]);
+    this.choiceField(p, 'Kind', 'Another kind starts with its own settings', TREE_TYPES.map((k) => TREE_NAMES[k]), TREE_TYPES.findIndex((k) => k === t.type), (i) => trees.forEach((q) => Object.assign(q, defaultTree(TREE_TYPES[i], q.seed), { turn: q.turn })));
     this.rangeField(p, 'Height', '', t.h, TREE.h[1], 0.1, 'm', (h) => all({ h }), true, TREE.h[0]);
     this.rangeField(p, 'Crown width', '', t.w, TREE.w[1], 0.1, 'm', (w) => all({ w }), true, TREE.w[0]);
     this.rangeField(p, 'Trunk', 'Its thickness near the ground. Only the trunk stops players', t.trunk, TREE.trunk[1], 0.05, 'm', (trunk) => all({ trunk }), true, TREE.trunk[0]);
@@ -4083,6 +4094,54 @@ export class Editor {
       for (const q of trees) q.seed = Math.floor(Math.random() * TREE.seeds) + 1;
       this.commit();
     }, 'Another tree with the same settings')));
+  }
+
+  /** The same settings as trees, in the words of each bush. */
+  private bushFields(p: HTMLElement, bushes: TreeItem[], type: (typeof BUSH_TYPES)[number]) {
+    const t = bushes[0], all = (v: Partial<TreeItem>) => bushes.forEach((q) => Object.assign(q, v));
+    const say = {
+      silvergrass: {
+        w: 'Width', trunk: ['Width on the ground', 'Of the clump of stalks. Players can walk through it'], bare: ['Stalks', 'How much of the height has the colour of the stalks'], leaves: ['Blades', 'How many there are. At 0 only stubble is left'],
+        branches: ['Dry blades', 'How many are pale and hang down'], forks: ['Rings', 'Of blades: those in the middle stand, the outer ones arch over'], rise: ['Direction', 'Of the blades. The higher, the longer they stand before they spread'], bend: ['Drooping', 'How far their tips come down again'],
+        leaf: 'Blades', bark: ['Stalks, dark', 'Stalks, light'], part: 'blades',
+      },
+      evergreen: {
+        w: 'Width', trunk: ['Trunk', 'The short one inside. Only that stops players'], bare: ['Bare foot', 'How much of the height has no needles'], leaves: ['Needles', '0 is a dead bush'],
+        branches: ['Shoots', 'How many there are'], forks: ['Cascades', 'How often shoots fork: 1 is only the big ones, each step grows smaller ones on those before'], rise: ['Lowest shoots', 'Their direction. At 0° or less they lie on the ground, above the bush gets narrower and upright'], bend: ['Bend', 'How crooked the shoots are'],
+        leaf: 'Needles', bark: ['Wood', 'Wood, second'], part: 'needles',
+      },
+      umbrella: {
+        w: 'Crown width', trunk: ['Trunk', 'Its thickness near the ground. Only the one in the middle stops players'], bare: ['Bare stems', 'How much of the height has no leaves'], leaves: ['Leaves', '0 is a dead bush'],
+        branches: ['Stems', 'How many there are'], forks: ['Cascades', 'How often stems fork: 1 is only the big ones, each step grows smaller branches on those before'], rise: ['Stem direction', 'The lower, the further they spread'], bend: ['Bend', 'How crooked the stems are'],
+        leaf: 'Leaves', bark: ['Bark', 'Bark, second'], part: 'leaves',
+      },
+    }[type];
+    this.choiceField(p, 'Kind', 'Another kind starts with its own settings', BUSH_TYPES.map((k) => TREE_NAMES[k]), BUSH_TYPES.indexOf(type), (i) => bushes.forEach((q) => Object.assign(q, defaultTree(BUSH_TYPES[i], q.seed), { turn: q.turn })));
+    this.rangeField(p, 'Height', '', t.h, 6, 0.1, 'm', (h) => all({ h }), true, TREE.h[0]);
+    this.rangeField(p, say.w, '', t.w, 8, 0.1, 'm', (w) => all({ w }), true, TREE.w[0]);
+    this.rangeField(p, say.trunk[0], say.trunk[1], t.trunk, TREE.trunk[1], type === 'silvergrass' ? 0.05 : 0.02, 'm', (trunk) => all({ trunk }), true, TREE.trunk[0]);
+    this.percentField(p, say.bare[0], say.bare[1], t.bare, (bare) => all({ bare }), TREE.bare[1] * 100);
+    this.percentField(p, say.leaves[0], say.leaves[1], t.leaves, (leaves) => all({ leaves }));
+    this.percentField(p, say.branches[0], say.branches[1], t.branches, (branches) => all({ branches }));
+    this.rangeField(p, say.forks[0], say.forks[1], t.forks, TREE.forks[1], 1, '', (forks) => all({ forks }), true, TREE.forks[0]);
+    this.rangeField(p, say.rise[0], say.rise[1], t.rise, TREE.rise[1], 5, '°', (rise) => all({ rise }), true, type === 'umbrella' ? 0 : TREE.rise[0]);
+    this.percentField(p, say.bend[0], say.bend[1], t.bend, (bend) => all({ bend }));
+    this.percentField(p, 'Sway', 'How much it moves in the wind', t.sway, (sway) => all({ sway }));
+    this.toggleField(p, `Falling ${say.part}`, ['Off', 'On'], Number(t.falls), (on) => all({ falls: !!on }));
+    if (t.falls) {
+      this.rangeField(p, 'Their size', 'Of the falling ones', Math.round(t.fallSize * 100), TREE.fallSize[1] * 100, 1, 'cm', (v) => all({ fallSize: v / 100 }), true, TREE.fallSize[0] * 100);
+      this.rangeField(p, 'Frequency', 'How many fall per second, of each bush', t.fallRate, TREE.fallRate[1], 0.5, '/s', (fallRate) => all({ fallRate }), true, TREE.fallRate[0]);
+    }
+    this.rangeField(p, 'Turned', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
+    this.choiceField(p, 'Voxels', 'Large bushes get bigger ones by themselves', TREE.voxels.map((v) => `${+(v * 100).toFixed(1)} cm`), Math.max(0, TREE.voxels.findIndex((v) => v === t.voxel)), (i) => all({ voxel: TREE.voxels[i] }));
+    this.colorField(p, `${say.leaf}, dark`, '', t.leaf, (leaf) => all({ leaf }));
+    this.colorField(p, `${say.leaf}, light`, '', t.leaf2, (leaf2) => all({ leaf2 }));
+    this.colorField(p, say.bark[0], '', t.bark, (bark) => all({ bark }));
+    this.colorField(p, say.bark[1], '', t.bark2, (bark2) => all({ bark2 }));
+    p.append(el('div', { className: 'ed-row' }, this.button('New shape', () => {
+      for (const q of bushes) q.seed = Math.floor(Math.random() * TREE.seeds) + 1;
+      this.commit();
+    }, 'Another bush with the same settings')));
   }
 
   private fireFields(p: HTMLElement, f: FireItem) {
@@ -4705,7 +4764,7 @@ function segmentDistance(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): 
   return a.clone().addScaledVector(d, t).distanceTo(p);
 }
 
-const filterOf = (p: Preset): Filter => (p.craft ? 'Models' : ['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : p.make().kind === 'tree' ? 'Trees' : p.make().kind === 'house' ? 'Houses' : p.make().kind === 'vehicle' ? 'Vehicles' : 'Objects');
+const filterOf = (p: Preset, made = p.make()): Filter => (p.craft ? 'Models' : ['light', 'fire', 'spring'].includes(p.make().kind) ? 'Effects' : made.kind === 'tree' ? (isBush(made.type) ? 'Bushes' : 'Trees') : p.make().kind === 'house' ? 'Houses' : p.make().kind === 'vehicle' ? 'Vehicles' : 'Objects');
 /** The points of a stretch of a curve: those it had, new ends, and one next to each new end so that it keeps its shape. */
 function partOf(pts: Pt[], old: Pt[], a: number, b: number, step: number, most: number): Pt[] {
   const nodes = old.map((p) => pts.reduce((best, q, i) => (Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(pts[best][0] - p[0], pts[best][1] - p[1]) ? i : best), 0));

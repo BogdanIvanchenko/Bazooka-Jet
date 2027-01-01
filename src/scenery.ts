@@ -4,7 +4,8 @@ import { hideIndoors } from './indoors';
 import { join, leave } from './joined';
 import { AIR, BARE, GrassMotion, type Tuft, type Walker } from './grass';
 import { SPOTS } from './windmap';
-import { BLADES, lookOf } from './tufts';
+import { lookOf } from './species';
+import { BLADES } from './tufts';
 import { CONFIG } from './config';
 import { CRAFT } from './craft';
 import { glassMaterial, shiningMaterial } from './craftmat';
@@ -13,7 +14,7 @@ import { Details } from './detail';
 import type { Felled } from './felling';
 import type { LevelData } from './leveldata';
 import type { Beam, PlacedBox } from './light';
-import { GRASS_LOOKS, SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
+import { GRASS_LOOKS, GRASS_SORTS, SCENERY, lineCurve, patchSpots, rockShape, wallPieces, type PatchDef, type Shape, type Spot } from './scatter';
 import type { Terrain } from './terrain';
 import type { Shedding } from './leaves';
 import { SOFT, addSway, knowTrunk, treeMat, treeShadow, treeShape, trunkOf, type TreeDef, type TreeLook, type TreeShape } from './tree';
@@ -68,6 +69,7 @@ export const COLLAPSE = 2; // m³ of a building that fall at once are heard as a
 const REMESH = 0.12; // seconds between two updates of a tree that is shot at, as it takes a while
 
 const STILL = 0.03; // a wind that bends plants less than this doesn't turn a falling tree
+const BUNCH = 600; // voxels of a clump of blades that fall as one
 const BLOW = 0.6; // metres: hits on a trunk this close to each other add up
 /** A tree. Only its trunk stops players. */
 export class TreePiece extends VoxelPiece {
@@ -122,6 +124,7 @@ export class TreePiece extends VoxelPiece {
     this.spare = 1;
     this.carve(c, hole, seed, out);
     this.spare = 0;
+    if (this.look?.type === 'silvergrass') this.loosen(c, seed, out);
     if (near > reach) return false;
     this.spare = 2;
     this.carve(c, blast ? hole : hole / 2, seed, out);
@@ -132,6 +135,40 @@ export class TreePiece extends VoxelPiece {
     const sum = this.blows.reduce((n, [y, d]) => n + (Math.abs(y - high * v) < BLOW ? d : 0), 0), thick = THREE.MathUtils.clamp((this.look?.trunk ?? 0.4) / 0.4, 0.4, 3);
     if (sum >= CONFIG.objects.tree.trunk * thick) this.break(high, seed, out);
     return true;
+  }
+
+  /** A clump of blades has no trunk: what no longer holds together with the ground falls, a few bits at once, more of them like the top of a tree. */
+  private loosen(c: THREE.Vector3, seed: number, out?: RemovedVoxel[]) {
+    const { cells, nx, ny, nz } = this, area = nx * nz, held = new Uint8Array(cells.length), queue = new Uint32Array(cells.length);
+    let n = 0, loose = 0, low = ny;
+    const hold = (i: number) => {
+      if (!cells[i] || held[i]) return;
+      held[i] = 1;
+      queue[n++] = i;
+    };
+    const ground = Math.ceil(this.shape.y / this.cell.x); // below it they stand in the soil
+    for (let i = 0; i < ground * area; i++) hold(i);
+    for (let q = 0; q < n; q++) {
+      const i = queue[q], x = i % nx, z = ((i / nx) | 0) % nz;
+      if (x) hold(i - 1);
+      if (x < nx - 1) hold(i + 1);
+      if (z) hold(i - nx);
+      if (z < nz - 1) hold(i + nx);
+      if (i >= area) hold(i - area);
+      if (i < area * (ny - 1)) hold(i + area);
+    }
+    for (let i = 0; i < cells.length; i++) if (cells[i] && !held[i]) {
+      loose++;
+      low = Math.min(low, Math.floor(i / area));
+    }
+    if (!loose) return;
+    this.struck.copy(c);
+    if (loose > BUNCH) return this.fell((i) => !held[i], low, seed);
+    for (let i = 0; i < cells.length; i++) if (cells[i] && !held[i]) {
+      const x = i % nx, y = Math.floor(i / area), z = Math.floor(i / nx) % nz;
+      out?.push(this.removedAt(x, y, z));
+      this.empty(x, y, z);
+    }
   }
 
   /** The trunk breaks in a layer: all that hangs on it above falls. */
@@ -513,7 +550,7 @@ export class Scenery {
       mesh.computeBoundingSphere();
       this.group.add(mesh);
     }
-    // grass, in meshes of 8 × 8 m for each look, so that only what is in view is drawn
+    // grass, in meshes of 8 × 8 m for each kind and look, so that only what is in view is drawn
     const fields = new Map<number, { p: PatchDef; s: Spot; y: number; patch: number }[]>();
     const field = (x: number, z: number) => Math.floor(x / 8) + 64 + 128 * (Math.floor(z / 8) + 64);
     d.patches.forEach((p, patch) => {
@@ -523,7 +560,7 @@ export class Scenery {
         if ((d.water && d.water.level > y + 0.1) || !free(s.x, s.z, 0) || this.near(s.x, s.z, 0).some((q) => q.solid(...this.cellOf(q, s.x, y + v / 2, s.z)))) continue;
         if (++this.wanted.grass > SCENERY.grass) continue;
         this.count.grass++;
-        const k = field(s.x, s.z) + 16384 * GRASS_LOOKS.indexOf(p.look ?? 'blades'), list = fields.get(k);
+        const k = field(s.x, s.z) + 16384 * (GRASS_LOOKS.indexOf(p.look ?? 'blades') + GRASS_LOOKS.length * GRASS_SORTS.indexOf(p.sort ?? 'meadow')), list = fields.get(k);
         if (list) list.push({ p, s, y, patch });
         else fields.set(k, [{ p, s, y, patch }]);
       }
@@ -536,8 +573,8 @@ export class Scenery {
         const wide = 0.6 + 0.8 * Math.min(1.5, s.size);
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
-        kind.setXYZW(i, p.sway, lookOf(p.look ?? 'blades').wide(p) / wide, i / list.length, p.density);
-        map.setXYZ(i, p.swirl, 1 / (SPOTS * p.spot), p.shift);
+        kind.setXYZW(i, p.sway, lookOf(p.look, p.sort).wide(p) / wide, i / list.length, p.density);
+        map.setXYZW(i, p.swirl, 1 / (SPOTS * p.spot), p.shift, p.color3 ? a.set(p.color3).getHex() : 0);
         this.reach = Math.max(this.reach, p.reach);
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);

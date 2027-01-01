@@ -3,9 +3,10 @@ import { cutaway } from './cutaway';
 import { JOLT, JOLTS } from './jolt';
 import { needed, sunWay, type Beam } from './light';
 import type { LightingDef } from './leveldata';
-import type { GrassLook, PatchDef } from './scatter';
+import type { PatchDef } from './scatter';
 import { HEAT, HEATMAP, updateHeat } from './windmap';
-import { lookOf, MOST, type Look } from './tufts';
+import { lookOf } from './species';
+import { MOST, type Look } from './tufts';
 
 /** One tuft: where it stands, and its number in its mesh. */
 export interface Tuft {
@@ -79,9 +80,9 @@ export function sunOnGrass(light: LightingDef) {
   SEEN.uBack.value.set(sun.x, sun.y, sun.z, Math.min(1, light.sun));
 }
 /** Share of the tufts that are up at `away` metres, and those that are on their way. The shader has the same. */
-function growing(away: number, reach: number, { wide, density }: PatchDef) {
+function growing(away: number, reach: number, { wide, density }: PatchDef, stout: number) {
   const k = reach / Math.max(away, 0.01);
-  return Math.min(1, Math.max(THIN.least * THIN.size, wide * k, (k * k) / (THIN.gap ** 2 * density)) / THIN.size) * (1 + THIN.band);
+  return Math.min(1, Math.max(THIN.least * THIN.size, wide * stout * k, (k * k) / (THIN.gap ** 2 * density)) / THIN.size) * (1 + THIN.band);
 }
 /** For a blade that has no ground to grow on: it isn't drawn. */
 export const BARE = 1000;
@@ -92,26 +93,26 @@ export const BARE = 1000;
  * by itself, as grass is only for the eye.
  */
 export class GrassMotion {
-  private readonly styles = new Map<GrassLook, Style>();
+  private readonly styles = new Map<string, Style>();
   private beam: Beam | null = null;
   private readonly air = CALM.clone();
   private readonly swings = new Map<Tuft, Swing>();
   private readonly before = new Map<number, { x: number; z: number }>();
 
   /** The materials of a look, made when it is needed first. */
-  private style(kind: GrassLook): Style {
-    const known = this.styles.get(kind);
+  private style({ look: made, sort }: PatchDef): Style {
+    const kind = `${sort ?? 'meadow'}-${made ?? 'blades'}`, known = this.styles.get(kind);
     if (known) return known;
-    const look = lookOf(kind), mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    const look = lookOf(made, sort), mat = new THREE.MeshLambertMaterial({ vertexColors: !look.heads, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     const turn = (k: number) => `fract(aKind.z * 61.8${look.cubes ? '' : ' + float(blade) * 0.25'}) * ${(2 * MIX).toFixed(2)} + ${k.toFixed(2)}`;
     const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string) => {
       Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...HEAT, ...SEEN, ...JOLTS, ...needed });
-      s.vertexShader = `${JOLT}${HEATMAP}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart, aMap; attribute vec4 aFoot, aKind; // sway, width, rank, density; aMap: see MAP in scatter.ts\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+      s.vertexShader = `${JOLT}${HEATMAP}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec4 aPart, aMap, aFoot, aKind${look.heads ? ', aHead' : ''}; // sway, width, rank, density; aMap: see MAP in scatter.ts, then the colour of heads\n${look.uses ?? ''}${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
         int blade = int(mod(aBlade + 0.5, 4.0)), form = int(aBlade + 0.5) / 4;
         float away = max(distance(instanceMatrix[3].xyz, uSeen.xyz), 0.01), k = uSeen.w / away, tall = length(instanceMatrix[1].xyz);
         float grown = 1.0, covers = 1.0;
         ${look.cubes ? '' : `// how much of the grass is up here, and how much of this blade; see THIN
-        float up = clamp(max(aKind.y * length(instanceMatrix[0].xyz) * k, k * k / (${(THIN.gap ** 2).toFixed(1)} * aKind.w)) / ${THIN.size.toFixed(2)}, ${THIN.least.toFixed(2)}, 1.0) * ${(1 + THIN.band).toFixed(2)}, over = max(0.0, up - 1.0);
+        float up = clamp(max(aKind.y * length(instanceMatrix[0].xyz) * k * ${(look.stout ?? 1).toFixed(1)}, k * k / (${(THIN.gap ** 2).toFixed(1)} * aKind.w)) / ${THIN.size.toFixed(2)}, ${THIN.least.toFixed(2)}, 1.0) * ${(1 + THIN.band).toFixed(2)}, over = max(0.0, up - 1.0);
         grown = clamp((up - aKind.z) / ${THIN.band.toFixed(2)} * 2.5 - 0.5 * float(blade), 0.0, 1.0);
         covers = up - ${(THIN.band / 2).toFixed(2)} - over * over / ${(THIN.band * 2).toFixed(2)};`}
         // which form is seen here
@@ -146,10 +147,10 @@ export class GrassMotion {
 
   /** A mesh for tufts of these patches, one entry for each, which all have the same look. Its first ones should be spread over all of it: they are those that cast shadows and that are there far away too. */
   field(of: PatchDef[]): THREE.InstancedMesh {
-    const n = of.length, style = this.style(of[0].look ?? 'blades'), { look } = style, m = new THREE.InstancedMesh(look.geo.clone(), style.mat, n), wides = of.map(look.wide);
+    const n = of.length, style = this.style(of[0]), { look } = style, m = new THREE.InstancedMesh(look.geo.clone(), style.mat, n), wides = of.map(look.wide);
     m.userData.grass = { n, up: n, kinds: [...new Set(of)], look, wide: [Math.min(...wides), Math.max(...wides)], first: 0, last: look.steps.length } satisfies Field;
     m.geometry.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
-    m.geometry.setAttribute('aMap', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
+    m.geometry.setAttribute('aMap', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
     m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
@@ -177,7 +178,7 @@ export class GrassMotion {
     for (const m of fields) {
       // the shader decides for each blade; this leaves out what it wouldn't show anywhere in this mesh
       const { center, radius } = m.boundingSphere!, f = m.userData.grass as Field, d = eye.distanceTo(center), { steps, cubes } = f.look, [lo, hi] = cubes ? f.wide : [1, 1];
-      f.up = m.count = cubes ? f.n : Math.min(f.n, Math.ceil(f.n * Math.max(...f.kinds.map((p) => growing(d - radius, reach, p)))));
+      f.up = m.count = cubes ? f.n : Math.min(f.n, Math.ceil(f.n * Math.max(...f.kinds.map((p) => growing(d - radius, reach, p, f.look.stout ?? 1)))));
       f.first = steps.filter((v) => d - radius > v * hi * reach * (1 + MIX)).length;
       f.last = steps.filter((v) => d + radius > v * lo * reach * (1 - MIX)).length;
       this.range(m);

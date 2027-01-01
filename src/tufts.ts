@@ -27,14 +27,18 @@ export interface Look {
   bend: string;
   normal: string;
   colour: string; // it knows `tone` too
+  uses?: string; // functions for these
+  stout?: number; // its blades may get this many times as narrow as others before there are fewer
+  heads?: boolean; // has a colour of its own for heads and is not shaded by `color`
 }
 
-class Maker {
+export class Maker {
   private readonly pos: number[] = [];
   private readonly nor: number[] = [];
   private readonly col: number[] = [];
   private readonly wide: number[] = [];
   private readonly part: number[] = [];
+  private readonly head: number[] = [];
   private readonly which: number[] = [];
   private readonly ind: number[] = [];
   readonly from: number[] = [];
@@ -43,12 +47,13 @@ class Maker {
   next() {
     this.from.push(this.ind.length);
   }
-  corner(b: number, [x, y, z]: number[], [w, d]: number[], n: number[], shade = 1, part: number[] = [0, 0, 0]) {
+  corner(b: number, [x, y, z]: number[], [w, d]: number[], n: number[], shade = 1, part: number[] = [0, 0, 0], head: number[] = []) {
     this.pos.push(x, y, z);
     this.wide.push(w, d);
     this.nor.push(...n);
     this.col.push(shade, shade, shade);
     this.part.push(...part);
+    this.head.push(...head);
     this.which.push(b + 4 * this.from.length);
   }
   /** The last `n` corners are a face. */
@@ -56,28 +61,29 @@ class Maker {
     const v = this.pos.length / 3 - n;
     for (let i = 2; i < n; i++) this.ind.push(v, v + i - 1, v + i);
   }
-  done(parts: boolean): THREE.BufferGeometry {
+  done(parts: number): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry(), set = (name: string, list: number[], n: number) => g.setAttribute(name, new THREE.Float32BufferAttribute(list, n));
     set('position', this.pos, 3);
     set('normal', this.nor, 3);
     set('color', this.col, 3);
     set('aWide', this.wide, 2);
     set('aBlade', this.which, 1);
-    if (parts) set('aPart', this.part, 3);
+    if (parts) set('aPart', this.part, parts);
+    if (this.head.length) set('aHead', this.head, 4);
     g.setIndex(this.ind);
     return g;
   }
 }
 
 /** The four sides and the top of a box; y is 0 or 1. */
-const SIDES: [number[][], number[]][] = [
+export const SIDES: [number[][], number[]][] = [
   [[[1, 0, 1], [1, 0, -1], [1, 1, -1], [1, 1, 1]], [1, 0, 0]],
   [[[-1, 0, -1], [-1, 0, 1], [-1, 1, 1], [-1, 1, -1]], [-1, 0, 0]],
   [[[-1, 0, 1], [1, 0, 1], [1, 1, 1], [-1, 1, 1]], [0, 0, 1]],
   [[[1, 0, -1], [-1, 0, -1], [-1, 1, -1], [1, 1, -1]], [0, 0, -1]],
   [[[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]], [0, 1, 0]],
 ];
-const lit = ([x, , z]: number[]) => [x * 0.5, 0.86, z * 0.5]; // mostly like the ground
+export const lit = ([x, , z]: number[]) => [x * 0.5, 0.86, z * 0.5]; // mostly like the ground
 
 /** Straight ones. */
 function straight(): Look {
@@ -114,7 +120,7 @@ function straight(): Look {
     m.face(3);
   });
   return {
-    geo: m.done(false), from: m.from, wide: (p) => p.wide, steps: [0.07], cubes: false, normal: '', colour: '',
+    geo: m.done(0), from: m.from, wide: (p) => p.wide, steps: [0.07], cubes: false, normal: '', colour: '',
     bend: `
       transformed.xz += aWide * aKind.y * min(1.0, 4.0 * grown) * mix(1.0 / covers, 1.0, position.y * position.y); // the tips stay narrow, or else one would see too much of their tops
       transformed.y *= grown;
@@ -130,7 +136,7 @@ const OWN = `
       float own = fract(aKind.z * 91.7 + float(blade) * 0.37), turn = aKind.z * 377.0 + float(blade) * 2.4, len = tall * position.y * grown;
       vec2 way = vec2(cos(turn), sin(turn));`;
 /** `tone`: 0 at the ground, 1 at the tip. Towards the sun, the light shines through. */
-const TONE = `
+export const TONE = `
       vColor.rgb *= mix(vec3(0.34, 0.42, 0.38), vec3(1.08, 1.04, 0.8), tone);
       vColor.rgb *= 1.0 + 0.6 * uBack.w * tone * pow(max(dot(normalize(instanceMatrix[3].xyz - uSeen.xyz), uBack.xyz), 0.0), 4.0);`;
 
@@ -172,7 +178,7 @@ function jointed(): Look {
     }
   });
   return {
-    geo: m.done(true), from: m.from, wide: (p) => p.wide, steps: [0.035, 0.07], cubes: false, colour: TONE,
+    geo: m.done(3), from: m.from, wide: (p) => p.wide, steps: [0.035, 0.07], cubes: false, colour: TONE,
     normal: `
       float facing = aKind.z * 377.0 + mod(aBlade + 0.5, 4.0) * 2.4 - mod(mod(aBlade + 0.5, 4.0), 1.0) * 2.4;
       objectNormal.xz = mat2(cos(facing), sin(facing), -sin(facing), cos(facing)) * objectNormal.xz;
@@ -187,7 +193,7 @@ function jointed(): Look {
 }
 
 /** Shader: turned by quarters, so that what looks to +x and +z looks to the eye. */
-const toEye = (v: string) => `(eye.x > 0.0 ? (eye.y > 0.0 ? ${v} : vec2(${v}.y, -${v}.x)) : (eye.y > 0.0 ? vec2(-${v}.y, ${v}.x) : -${v}))`;
+export const toEye = (v: string) => `(eye.x > 0.0 ? (eye.y > 0.0 ? ${v} : vec2(${v}.y, -${v}.x)) : (eye.y > 0.0 ? vec2(-${v}.y, ${v}.x) : -${v}))`;
 
 /** Stacks of cubes. Far away they are twice and four times as large, and there are fewer. They have only a top and two sides, which the shader turns to the eye. aPart: which layer, top or bottom of it, size. */
 function cubes(): Look {
@@ -211,7 +217,7 @@ function cubes(): Look {
   m.next();
   stack(1, 4);
   return {
-    geo: m.done(true), from: m.from, wide: cubeSize, steps: [1.35, 2.7], cubes: true, normal: '',
+    geo: m.done(3), from: m.from, wide: cubeSize, steps: [1.35, 2.7], cubes: true, normal: '',
     colour: `${TONE}
       vec2 aside = ${toEye('normal.xz')};
       transformedNormal = mat3(viewMatrix) * vec3(aside.x, normal.y, aside.y); // the cubes stand straight in the world
@@ -233,6 +239,5 @@ function cubes(): Look {
   };
 }
 
-const made: Partial<Record<GrassLook, Look>> = {};
-const make: Record<GrassLook, () => Look> = { blades: straight, jointed, cubes };
-export const lookOf = (k: GrassLook): Look => (made[k] ??= make[k]());
+/** Ordinary grass in all looks; see species.ts for the other kinds. */
+export const LOOKS: Record<GrassLook, () => Look> = { blades: straight, jointed, cubes };

@@ -9,10 +9,14 @@ export const GRASS_LOOKS = ['blades', 'jointed', 'cubes'] as const;
 export type GrassLook = (typeof GRASS_LOOKS)[number];
 /** How thick their blades are at first, or how large the cubes, metres. */
 export const LOOK_WIDE: Record<GrassLook, number> = { blades: 0.07, jointed: 0.055, cubes: 0.05 };
+/** Ordinary grass, or a kind that grows in clumps; see species.ts. */
+export const GRASS_SORTS = ['meadow', 'bluestem', 'reed', 'feather'] as const;
+export type GrassSort = (typeof GRASS_SORTS)[number];
 /** Rocks or grass painted on the ground, or a zone that players can't enter (`bar`, see keepout.ts). What grows where depends only on this and what stands in the way. */
 export interface PatchDef {
   kind: 'rock' | 'grass' | 'bar';
   look?: GrassLook; // of grass; without one it has straight blades
+  sort?: GrassSort; // of grass; without one it is ordinary
   loops?: Pt[][]; // where it grows: points of closed curves; one inside of another is a hole
   strokes: Pt[][]; // the ways of the brush that are not in `loops` yet
   r: number; // its radius, metres
@@ -23,6 +27,7 @@ export interface PatchDef {
   vary: number; // how much sizes differ, 0–1
   color: string;
   color2: string;
+  color3?: string; // of the heads, for kinds that have them
   // how grass moves, see grass.ts
   sway: number; // in the wind, 0–1
   swirl: number; // how far the wind map turns the wind here, 0–1, see windmap.ts
@@ -67,6 +72,20 @@ export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' |
   : kind === 'rock'
   ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...MAP, ...REACT }
   : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, wide: 0.07, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...MAP, ...REACT });
+/** What a kind of grass starts with. */
+export const grassOf = (sort: GrassSort) => ({
+  meadow: { density: 8, size: 0.45, vary: 0.5, color: '#3f6128', color2: '#86a548', color3: undefined, sway: 0.4, pace: 2.5 },
+  bluestem: { density: 3.5, size: 1.3, vary: 0.35, color: '#5b6b35', color2: '#8f8f52', color3: '#45282a', sway: 0.35, pace: 2 },
+  reed: { density: 6, size: 0.9, vary: 0.4, color: '#3c6424', color2: '#7f9c3c', color3: '#cfa468', sway: 0.4, pace: 2 },
+  feather: { density: 5, size: 0.6, vary: 0.35, color: '#567c2b', color2: '#8fac4c', color3: '#dfd0b0', sway: 0.5, pace: 1.6 },
+}[sort]);
+/** How thick its blades are at first in one of the looks, metres. */
+export const wideOf = (look: GrassLook = 'blades', sort: GrassSort = 'meadow') => ({
+  meadow: LOOK_WIDE[look],
+  bluestem: { blades: 0.03, jointed: 0.025, cubes: 0.05 }[look],
+  reed: { blades: 0.03, jointed: 0.025, cubes: 0.05 }[look],
+  feather: { blades: 0.015, jointed: 0.015, cubes: 0.04 }[look],
+}[sort]);
 export const defaultDesigns = (): DesignDef[] => [
   { kind: 'brick', name: 'Brick', h: 2.4, t: 0.5, size: 0.6, color: '#8a4632', color2: '#a9603f', joint: '#6e675e', wear: 0.2 },
   { kind: 'stone', name: 'Stone', h: 1.6, t: 0.7, size: 0.7, color: '#5d6067', color2: '#8d9096', joint: '#3c3a38', wear: 0.35 },

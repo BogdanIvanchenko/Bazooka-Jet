@@ -14,12 +14,12 @@ import { POLE, defaultPole, type PoleDef } from './poles';
 import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
 import { CRAFT, parseCraft, type CraftDef, type CraftSpot } from './craft';
 import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './vehicles';
-import { DESIGN, GRASS_LOOKS, MAP, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, type DesignDef, type GrassLook, type LineDef, type PatchDef } from './scatter';
+import { DESIGN, GRASS_LOOKS, GRASS_SORTS, MAP, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, grassOf, type DesignDef, type GrassLook, type GrassSort, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
 import { LADDER, ROPE, type LadderDef } from './ladders';
 import { SKY, defaultSky, type SkyDef } from './sky';
-import { TREE, TREE_TYPES, defaultTree, type TreeDef, type TreeType } from './tree';
+import { PLANT_TYPES, TREE, defaultTree, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
 
 export const LEVEL_VERSION = 1;
@@ -599,7 +599,7 @@ export function parseLevel(raw: unknown): LevelData {
       return { type: t.type as TargetType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), rot, ...texture(t.tex, `${at}.tex`), ...height(t.y, at) };
     }),
     trees: list(l.trees ?? [], 'trees', (t, at): TreeDef => {
-      if (!TREE_TYPES.includes(t.type as TreeType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
+      if (!PLANT_TYPES.includes(t.type as TreeType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
       const own = defaultTree(t.type as TreeType);
       const share = (k: string) => num(t[k], `${at}.${k}`, 0, 1);
       return {
@@ -639,10 +639,11 @@ export function parseLevel(raw: unknown): LevelData {
     patches: list(l.patches ?? [], 'patches', (p, at): PatchDef => {
       if (p.kind !== 'rock' && p.kind !== 'grass' && p.kind !== 'bar') throw new Error(`${at}.kind “${String(p.kind)}” is unknown`);
       if (p.kind === 'bar') p = { ...defaultPatch('bar'), seed: 0, loops: p.loops, strokes: p.strokes, r: p.r, cuts: p.cuts }; // only its outline counts
-      const k = p.kind as PatchDef['kind'], look = (p.look ?? 'blades') as GrassLook;
+      const k = p.kind as PatchDef['kind'], look = (p.look ?? 'blades') as GrassLook, sort = (p.sort ?? 'meadow') as GrassSort;
       if (!GRASS_LOOKS.includes(look)) throw new Error(`${at}.look “${String(look)}” is unknown`);
+      if (!GRASS_SORTS.includes(sort)) throw new Error(`${at}.sort “${String(sort)}” is unknown`);
       return {
-        kind: k, ...(k === 'grass' && look !== 'blades' && { look }), ...(p.loops !== undefined && { loops: few(p.loops, `${at}.loops`, SCENERY.loops).map((s, i) => points(s, `${at}.loops[${i}]`, 3, SCENERY.loopPoints)) }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
+        kind: k, ...(k === 'grass' && look !== 'blades' && { look }), ...(k === 'grass' && sort !== 'meadow' && { sort, color3: hex(p.color3 ?? grassOf(sort).color3, `${at}.color3`) }), ...(p.loops !== undefined && { loops: few(p.loops, `${at}.loops`, SCENERY.loops).map((s, i) => points(s, `${at}.loops[${i}]`, 3, SCENERY.loopPoints)) }), strokes: few(p.strokes, `${at}.strokes`, SCENERY.strokes).map((s, i) => points(s, `${at}.strokes[${i}]`, 1, SCENERY.strokePoints)),
         r: num(p.r, `${at}.r`, ...PATCH.r), soft: num(p.soft, `${at}.soft`, 0, 1), density: k === 'bar' ? 1 : num(p.density, `${at}.density`, k === 'grass' ? 0.1 : PATCH.rockDensity[0], PATCH[`${k}Density`][1]), size: k === 'bar' ? 1 : num(p.size, `${at}.size`, PATCH[`${k}Size`][0], PATCH[`${k}Size`][1]),
         wide: num(p.wide ?? (typeof p.thick === 'number' ? Math.min(0.2, (p.thick * 7) / 3) : 0.07), `${at}.wide`, ...PATCH.wide), vary: num(p.vary, `${at}.vary`, 0, 1), color: hex(p.color, `${at}.color`), color2: hex(p.color2, `${at}.color2`), sway: num(p.sway ?? 0, `${at}.sway`, 0, 1),
         swirl: num(p.swirl ?? MAP.swirl, `${at}.swirl`, 0, 1), spot: num(p.spot ?? MAP.spot, `${at}.spot`, ...PATCH.spot), shift: num(p.shift ?? MAP.shift, `${at}.shift`, ...PATCH.shift),

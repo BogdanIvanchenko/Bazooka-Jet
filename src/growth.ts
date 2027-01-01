@@ -28,12 +28,13 @@ const mix = (a: string, b: string, t: number, shade: number) => ca.set(a).lerp(c
 const lerp = (a: P3, b: P3, t: number): P3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const OFF = 512, key = (x: number, y: number, z: number) => x + OFF + 1024 * (z + OFF) + 1048576 * (y + 64);
 
-/** What tells the kinds apart, but for palms. Angles in radians. */
+/** What tells the kinds with branches that fork apart. Angles in radians. */
 const GROWTH = {
   /** limbs: how many; per: branches on a metre of them; thick: of the limbs, of the trunk; crook: how they zigzag; leaves: how many, and how far from the twig, metres */
   oak: { limbs: [5, 14], per: 2.2, open: 0.85, thick: 0.4, crook: 0.95, leaves: 3.2, reach: 0.34, top: 0.72, thin: 0.42 },
   sakura: { limbs: [5, 12], per: 2.5, open: 0.8, thick: 0.5, crook: 0.75, leaves: 4, reach: 0.32, top: 0.6, thin: 0.5 },
   birch: { limbs: [9, 24], per: 2.4, open: 0.65, thick: 0.3, crook: 0.4, leaves: 2.4, reach: 0.26, top: 0.97, thin: 0.2 },
+  umbrella: { limbs: [3, 15], per: 2.6, open: 0.85, thick: 0.34, crook: 0.6, leaves: 3.1, reach: 0.22, top: 0.25, thin: 0.5 },
   pine: { limbs: [18, 80], per: 3.2, open: 0.95, thick: 0.17, crook: 0.18, leaves: 2.5, reach: 0.17, top: 0.985, thin: 0.12 },
 } as const;
 
@@ -156,7 +157,80 @@ export function treeShape(t: TreeLook): TreeShape {
     return dense(cells, v);
   }
 
-  const kind = t.type, broad = kind === 'oak' || kind === 'sakura', g = GROWTH[kind], twigs: P3[][] = [], most = t.h - v;
+  if (t.type === 'silvergrass') {
+    // rings of blades: those in the middle stand, those outside arch over and hang
+    const n = t.leaves ? Math.round((40 + 420 * t.leaves) * Math.min(1, 0.5 + t.trunk / 2)) : 0, rings = t.forks, foot = t.trunk / 2;
+    for (let q = 0; q < n; q++) {
+      const u = rings > 1 ? ((q % rings) + roll()) / rings : roll(), a = q * 2.4 + 0.9 * roll(), dry = roll() < 0.3 * t.branches;
+      const from = foot * Math.sqrt(u) * (0.7 + 0.3 * roll()), to = Math.max(from, half * (0.05 + 0.95 * u) * (0.7 + 0.3 * roll())), top = (t.h - v) * (1 - 0.38 * u * u) * (0.7 + 0.3 * roll());
+      // it starts steeply, and the more it bends, the further its tip comes down again
+      const steep = 1 + Math.max(0, t.rise + 40) / 150, over = 0.8 + t.bend * (0.1 + 0.8 * u) * (0.3 + roll()) + (dry ? 0.4 : 0), peak = Math.sin(Math.min(1, over) * Math.PI / 2), side = (roll() - 0.5) * 0.5 * to;
+      const at = (s: number): P3 => {
+        const r = from + (to - from) * s ** steep, [x, z] = round(a, r), [sx, sz] = round(a + Math.PI / 2, side * s * s);
+        return [x + sx, (top * Math.sin((s * over * Math.PI) / 2)) / peak, z + sz];
+      };
+      const tint = 0.35 * roll(), steps = Math.max(6, Math.ceil(top / 0.14));
+      const green = (i: number, j: number, k: number) => {
+        const y = Math.max(0, ((j + 0.5) * v) / t.h), low = Math.min(1, Math.max(0, (t.bare + 0.12 - y) / 0.24));
+        if (dry) return mix(t.leaf2, '#cdbd86', 0.5 + 0.5 * hash3(q, 1, 1, 9), 0.7 + 0.3 * y);
+        if (hash3(i, j, k, 6) < low) return mix(t.bark, t.bark2, 0.25 * hash3(q, 2, 2, 9) + 0.9 * y / Math.max(0.1, t.bare), 0.65 + 0.35 * hash3(q, 3, 3, 9));
+        return leaf(1.6 * tint + 0.5 * y, (0.5 + 0.5 * y) * (0.72 + 0.4 * hash3(q, 3, 3, 9)), q, j >> 2, 0);
+      };
+      const [fx, fz] = round(a, from);
+      line([fx, -ROOT, fz], at(0), (_u, i, j, k) => green(i, j, k));
+      for (let s = 0; s < steps; s++) line(at(s / steps), at((s + 1) / steps), (_u, i, j, k) => green(i, j, k));
+    }
+    // what is left of it without any blades
+    if (!n) for (let q = 0; q < 30; q++) {
+      const [x, z] = round(q * 2.4, foot * Math.sqrt(q / 30));
+      line([x, -ROOT, z], [x, 0.08 + 0.12 * roll(), z], (_u, i, j, k) => mix(t.bark, t.bark2, hash3(i, j, k, 3), 0.8));
+    }
+    return dense(cells, v);
+  }
+  if (t.type === 'evergreen') {
+    const fork = 2 + Math.round(2 * t.branches), each = Array.from({ length: t.forks }, (_, i) => fork ** i).reduce((a, b) => a + b); // with all that grow on it
+    const shoots = Math.round(Math.min(1100 / each, (14 + 60 * t.branches) * Math.min(2.5, Math.max(0.5, half * half + 0.3 * t.h)))), needles: { p: P3; d: P3; s: number; tint: number }[] = [];
+    /** A shoot that curves upwards; needles come later, so that they don't hide the wood. */
+    const shoot = (from: P3, to: P3, level: number) => {
+      const long = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]), n = Math.max(3, Math.ceil(long / (2.5 * v))), tint = 0.25 * roll(), off: P3 = [0, 1, 2].map(() => (roll() - 0.5) * 0.5 * t.bend * long) as P3;
+      const at = (s: number): P3 => {
+        const w = Math.sin(Math.PI * s), p = lerp(from, to, s);
+        return [p[0] + off[0] * w, Math.max(0.5 * v, p[1] + 0.4 * off[1] * w - 0.12 * long * w), p[2] + off[2] * w];
+      };
+      for (let i = 0; i < n; i++) {
+        const a = at(i / n), b = at((i + 1) / n), s = (i + 0.5) / n, l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
+        line(a, b, (_u, x, y, z) => (t.leaves && s > (level > 1 ? 0.35 : 0.6) ? leaf(0.3 + 0.7 * s, 0.9, x, y, z) : mix(t.bark, t.bark2, 0.5 * s + 0.5 * hash3(x, y, z, 3), 0.8)));
+        if (level > 1 || s > 0.25) needles.push({ p: lerp(a, b, 0.5), d: [(b[0] - a[0]) / l, (b[1] - a[1]) / l, (b[2] - a[2]) / l], s: level > 1 || s > 0.5 ? s : 0.3 * s, tint });
+      }
+      if (level < t.forks) for (let c = 0; c < fork; c++) {
+        const s = 0.35 + (0.5 * (c + roll())) / fork, p = at(s), a = Math.atan2(to[2] - from[2], to[0] - from[0]) + (c & 1 ? 1 : -1) * (0.5 + 0.6 * roll()), r = long * (0.4 - 0.2 * s) * (0.7 + 0.5 * roll());
+        shoot(p, [p[0] + Math.cos(a) * r * 0.8, Math.min(most, p[1] + r * (0.35 + 0.6 * roll())), p[2] + Math.sin(a) * r * 0.8], level + 1);
+      }
+    };
+    const most = t.h - v, low = Math.sin(rise);
+    for (let q = 0; q < shoots; q++) {
+      // evenly over a dome; a few stick out of it
+      const up = Math.min(1, low + (1 - low) * ((q + roll()) / shoots) ** 1.15), flat = Math.sqrt(Math.max(0, 1 - up * up)), tall = 0.66 + 0.12 * roll(), [x, z] = round(q * 2.4 + 0.5 * roll(), half * flat * (0.76 + 0.16 * roll()));
+      const [fx, fz] = round(q * 2.4, t.trunk * 0.5 * roll());
+      const end: P3 = [x, Math.max(t.bare * t.h * 0.5 + 2 * v, most * tall * Math.max(0.1, up ** 0.7)), z], tip = t.h * (roll() < 0.35 ? 0.22 + 0.12 * roll() : 0.12);
+      shoot([fx, t.h * 0.12 * roll(), fz], end, 1);
+      // its young tip stands up
+      shoot(end, [x * (1 + (0.5 * tip) / half), Math.min(most, end[1] + tip), z * (1 + (0.5 * tip) / half)], 4);
+    }
+    if (t.leaves) for (const { p, d, s, tint } of needles) {
+      if (p[1] < t.bare * t.h) continue;
+      const out = Math.min(1, Math.hypot(p[0] / half, p[1] / t.h, p[2] / half)), many = Math.floor(Math.min(8 * t.leaves, 15000 / needles.length) + roll()), long = (1.5 + 1.5 * roll()) * Math.max(v, 0.035) * (1.25 - 0.75 * s);
+      for (let c = 0; c < many; c++) {
+        // all around the shoot, slanted towards its tip
+        const w = new THREE.Vector3(roll() - 0.5, roll() - 0.5, roll() - 0.5).cross(new THREE.Vector3(...d)).normalize(), e: P3 = [p[0] + (w.x + 0.75 * d[0]) * long, Math.min(most, Math.max(0.5 * v, p[1] + (w.y + 0.75 * d[1]) * long)), p[2] + (w.z + 0.75 * d[2]) * long];
+        line(p, e, (u, i, j, k) => leaf(tint + 0.55 * s * out + 0.25 * u, 0.4 + 0.45 * out * out + 0.2 * u, i, j, k));
+      }
+    }
+    stand(t.h * 0.55, 0.4);
+    return dense(cells, v);
+  }
+
+  const kind = t.type, umbrella = kind === 'umbrella', broad = kind === 'oak' || kind === 'sakura' || umbrella, g = GROWTH[kind], twigs: P3[][] = [], most = t.h - v;
   /** A branch with all that grows on it. */
   const branch = (from: P3, way: THREE.Vector3, len: number, r: number, level: number) => {
     const n = Math.max(2, Math.ceil(len / (3 * v))), roof = most - 0.16 * crown * roll(), d = way.clone(), pts: P3[] = [from], ways = [d.clone()], own: P3[] = [], crook = (g.crook * (0.4 + 1.2 * t.bend)) / Math.sqrt(n);
@@ -164,13 +238,13 @@ export function treeShape(t: TreeLook): TreeShape {
       const s = i / n, a = pts[i];
       d.x += crook * (roll() - 0.5) * 2;
       d.z += crook * (roll() - 0.5) * 2;
-      d.y += crook * (roll() - 0.5) * 1.4 + (kind === 'oak' ? 0.3 : kind === 'sakura' ? (level > 1 ? -0.7 : 0.1) : kind === 'pine' ? (level > 1 ? -0.3 : s < 0.6 ? -0.45 : 0.9) : level > 1 ? -1.9 : -0.35) / n;
+      d.y += crook * (roll() - 0.5) * 1.4 + (kind === 'oak' ? 0.3 : umbrella ? (level > 1 ? 0.1 : 0.5) : kind === 'sakura' ? (level > 1 ? -0.7 : 0.1) : kind === 'pine' ? (level > 1 ? -0.3 : s < 0.6 ? -0.45 : 0.9) : level > 1 ? -1.9 : -0.35) / n;
       d.normalize();
       const b: P3 = [a[0] + (d.x * len) / n, a[1] + ((d.y * len) / n) * (d.y > 0 ? Math.min(1, Math.max(0, roof - a[1]) / (0.1 * crown)) : 1), a[2] + (d.z * len) / n], ra = r * (1 - 0.8 * s), rb = r * (1 - 0.8 * (s + 1 / n));
       if (ra > 0.7 * v) wood(a, b, ra, rb, true);
       const bare = level < t.forks && s < 0.55;
       line(a, b, (_u, x, y, z) => {
-        if (!bare && (level > 1 || s > 0.3)) own.push([x, y, z]);
+        if (!bare && (level > 1 || s > 0.3) && (!umbrella || (y + 0.5) * v > low)) own.push([x, y, z]);
         return ra > 0.7 * v ? bark((x + 0.5) * v, (y + 0.5) * v, (z + 0.5) * v, a, x, y, z) : twigWood(x, y, z);
       });
       pts.push(b);
@@ -180,17 +254,23 @@ export function treeShape(t: TreeLook): TreeShape {
     if (level >= t.forks || len < 4 * v) return;
     const count = Math.max(2, Math.round(Math.min(len, 3) * g.per * (0.45 + 1.1 * t.branches) * (level > 1 ? 0.9 : 1)));
     for (let c = 0; c < count; c++) {
-      const s = 0.22 + (0.74 * (c + roll())) / count, i = Math.min(n - 1, Math.floor(s * n)), w = ways[i + 1], turn = kind === 'pine' ? (c & 1 ? 1 : -1) * Math.PI / 2 + 0.3 * (roll() - 0.5) : c * 2.4 + roll();
+      const s = (umbrella && level === 1 ? 0.45 : 0.22) + ((umbrella && level === 1 ? 0.51 : 0.74) * (c + roll())) / count, i = Math.min(n - 1, Math.floor(s * n)), w = ways[i + 1], turn = kind === 'pine' ? (c & 1 ? 1 : -1) * Math.PI / 2 + 0.3 * (roll() - 0.5) : c * 2.4 + roll();
       // sideways from this branch; those of a pine lie in one plane
       const flat = new THREE.Vector3().crossVectors(w, UP);
       if (flat.lengthSq() < 0.01) flat.set(1, 0, 0);
       const out = flat.normalize().applyAxisAngle(w, kind === 'pine' ? (turn > 0 ? 0 : Math.PI) + 0.25 * (roll() - 0.5) : turn), open = g.open * (0.8 + 0.4 * roll());
-      const dir = w.clone().multiplyScalar(Math.cos(open)).addScaledVector(out, Math.sin(open)).normalize();
-      branch(lerp(pts[i], pts[i + 1], s * n - i), dir, len * (0.62 - 0.36 * s) * (0.8 + 0.4 * roll()), r * (1 - 0.75 * s) * 0.6, level + 1);
+      const dir = w.clone().multiplyScalar(Math.cos(open)).addScaledVector(out, Math.sin(open)).normalize(), at = lerp(pts[i], pts[i + 1], s * n - i);
+      if (umbrella && at[1] < low + 0.15 * crown) dir.setY(Math.abs(dir.y) + 0.6).normalize(); // none hang out of the crown, bare
+      branch(at, dir, len * (0.62 - 0.36 * s) * (0.8 + 0.4 * roll()), r * (1 - 0.75 * s) * 0.6, level + 1);
     }
   };
   const [few, many] = g.limbs, size = Math.min(1.4, Math.max(0.6, crown / 5)), n = Math.max(3, Math.round((few + (many - few) * t.branches) * (broad ? 1 : size)));
-  for (let q = 0; q < n; q++) {
+  if (umbrella) for (let q = 0; q < n; q++) {
+    // stems from the foot up into the crown, those outside lean more
+    const s = Math.sqrt((q + 0.5 + 0.4 * roll()) / n), from = stem((0.06 + 0.16 * roll()) * low + 0.5 * t.trunk), wide = Math.cos(rise) * 1.4, [x, z] = round(q * 2.4 + 0.5 * roll(), half * Math.min(0.88, wide * s));
+    const way = new THREE.Vector3(x, low + crown * (0.75 - 0.5 * s * s) - from[1], z), len = way.length();
+    branch(from, way.normalize(), Math.max(2 * v, len), t.trunk * g.thick * (0.8 + 0.3 * roll()), 1);
+  } else for (let q = 0; q < n; q++) {
     const s = (q + 0.5 * roll()) / n, y = low + crown * (kind === 'oak' ? 0.68 * s : kind === 'sakura' ? 0.5 * s : 0.95 * s), high = Math.min(1, Math.max(0, (y - low) / crown));
     // the higher, the steeper
     const up = broad ? rise + (1.35 - rise) * s ** 1.7 : kind === 'birch' ? rise + (1.3 - rise) * high ** 2.2 : rise + (0.8 - rise) * high ** 4, el = Math.max(-1.2, Math.min(1.5, up + 0.25 * (roll() - 0.5)));

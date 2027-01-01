@@ -8,7 +8,11 @@ import { JOLT, JOLTS } from './jolt';
 export * from './growth';
 
 export const TREE_TYPES = ['oak', 'pine', 'birch', 'sakura', 'palm'] as const;
-export type TreeType = (typeof TREE_TYPES)[number];
+/** Bushes are trees too: they grow, move and break like them. */
+export const BUSH_TYPES = ['silvergrass', 'evergreen', 'umbrella'] as const;
+export const PLANT_TYPES = [...TREE_TYPES, ...BUSH_TYPES] as const;
+export type TreeType = (typeof PLANT_TYPES)[number];
+export const isBush = (t: TreeType) => (BUSH_TYPES as readonly string[]).includes(t);
 /** How a tree looks. The same settings always give the same tree. */
 export interface TreeLook {
   type: TreeType;
@@ -40,9 +44,15 @@ export interface TreeDef extends TreeLook {
   y?: number;
 }
 
-export const TREE = { h: [1, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], forks: [1, 4], rise: [-40, 75], fallRate: [0.5, 20], fallSize: [0.03, 0.4], most: 300, seeds: 999, voxels: [0.0625, 0.08, 0.1, 0.125, 0.167, 0.25] } as const;
-export const TREE_NAMES: Record<TreeType, string> = { oak: 'Oak', pine: 'Pine', birch: 'Birch', sakura: 'Sakura', palm: 'Palm' };
+export const TREE = { h: [0.4, 14], w: [0.5, 12], trunk: [0.1, 1.5], bare: [0, 0.9], forks: [1, 4], rise: [-40, 75], fallRate: [0.5, 20], fallSize: [0.03, 0.4], most: 300, seeds: 999, voxels: [0.04, 0.05, 0.0625, 0.08, 0.1, 0.125, 0.167, 0.25] } as const;
+export const TREE_NAMES: Record<TreeType, string> = { oak: 'Oak', pine: 'Pine', birch: 'Birch', sakura: 'Sakura', palm: 'Palm', silvergrass: 'Silvergrass', evergreen: 'Evergreen bush', umbrella: 'Umbrella bush' };
 const START: Record<TreeType, Omit<TreeLook, 'type' | 'seed' | 'turn'>> = {
+  // green stalks that stand close together and arch outwards; its trunk is the clump on the ground
+  silvergrass: { h: 1.8, w: 3.2, trunk: 0.9, bare: 0.3, leaves: 0.6, branches: 0.15, forks: 3, rise: 50, bend: 0.5, sway: 0.7, voxel: 0.04, leaf: '#3f6b22', leaf2: '#93bd4a', bark: '#24402a', bark2: '#5d8047', falls: false, fallRate: 1, fallSize: 0.12 },
+  // a low dome of shoots full of needles
+  evergreen: { h: 1.3, w: 2.2, trunk: 0.14, bare: 0.05, leaves: 0.65, branches: 0.5, forks: 2, rise: 15, bend: 0.4, sway: 0.25, voxel: 0.04, leaf: '#1d4a20', leaf2: '#6fa838', bark: '#4a3a2c', bark2: '#80623c', falls: false, fallRate: 1, fallSize: 0.05 },
+  // many crooked stems from one foot, and a wide crown on top
+  umbrella: { h: 3.4, w: 4.4, trunk: 0.24, bare: 0.42, leaves: 0.6, branches: 0.5, forks: 3, rise: 50, bend: 0.5, sway: 0.5, voxel: 0.0625, leaf: '#2a4c1c', leaf2: '#7ba548', bark: '#5d4c3e', bark2: '#a08a74', falls: false, fallRate: 2, fallSize: 0.1 },
   oak: { h: 6, w: 5.6, trunk: 0.5, bare: 0.28, leaves: 0.6, branches: 0.5, forks: 3, rise: 25, bend: 0.4, sway: 0.5, voxel: 0.1, leaf: '#2b3b1a', leaf2: '#66743a', bark: '#3b3027', bark2: '#6a5a49', falls: false, fallRate: 3, fallSize: 0.16 },
   pine: { h: 7.5, w: 3.6, trunk: 0.3, bare: 0.14, leaves: 0.6, branches: 0.5, forks: 2, rise: -8, bend: 0.08, sway: 0.4, voxel: 0.1, leaf: '#22392a', leaf2: '#587a52', bark: '#3f2f26', bark2: '#74573f', falls: false, fallRate: 3, fallSize: 0.1 },
   birch: { h: 7, w: 3.4, trunk: 0.2, bare: 0.3, leaves: 0.5, branches: 0.5, forks: 3, rise: 45, bend: 0.3, sway: 0.7, voxel: 0.1, leaf: '#4b6326', leaf2: '#98a14a', bark: '#d8d4ca', bark2: '#2b2826', falls: false, fallRate: 3, fallSize: 0.13 },
