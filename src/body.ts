@@ -164,6 +164,41 @@ export const bodyGeometry = once(() => {
   return g;
 });
 
+/** Warning tape around the body of an enemy: one yellow and one black stripe together, metres, and its colours. */
+const TAPE = { stripe: 0.132, yellow: 0xffc800, black: 0x0d0d0f, cloth: 0x7c818a };
+/** Where it is wrapped: from which height to which, on the trunk and head. */
+const WRAPS = [[0.9, 1.0], [1.14, 1.36], [1.62, 1.72]];
+/** The same on the limbs: how far from the joint, as shares of the bone. */
+const LIMB_WRAPS = [['armL', 'foreL', 0.3, 0.75], ['armR', 'foreR', 0.3, 0.75], ['foreL', HAND_L, 0.25, 0.75], ['foreR', HAND_R, 0.25, 0.75], ['thighL', 'shinL', 0.42, 0.75], ['thighR', 'shinR', 0.42, 0.75], ['shinL', 'footL', 0.3, 0.62], ['shinR', 'footR', 0.3, 0.62]] as const;
+/** The colour of a voxel of an enemy: the tape runs around in slanted stripes, a whole number of them, so that no seam shows. */
+function taped(x: number, y: number, z: number): number {
+  const stripes = (turn: number, up: number, girth: number) => {
+    const u = (turn / (2 * Math.PI)) * Math.max(1, Math.round(girth / TAPE.stripe)) + up / TAPE.stripe;
+    return u - Math.floor(u) < 0.5 ? TAPE.yellow : TAPE.black;
+  };
+  const p = new THREE.Vector3(x, y, z), arm = Math.abs(x) > 0.17 && y > 0.8 && y < 1.44;
+  for (const [a, b, from, to] of LIMB_WRAPS) {
+    if (Math.sign(x) !== Math.sign(REST[a][0]) || arm !== /arm|fore/.test(a)) continue;
+    const o = at(a), way = (typeof b === 'string' ? at(b) : new THREE.Vector3(...b)).sub(o), long = way.length(), k = p.clone().sub(o).dot(way) / long ** 2;
+    if (k < from || k > to) continue;
+    const off = p.clone().sub(o).addScaledVector(way, -k);
+    return stripes(Math.atan2(off.z, off.x), k * long, /thigh/.test(a) ? 0.52 : /shin/.test(a) ? 0.4 : 0.27);
+  }
+  if (!arm && WRAPS.some(([lo, hi]) => y > lo && y < hi)) return stripes(Math.atan2(z, x), y, y > 1.5 ? 0.53 : 0.92);
+  return TAPE.cloth;
+}
+/** The same body with yellow and black tape around it, for enemies. */
+export const tapedGeometry = once(() => {
+  const body = bodyGeometry(), g = body.clone(), p = g.getAttribute('position'), n = g.getAttribute('normal'), c = g.getAttribute('color'), own = new THREE.Color(), v = VOXEL / 2;
+  for (const k of ['position', 'normal', 'skinIndex', 'skinWeight']) g.setAttribute(k, body.getAttribute(k));
+  for (let i = 0; i < p.count; i += 4) { // face by face: the middle of its voxel is right behind it
+    const mid = [0, 1, 2].map((a) => (p.getComponent(i, a) + p.getComponent(i + 2, a)) / 2 - n.getComponent(i, a) * v);
+    own.setHex(taped(mid[0], mid[1], mid[2]));
+    for (let k = i; k < i + 4; k++) c.setXYZ(k, c.getX(k) * own.r, c.getY(k) * own.g, c.getZ(k) * own.b);
+  }
+  return g;
+});
+
 /** What the roles wear, fitted to the body: where the middle of a bone is 0, 0, 0. */
 const worn = (bone: BoneName, lo: P3, hi: P3, inside: (x: number, y: number, z: number) => boolean) => once(() => cut(lo, hi, VOXEL, inside).translate(...(REST[bone].map((v) => -v) as P3)));
 const SHELL = 0.034;

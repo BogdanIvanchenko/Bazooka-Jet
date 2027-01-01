@@ -50,23 +50,26 @@ const inside = (a: THREE.Box3, b: THREE.Box3) =>
 type Airy = LightItem | FireItem | SpringItem | LadderItem | ZoneItem;
 const airy = (i: Item): i is Airy => i.kind === 'light' || i.kind === 'fire' || i.kind === 'spring' || i.kind === 'ladder' || i.kind === 'zone';
 
+/** Someone stands there when the level starts. */
+const person = (i: Item) => i.kind === 'spawn' || i.kind === 'enemy';
+
 /** Why two items can't stay where they are, or null. Walls may cross each other to form corners. */
 export function conflict(a: Prop, b: Prop, ba: THREE.Box3, bb: THREE.Box3, name: (i: Prop) => string = itemName): string | null {
   if (airy(a) || airy(b) || !overlap(ba, bb)) return null;
   // one in a tunnel, one on the hill above
   if ((a.y !== undefined || b.y !== undefined) && (ba.max.y <= bb.min.y + EPS || bb.max.y <= ba.min.y + EPS)) return null;
   if (a.kind === 'wall' && b.kind === 'wall') return inside(ba, bb) || inside(bb, ba) ? 'A wall is hidden inside another wall' : null;
-  if (a.kind === 'spawn' && b.kind === 'spawn') return 'Two player spawns overlap';
+  if (person(a) && person(b)) return a.kind === 'spawn' && b.kind === 'spawn' ? 'Two player spawns overlap' : `${name(a)} overlaps ${name(b).toLowerCase()}`;
   if (a.kind === 'house' || b.kind === 'house') { // other things can stand in it
     const o = a.kind === 'house' ? b : a;
     if (o.kind !== 'house' && o.kind !== 'vehicle' && o.kind !== 'tree') return null;
   }
   if (a.kind === 'craft' || b.kind === 'craft') { // these can be put together with anything, also on top of each other
-    if (a.kind !== 'spawn' && b.kind !== 'spawn') return null;
+    if (!person(a) && !person(b)) return null;
     if ((a.kind === 'craft' && library.get(a.model)?.pass) || (b.kind === 'craft' && library.get(b.model)?.pass) || ba.min.y >= bb.max.y - EPS || bb.min.y >= ba.max.y - EPS) return null;
   }
-  if (a.kind === 'spawn' || b.kind === 'spawn') {
-    const [s, o] = a.kind === 'spawn' ? [a, b] : [b, a];
+  if (person(a) || person(b)) {
+    const [s, o] = person(a) ? [a, b] : [b, a];
     if (o.kind === 'wall' && o.h <= STEP) return null; // low enough to stand on
     return `${name(s)} is blocked by ${name(o).toLowerCase()}`;
   }
@@ -88,14 +91,14 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
   // spawns are numbered like the labels in the 3D view
   const name = (i: Prop) => (i.kind === 'spawn' ? `Player spawn ${spawns.indexOf(i) + 1}` : itemName(i));
   if (!spawns.length) issues.push({ text: 'No player spawn: players will start in the centre', ids: [] });
-  if (!targets.length && !rules.some((r) => r.acts.some((a) => a.type === 'finish'))) issues.push({ text: 'No targets: the level can’t be completed', ids: [] });
+  if (!targets.length && !items.some((i) => i.kind === 'enemy') && !rules.some((r) => r.acts.some((a) => a.type === 'finish'))) issues.push({ text: 'No targets and no enemies: the level can’t be completed', ids: [] });
   items.forEach((a, i) => {
     if (inTunnel[i]) {
       if (a.kind !== 'wall' && !fits(terrain, boxes[i])) issues.push({ text: `${name(a)} doesn’t fit in the tunnel`, ids: [a.id] });
     } else if (a.kind === 'house') {
       if (houseSpot(a, terrain).rough > HOUSE.deep) issues.push({ text: `${name(a)} stands on ground that is too steep`, ids: [a.id] });
       const { piece } = placeHouse(a, 0, terrain), y = piece.origin.y + (piece.level + 1) * piece.cell.y;
-      for (const s of spawns) if (piece.blocksCircle(s.x, s.z, PLAYER_RADIUS, y + STEP, y + BODY)) issues.push({ text: `${name(s)} is blocked by ${name(a).toLowerCase()}`, ids: [s.id, a.id] });
+      for (const s of items.filter(person)) if (piece.blocksCircle(s.x, s.z, PLAYER_RADIUS, y + STEP, y + BODY)) issues.push({ text: `${name(s)} is blocked by ${name(a).toLowerCase()}`, ids: [s.id, a.id] });
     } else if ((a.kind === 'target' || a.kind === 'vehicle' || (a.kind === 'craft' && !a.up)) && !terrain.flat) {
       const b = boxes[i];
       const [lo, hi] = terrain.range(b.min.x, b.max.x, b.min.z, b.max.z);
@@ -115,10 +118,11 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
     else if (l.kind === 'light' && terrain.solid(b.getCenter(new THREE.Vector3()))) issues.push({ text: `${itemName(l)} is inside the ground`, ids: [l.id] });
   }
 
-  for (const s of spawns) if (keepOut?.at(s.x, s.z)) issues.push({ text: `${name(s)} is in an out of reach zone`, ids: [s.id] });
+  const people = items.filter(person);
+  for (const s of people) if (keepOut?.at(s.x, s.z)) issues.push({ text: `${name(s)} is in an out of reach zone`, ids: [s.id] });
 
   const deepest = water ? water.level - DEEP : -Infinity; // players don't get lower than this
-  for (const s of spawns) if (water && !water.swim && terrain.floorOf(s) < deepest) issues.push({ text: `${name(s)} is in deep water`, ids: [s.id] });
+  for (const s of people) if (water && !water.swim && terrain.floorOf(s) < deepest) issues.push({ text: `${name(s)} is in deep water`, ids: [s.id] });
 
   // Reachability: flood fill from the first spawn over a height map of ground and walls.
   // Targets are ignored because players can destroy them.
@@ -151,7 +155,7 @@ export function checkLevel(arena: number, all: Item[], terrain: Terrain, water: 
         wall[ix + n * iz] = 1;
       }
     }
-    for (const s of spawns) if (l.points.some((q) => Math.hypot(q[0] - s.x, q[1] - s.z) < reach)) issues.push({ text: `${name(s)} is blocked by a drawn wall`, ids: [s.id] });
+    for (const s of people) if (l.points.some((q) => Math.hypot(q[0] - s.x, q[1] - s.z) < reach)) issues.push({ text: `${name(s)} is blocked by a drawn wall`, ids: [s.id] });
   }
   const tunnels = tunnelFloors(terrain, n, pos, items.flatMap((w, k) => (w.kind === 'wall' && !w.door ? [boxes[k]] : [])));
   const m = Math.ceil(0.5 / CELL); // players are kept 0.5 m away from the outer walls

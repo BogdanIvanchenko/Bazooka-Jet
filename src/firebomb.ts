@@ -84,7 +84,8 @@ const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 /** Where a throw comes down with something of its speed left: what broke it, and how fast it was. */
 export interface Burst { id: string; kind: BombKind; p: THREE.Vector3; n: THREE.Vector3; v: THREE.Vector3 }
 
-interface Flight { kind: BombKind; pos: THREE.Vector3; vel: THREE.Vector3; t: number; still: number; hit: number }
+/** `panes`: where it went through glass in this step, and has to break it. */
+interface Flight { panes?: THREE.Vector3[]; kind: BombKind; pos: THREE.Vector3; vel: THREE.Vector3; t: number; still: number; hit: number }
 /** One step of a throw. True when it bursts; then `n` is the surface it is at. */
 function fly(level: Level, f: Flight, n: THREE.Vector3): boolean {
   const c = bombConfig(f.kind);
@@ -96,7 +97,7 @@ function fly(level: Level, f: Flight, n: THREE.Vector3): boolean {
   const long = way.length();
   if (long > 1e-6) {
     way.divideScalar(long);
-    const h = strike(level, f.pos, way, long + ROUND);
+    const h = level.pastGlass(f.pos, way, long + ROUND, (o, max) => strike(level, o, way, max), f.panes);
     if (!h) f.pos.addScaledVector(way, long);
     else {
       f.pos.addScaledVector(way, Math.max(0, h.t - ROUND)).addScaledVector(h.n, 0.004);
@@ -158,6 +159,8 @@ export class Firebombs {
   private readonly color = new THREE.Color();
   /** One's own throw bursts: everyone has to know. */
   onBurst: (b: Burst) => void = () => {};
+  /** One's own throw goes through a window there, with that speed. */
+  onGlass: (p: THREE.Vector3, v: THREE.Vector3) => void = () => {};
   onBounce: (kind: BombKind, p: THREE.Vector3, speed: number) => void = () => {};
   onWater: (p: THREE.Vector3, color: string, big: boolean) => void = () => {};
   /** Twice a second for one's own: what is burning, for the damage. */
@@ -278,7 +281,9 @@ export class Firebombs {
       let end = b.over > 0;
       for (let k = this.frame; k > 0 && !end; k--) {
         n.set(0, 1, 0);
+        b.panes = [];
         end = fly(this.level, b, n);
+        if (b.local) for (const p of b.panes) this.onGlass(p, b.vel);
         if (b.hit > 0.8 && !end) this.onBounce(b.kind, b.pos.clone(), b.hit);
         if (b.hit) {
           b.turns = Math.min(14, b.vel.length() / ROUND);

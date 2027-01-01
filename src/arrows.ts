@@ -88,6 +88,8 @@ export class Arrows {
   onStick: (p: THREE.Vector3) => void = () => {};
   onBoom: (id: string, p: THREE.Vector3) => void = () => {};
   onWater: (p: THREE.Vector3, dir: THREE.Vector3, color: string) => void = () => {};
+  /** After how many of the next `long` metres does it meet a character? Then it hurts it, and the arrow is gone. Infinity: none. */
+  onBody: (from: THREE.Vector3, dir: THREE.Vector3, long: number, a: { kind: ArrowKind; local: boolean; power: number }) => number = () => Infinity;
   /** Something glows behind an explosive one. */
   onSpark: (p: THREE.Vector3) => void = () => {};
 
@@ -160,7 +162,14 @@ export class Arrows {
       if (w && !a.wet) this.onWater(a.tip.clone().setY(w.top), a.vel.clone().normalize(), w.color);
       a.wet = !!w;
       if (w) a.vel.multiplyScalar(Math.exp(-3 * dt)); // it soon gets slow
-      const hit = step(this.level, a.tip, a.vel, dt);
+      const from = a.tip.clone(), hit = step(this.level, a.tip, a.vel, dt), flown = a.tip.clone().sub(from), long = flown.length();
+      const body = a.loose || long < 1e-6 ? Infinity : this.onBody(from, flown.divideScalar(long), long, a);
+      if (body < Infinity) {
+        a.tip.copy(from).addScaledVector(flown, body);
+        if (a.kind === 1 && a.local) booms.push(a);
+        a.age = Infinity;
+        continue;
+      }
       if (!a.loose && a.vel.lengthSq() > 1) a.way.copy(a.vel).normalize();
       if (a.loose) a.way.lerp(new THREE.Vector3(a.way.x, 0, a.way.z), Math.min(1, 6 * dt)).normalize(); // it comes to lie flat
       if (hit) this.land(a, hit);

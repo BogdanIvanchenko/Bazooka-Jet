@@ -15,7 +15,7 @@ import { mapRule, type RefField, type RefKind, type RuleDef } from '../rules';
 import type { EditRule } from './rulecards';
 import type { SkyDef } from '../sky';
 import { ladderBox, type LadderDef } from '../ladders';
-import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type WaterDef, type TargetDef, type TerrainDef, type WallDef } from '../leveldata';
+import { type CameraDef, LEVEL_VERSION, type AreaDef, type FireDef, type LightingDef, type SoftBoxDef, type SpringDef, type WeatherDef, type ZoneDef, type LevelData, type SpawnDef, type EnemyDef, type WaterDef, type TargetDef, type TerrainDef, type WallDef } from '../leveldata';
 
 /** One object in the editor. `id` stays the same through moves, undo and redo. */
 export type WallItem = { id: number; kind: 'wall' } & WallDef;
@@ -26,6 +26,7 @@ export type VehicleItem = { id: number; kind: 'vehicle' } & VehicleDef;
 /** A model from the library. */
 export type CraftItem = { id: number; kind: 'craft' } & CraftSpot;
 export type SpawnItem = { id: number; kind: 'spawn' } & SpawnDef;
+export type EnemyItem = { id: number; kind: 'enemy' } & EnemyDef;
 export type LightItem = { id: number; kind: 'light' } & SoftBoxDef;
 export type FireItem = { id: number; kind: 'fire' } & FireDef;
 /** A block of flowing water. */
@@ -36,7 +37,7 @@ export type ZoneItem = { id: number; kind: 'zone' } & ZoneDef;
 /** A selected part of the ground. With h = 0 and no texture it is only a selection and is never saved. */
 export type AreaItem = { id: number; kind: 'area' } & AreaDef;
 /** Things that stand on the ground. */
-export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem | SpawnItem | LightItem | FireItem | SpringItem | LadderItem | ZoneItem;
+export type Prop = WallItem | TargetItem | TreeItem | HouseItem | VehicleItem | CraftItem | SpawnItem | EnemyItem | LightItem | FireItem | SpringItem | LadderItem | ZoneItem;
 export type Item = Prop | AreaItem;
 
 /** Level settings that are not objects. */
@@ -72,6 +73,7 @@ export function itemsOf(d: LevelData): Item[] {
     ...library.adopt(d.models, d.crafts).map((c): Item => ({ id: newId(), kind: 'craft', ...c })),
     ...d.terrain.areas.map((a): Item => ({ id: newId(), kind: 'area', ...a, points: a.points.map(([x, z]) => [x, z]) })),
     ...d.spawns.map((s): Item => ({ id: newId(), kind: 'spawn', ...s })),
+    ...d.enemies.map((e): Item => ({ id: newId(), kind: 'enemy', ...e })),
     ...d.softBoxes.map((b): Item => ({ id: newId(), kind: 'light', ...b })),
     ...d.fires.map((f): Item => ({ id: newId(), kind: 'fire', ...f })),
     ...d.springs.map((s): Item => ({ id: newId(), kind: 'spring', ...s })),
@@ -118,7 +120,7 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
   const at = (i: Prop) => (i.y === undefined ? {} : { y: i.y });
   const d: LevelData = {
     version: LEVEL_VERSION, name: s.name, arena: s.arena, border: s.border, camera: s.camera, objectRes: s.objectRes,
-    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], ladders: [], zones: [], lighting: s.lighting, time: s.time, times: s.times, day: s.day,
+    terrain: { res: s.terrainRes, ...(s.ground && { ground: s.ground }), areas: areaDefs(items), ...ground }, patches, lines, designs, poles, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: craftsIn(items).map((id) => library.get(id)!), crafts: [], spawns: [], enemies: [], softBoxes: [], water: s.water, weather: s.weather, sky: s.sky, fires: [], springs: [], ladders: [], zones: [], lighting: s.lighting, time: s.time, times: s.times, day: s.day,
     rules: rules.map(({ id: _id, ...r }): RuleDef => mapRule(r, (id) => refs.get(Number(id)) ?? null)),
   };
   for (const i of items) {
@@ -137,7 +139,10 @@ export function toLevel(s: Settings, items: Item[], { patches, lines, designs, p
       const { id: _id, kind: _kind, ...def } = i;
       d.crafts.push(def);
     } else if (i.kind === 'spawn') d.spawns.push({ x: i.x, z: i.z, ...at(i) });
-    else if (i.kind === 'light') {
+    else if (i.kind === 'enemy') {
+      const { id: _id, kind: _kind, ...def } = i;
+      d.enemies.push(def);
+    } else if (i.kind === 'light') {
       const { id: _id, kind: _kind, ...def } = i;
       d.softBoxes.push(def);
     } else if (i.kind === 'fire') {
@@ -177,7 +182,7 @@ export function itemSize(i: Item): { x: number; y: number; z: number } {
     const s = modelOf(i)!;
     return { x: s.nx * s.voxel, y: s.ny * s.voxel - s.y, z: s.nz * s.voxel };
   }
-  if (i.kind === 'spawn') return { x: 0.8, y: 1.8, z: 0.8 };
+  if (i.kind === 'spawn' || i.kind === 'enemy') return { x: 0.8, y: 1.8, z: 0.8 };
   if (i.kind === 'fire') return { x: i.w, y: i.h, z: i.w };
   if (i.kind === 'spring') return { x: i.sx, y: i.h, z: i.sz };
   if (i.kind === 'ladder') return ladderBox(i).getSize(new THREE.Vector3());
@@ -231,11 +236,12 @@ export function itemBox(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
 export function itemName(i: Item): string {
   if (i.kind === 'wall') return i.door ? 'Door' : 'Wall';
   if (i.kind === 'spawn') return 'Player spawn';
+  if (i.kind === 'enemy') return 'Enemy';
   if (i.kind === 'light') return i.lantern ? 'Lantern' : 'Soft box';
   if (i.kind === 'area') return i.h > 0 ? 'Raised ground' : i.h < 0 ? 'Lowered ground' : i.tex ? 'Painted ground' : 'Selected ground';
   if (i.kind === 'fire') return 'Fire';
   if (i.kind === 'spring') return 'Water block';
-  if (i.kind === 'ladder') return i.leaning ? 'Leaning ladder' : 'Ladder';
+  if (i.kind === 'ladder') return i.look === 'rope' ? 'Rope' : i.leaning ? 'Leaning ladder' : 'Ladder';
   if (i.kind === 'zone') return i.name;
   if (i.kind === 'tree') return TREE_NAMES[i.type];
   if (i.kind === 'house') return HOUSE_NAMES[i.type];
@@ -253,6 +259,6 @@ export function turnItem(i: Item, cx: number, cz: number) {
   if (i.kind === 'wall' || i.kind === 'spring') [i.sx, i.sz] = [i.sz, i.sx];
   if (i.kind === 'area' || i.kind === 'zone') i.points = i.points.map(([x, z]) => [z, round3(-x)]);
   if (i.kind === 'light') i.turn = (i.turn + 90) % 360;
-  if (i.kind === 'tree' || i.kind === 'vehicle' || i.kind === 'craft' || i.kind === 'ladder') i.turn = (i.turn + 90) % 360;
+  if (i.kind === 'tree' || i.kind === 'vehicle' || i.kind === 'craft' || i.kind === 'ladder' || i.kind === 'enemy') i.turn = (i.turn + 90) % 360;
   if (i.kind === 'target' || i.kind === 'house') i.rot = (i.rot + 1) % 4;
 }

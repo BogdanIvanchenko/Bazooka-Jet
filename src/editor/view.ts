@@ -18,6 +18,8 @@ import { treeMat, treeShadow } from '../tree';
 import { VoxelTarget } from '../voxel';
 import { VoxelWall } from '../wall';
 import { ladderGeometry } from '../ladders';
+import { Character } from '../character';
+import { ENEMY_ARMS, type EnemyDef } from '../leveldata';
 import { library } from './library';
 import { itemBox, type Item, type Prop, type ZoneItem } from './items';
 
@@ -131,6 +133,18 @@ function seeThrough(g: THREE.Object3D) {
   });
 }
 
+/** The figures of the enemies, and with which weapon they were posed. */
+const figures = new WeakMap<THREE.Object3D, { ch: Character; weapon: string }>();
+function showEnemy(g: THREE.Group, i: EnemyDef) {
+  const f = figures.get(g)!;
+  f.ch.yaw = THREE.MathUtils.degToRad(i.turn);
+  if (f.weapon !== i.weapon) {
+    f.weapon = i.weapon;
+    f.ch.setWeapon(ENEMY_ARMS[i.weapon].slot);
+    for (let k = 0; k < 40; k++) f.ch.animate(0.05, { moving: false, air: false, sprint: false, fire: true, low: 0, slope: 0 });
+  }
+}
+
 /** Mesh for an item; call placeObject to position it. */
 export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Group {
   const g = new THREE.Group();
@@ -151,7 +165,12 @@ export function makeObject(i: Exclude<Prop, ZoneItem>, objectRes = 12): THREE.Gr
   } else if (i.kind === 'house') add(madeHouse(i, 0).geo, voxelMat);
   else if (i.kind === 'vehicle') add(madeVehicle(i).geo, voxelMat);
   else if (i.kind === 'craft') showCraft(g, library.get(i.model)!, i.turn, i.up, null);
-  else if (i.kind === 'fire') g.add(makeFireBody());
+  else if (i.kind === 'enemy') {
+    const ch = new Character(0xffffff, true);
+    figures.set(g, { ch, weapon: '' });
+    g.add(ch.root);
+    showEnemy(g, i);
+  } else if (i.kind === 'fire') g.add(makeFireBody());
   else if (i.kind === 'spring') add(boxGeo, waterMat, false); // only while it is being placed: flow.ts draws the real one
   else if (i.kind === 'ladder') {
     add(ladderGeometry(i), voxelMat);
@@ -218,6 +237,8 @@ export function placeObject(g: THREE.Group, i: Exclude<Prop, ZoneItem>, y = 0, l
   else if (i.kind === 'house' || i.kind === 'vehicle') {
     const { shape, geo } = i.kind === 'house' ? madeHouse(i, y - low) : madeVehicle(i);
     showPiece(g, shape, geo, 0, (at) => new VoxelPiece(shape.cells, shape, at, shape.voxel, {}, null));
+  } else if (i.kind === 'enemy') {
+    if (figures.has(g)) showEnemy(g, i);
   } else if (i.kind === 'fire') shapeFireBody(g.children[0], i, i.off ? 0.3 : 1);
   else if (i.kind === 'spring') {
     const m = g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;

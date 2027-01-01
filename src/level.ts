@@ -207,6 +207,7 @@ export class Level {
   updateAir(dt: number) {
     this.flow.update(dt);
     this.banks.update(dt);
+    this.ladders.update(dt);
     this.skyWait -= dt;
     if (!this.weather || !(this.skyOld || this.skyArea || this.skyFlow !== this.flow.version) || this.skyWait > 0) return;
     this.skyFlow = this.flow.version;
@@ -629,28 +630,28 @@ export class Level {
   /**
    * True if a body of height `tall` standing at height `feet` with its circle at (x,z) overlaps
    * higher ground, walls, cover or a target's voxels. Anything lower than feet + STEP is
-   * stepped over (or stood on), so jumping clears cover. `climb` is the same for ground and rocks.
+   * stepped over (or stood on), so jumping clears cover. `climb` is the same for ground and rocks. `over`: instead of STEP, for something small.
    */
-  blocked(x: number, z: number, r: number, feet = 0, tall = BODY, climb = STEP): boolean {
+  blocked(x: number, z: number, r: number, feet = 0, tall = BODY, climb = STEP, over = STEP): boolean {
     let head = feet + tall;
     if (this.terrain.hollow) head += Math.max(0, this.terrain.highest(x, z, r * 0.6, feet + climb) - feet); // stepping up needs headroom
     if (this.terrain.blocks(x, z, r, feet + climb, head)) return true;
     for (const s of this.solids)
-      if (s.height > feet + STEP && overlaps(s, x, z, r)) return true;
-    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? STEP : climb), feet + tall)) return true;
-    for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
-    for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + STEP, feet + tall)) return true;
+      if (s.height > feet + over && overlaps(s, x, z, r)) return true;
+    for (const p of this.scenery.near(x, z, r)) if (p.blocksCircle(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? over : climb), feet + tall)) return true;
+    for (const w of this.walls) if (w.blocksCircle(x, z, r, feet + over, feet + tall)) return true;
+    for (const t of this.targets) if (t.blocksCircle(x, z, r, feet + over, feet + tall)) return true;
     return false;
   }
 
-  /** Height of the highest surface under a circle that is no higher than feet + STEP, or `climb` for ground and rocks. Water carries unless it is to be the bottom (`sink`). */
-  groundAt(x: number, z: number, r: number, feet: number, climb = STEP, sink = false): number {
+  /** Height of the highest surface under a circle that is no higher than feet + STEP, or `climb` for ground and rocks. Water carries unless it is to be the bottom (`sink`). `over`: instead of STEP, for something small. */
+  groundAt(x: number, z: number, r: number, feet: number, climb = STEP, sink = false, over = STEP): number {
     let g = this.terrain.highest(x, z, r, feet + climb);
     if (g === -Infinity) g = this.terrain.under(x, z, feet); // inside a cliff: come out on top
-    for (const s of this.solids) if (s.height <= feet + STEP && s.height > g && overlaps(s, x, z, r)) g = s.height;
-    for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + STEP));
-    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? STEP : climb)));
-    for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + STEP));
+    for (const s of this.solids) if (s.height <= feet + over && s.height > g && overlaps(s, x, z, r)) g = s.height;
+    for (const w of this.walls) g = Math.max(g, w.supportUnder(x, z, r, feet + over));
+    for (const p of this.scenery.near(x, z, r)) g = Math.max(g, p.supportUnder(x, z, r, feet + (p.from.patch === undefined && p.from.road === undefined ? over : climb)));
+    for (const t of this.targets) g = Math.max(g, t.supportUnder(x, z, r, feet + over));
     if (sink) return g;
     const w = this.data.water;
     if (w?.swim && g < w.level - DEEP) g = Math.max(g, Math.min(w.level - DEEP, this.terrain.ceiling(x, z, r, g + 0.1) - BODY));
@@ -687,6 +688,32 @@ export class Level {
   tooDeep(x: number, z: number, r: number, feet: number): boolean {
     const w = this.data.water;
     return !!w && !w.swim && this.groundAt(x, z, r, feet) < w.level - DEEP - 1e-3;
+  }
+
+  /** What has glass at p that can break. */
+  private glassAt(p: THREE.Vector3) {
+    return this.scenery.near(p.x, p.z, 0.1).filter((q) => q.alive && (q as { def?: { breaks?: string } }).def?.breaks !== 'never' && q.gap(p) < 0.1 && q.glazed(p));
+  }
+  /** What is thrown goes through glass: `cast` tells what is in its way from a place on, up to so many metres. `panes` gets the places where it breaks some. */
+  pastGlass<H extends { t: number }>(o: THREE.Vector3, d: THREE.Vector3, max: number, cast: (o: THREE.Vector3, max: number) => H | null, panes?: THREE.Vector3[]): H | null {
+    const at = o.clone();
+    for (let gone = 0, last = -1; gone <= max; ) {
+      const h = cast(at, max - gone);
+      if (!h) return null;
+      const p = at.clone().addScaledVector(d, h.t + 0.005);
+      if (!this.glassAt(p).length) return { ...h, t: h.t + gone };
+      gone += h.t + 0.03;
+      if (last < 0 || gone - last > 0.15) panes?.push(p); // not for each voxel of thick glass
+      last = gone;
+      at.copy(o).addScaledVector(d, gone);
+    }
+    return null;
+  }
+  /** Breaks the glass around p, and nothing else. */
+  smash(p: THREE.Vector3, out?: RemovedVoxel[]): boolean {
+    let broke = false;
+    for (const q of this.scenery.near(p.x, p.z, 0.3)) if (q.alive && (q as { def?: { breaks?: string } }).def?.breaks !== 'never' && q.gap(p) < 0.2) broke = q.smash(p, 0.2, out) || broke;
+    return broke;
   }
 
   /** Ray vs walls and ground; returns hit distance or Infinity. */

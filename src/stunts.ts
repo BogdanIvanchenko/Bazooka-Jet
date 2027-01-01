@@ -1,10 +1,11 @@
 import { through, type Key } from './climb';
+import type { Ragdoll } from './ragdoll';
 
 /**
  * How the body moves when an explosion throws it down, and when it jumps into water.
  * `s` tells how far that is. Thrown: 0–1 through the air, 1–2 lying, 2–3 getting up. Into water: 0–1 through the air, 1–2 in it.
  */
-export interface Thrown { front: boolean; sit: number; s: number } // onto its front or its back; how much it sits against a wall instead of lying, 0–1
+export interface Thrown { front: boolean; sit: number; s: number; doll?: Ragdoll } // onto its front or its back; how much it sits against a wall instead of lying, 0–1; until it gets up, its body falls by itself
 export interface Swim { under: number; rise: number } // at the surface 0, below it 1; metres per second upwards
 export interface Dip { dive: boolean; s: number } // head first or feet first
 

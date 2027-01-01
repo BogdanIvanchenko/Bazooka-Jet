@@ -37,10 +37,12 @@ import { BEAT, Character } from './character';
 import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Ladder } from './ladders';
 import type { Pt } from './curve';
-import { BOW_SLOT, SLOT_KEYS, SPAS_SLOT, THROW_SLOT, ARCHERY, Gun, GUNS, Projectiles, GRENADE, PUFFS, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
+import { BOW_SLOT, MELEE, MELEE_SLOT, SLOT_KEYS, SPAS_SLOT, THROW_SLOT, ARCHERY, Gun, GUNS, Projectiles, GRENADE, PUFFS, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
 import { SHARP_MARK } from './motion';
 import { Harm } from './harm';
+import { Enemies, bodyHit, copied, force, type Foe, type Person } from './enemies';
+import { FALL } from './ragdoll';
 import { FIRE_HEARD, Sound, stringFrom, type Heard, type SoundKind } from './sound';
 import type { Dip, Swim, Thrown } from './stunts';
 import { Motor, MOVE } from './motor';
@@ -106,6 +108,12 @@ firebombs.onWater = (p, color, big) => {
 firebombs.onBounce = (kind, p, speed) => heard(kind === 1 ? 'chip' : 'mag', p, { loud: Math.min(1, speed / 6), size: kind === 1 ? 1.6 : 1 });
 firebombs.onBurst = ({ id, kind, p, n, v }) => {
   const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: 0, s: seed(), k: 'm', gid: id, i: kind, u: [n.x, n.y, n.z], v: [v.x, v.y, v.z], at: net.time };
+  applyImpact(m, true);
+  net.send(m);
+};
+/** What this player threw goes through a window. */
+firebombs.onGlass = (p, v) => {
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: 0, s: seed(), k: 'p', v: [v.x, v.y, v.z], w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
 };
@@ -190,6 +198,19 @@ function hearFires() {
     return { id, far, side: at.sub(me).setY(0).normalize().dot(right), loud, behind: !!w?.behind };
   }));
 }
+/** Lets the ropes be heard that someone climbs: louder the faster that is. Whoever only hangs on one makes no sound. */
+function hearRopes() {
+  const me = player.root.position, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), ropes: Parameters<Sound['ropes']>[0] = [];
+  const hear = (id: number, ch: Character) => {
+    if (ch.hauls < 0.12) return;
+    const way = ch.root.position.clone().sub(me), far = way.length();
+    if (far < 30) ropes.push({ id, far, side: far > 0.1 ? way.dot(right) / far : 0, loud: THREE.MathUtils.clamp(0.5 + 0.3 * ch.hauls, 0.5, 1.3), behind: far > 3 && acoustics.behind(ch.root.position, me) });
+  };
+  hear(-1, player);
+  for (const [id, r] of remotes) hear(id, r.ch);
+  for (const f of enemies.foes) if (f.alive) hear(1000 + f.id, f.ch);
+  sound.ropes(ropes);
+}
 function heard(kind: SoundKind, at: THREE.Vector3, more: Pick<Heard, 'size' | 'loud' | 'who' | 'wait' | 'from'> = {}) {
   const me = player.root.position, way = at.clone().sub(me), far = way.length();
   if (!sound.audible(kind, far, more.loud)) return;
@@ -237,7 +258,7 @@ const nadeWaits = [0, 0, 0];
 const nadeRest = () => (nadeKind ? bombConfig(nadeKind).cooldown : GRENADE.cooldown);
 let nadeCounter = 0;
 
-const projectiles = new Projectiles(scene, level, onBulletHit, onBulletEnd, onNadeDetonate, (p, dir, color, spec) => {
+const projectiles = new Projectiles(scene, level, (h, spec, by) => onBulletHit(h, by === 'foe' ? { damage: spec.damage, craterRadius: (spec.craterRadius * CONFIG.enemies.fight.holes) / 100 } : spec), onBulletEnd, onNadeDetonate, (p, dir, color, spec) => {
   const k = spec.small ? 0.8 : 1;
   effects.waterHit(p, dir, hexOf(color), k);
   heard('plip', p, { size: k });
@@ -251,6 +272,90 @@ arrows.onWater = (p, dir, color) => {
   effects.waterHit(p, dir, hexOf(color), 0.8);
   heard('plip', p, { size: 0.9 });
 };
+// ---------- enemies ----------
+/** What the enemies see of the players. */
+const people = (): Person[] => [
+  { at: player.root.position, low: motor.low, out: harm.dead !== null },
+  ...[...remotes.values()].map((r) => ({ at: r.ch.root.position, low: r.low, out: !!r.down && r.down.s >= 1 })),
+];
+const leads = () => !net.online || net.lead === net.id;
+const enemies: Enemies = new Enemies({
+  scene, level, people, leads,
+  send: (m) => net.send(m),
+  shot: foeShot,
+  heat: (pos, tall, h, dt) => heat(pos, tall, h, dt),
+  moved(f, dt) {
+    const p = f.at, { down } = f.motor;
+    if (leads()) landing(p, f.ch.yaw, down, null);
+    if (!f.alive) return;
+    wade(p, f.moving, dt);
+    tread(f.ch, false);
+    if (f.harm.alight) effects.alight(p, MOVE.tall[f.low], dt);
+  },
+  slope: (ch) => slopeAt(ch),
+  fresh: (ch, v) => loads(ch, v),
+}, (p) => fires.touch(p, 1) || firebombs.closest(p, 1).some((f) => f.far < 0.4));
+/** An enemy shoots: everyone sees that, and finds out for himself if it hits him. What it breaks is up to the computer that moves the enemies. */
+function foeShot(f: Foe, from: THREE.Vector3, to: THREE.Vector3) {
+  const { spec, ch } = f, way = to.clone().sub(from).normalize(), wet = !!level.waterAt(from);
+  for (let n = spec.pellets ?? 1; n > 0; n--) projectiles.fire(spec, from, to, leads(), spec.pellets ? spec.spreadDeg : 0, 0, 'foe');
+  effects.muzzle(from, way, spec.flash);
+  gunSmoke.shot(1000 + f.id, from, way, !spec.small);
+  if (spec.pellets && !wet) breath.shoot(from, way);
+  if (spec.small && !wet) effects.fireball(from, way, CONFIG.effects.smoke.ball / 100);
+  heard(BANG(spec), from, { size: spec.size, who: `e${f.id}` });
+  ch.kick = 1;
+  ch.recoil = spec.recoil;
+  if (spec.pellets) ch.rack();
+  else effects.cartridge(ch.port(), ch.yaw, f.v.x, f.v.y, !!spec.small);
+}
+const TAPES = [0xffc800, 0x121214];
+let hitShown = 0; // s that the crosshair still tells of a hit
+/** Something hits an enemy: a few voxels of its tape fly off. `points` if this player did it. */
+function hitFoe(f: Foe, at: THREE.Vector3, dir: THREE.Vector3, points = 0, burns = 0, push = force(10)) {
+  for (let i = 0; i < 7; i++) effects.chip(at.clone(), -dir.x * 2 + (Math.random() - 0.5) * 3, 1 + Math.random() * 2, -dir.z * 2 + (Math.random() - 0.5) * 3, TAPES[i % 2], 0.022 + 0.012 * Math.random());
+  if (!f.alive) return void f.shows?.push(at, dir, push);
+  if (!points) return;
+  hitShown = 0.14;
+  enemies.hurt(f, points, dir, burns);
+}
+/** An explosion that this player answers for. */
+function blastFoes(c: THREE.Vector3, r: number, damage: (d: number) => number) {
+  if (enemies.blast(c, r, damage)) hitShown = 0.14;
+}
+/** An enemy hit this player. */
+function shotAt(points: number, dir: THREE.Vector3) {
+  if (harm.dead !== null || points <= 0) return;
+  harm.hurt(points);
+  harm.flash = Math.max(harm.flash, Math.min(1, 0.45 + points / 40));
+  effects.trauma = Math.min(1, Math.max(effects.trauma, 0.2 + points / 150));
+  player.stagger(dir.x, dir.z, Math.min(0.2, points / 200));
+}
+const myHead = new THREE.Vector3();
+projectiles.onGlass = (p, v) => firebombs.onGlass(p, v);
+projectiles.bodies = (o, d, max, by, spec) => {
+  if (by !== 'foe') {
+    const h = enemies.raycast(o, d, max, 0, true);
+    return h && { t: h.t, hit: (p, dir) => hitFoe(h.foe, p, dir, by === 'me' ? spec.damage * (h.head ? CONFIG.enemies.body.head : 1) : 0, 0, force(spec.damage)) };
+  }
+  // the nearest player in its way; each one takes away his own health
+  let best: { t: number; mine: boolean } | null = null;
+  for (const ch of [player, ...[...remotes.values()].map((r) => r.ch)]) {
+    if (ch === player && harm.dead !== null) continue;
+    const h: ReturnType<typeof bodyHit> = bodyHit(o, d, best?.t ?? max, ch.root.position, ch.headAt(myHead));
+    if (h) best = { t: h.t, mine: ch === player };
+  }
+  return best && { t: best.t, hit: (p, dir) => {
+    effects.dustBurst(p, dir.clone().negate(), 4, 1.5, 0x9aa0a8, 0.04);
+    if (best!.mine) shotAt((spec.damage * CONFIG.enemies.fight.damage) / 100, dir);
+  } };
+};
+arrows.onBody = (from, dir, long, a) => {
+  const h = enemies.raycast(from, dir, long, 0, true);
+  if (!h) return Infinity;
+  hitFoe(h.foe, from.clone().addScaledVector(dir, h.t), dir, a.local && a.kind === 0 ? Math.max(1, ARCHERY[0].damage * a.power) * (h.head ? CONFIG.enemies.body.head : 1) : 0, 0, force(30));
+  return h.t;
+};
 // The graphics card needs up to a quarter of a second to get ready for a new kind of surface. That would be in the middle
 // of a fight: the first bullet, grenade, scorch mark or broken rock. So there is always one of each, too small to see.
 {
@@ -263,7 +368,7 @@ arrows.onWater = (p, dir, color) => {
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, get day() { return day; }, follow, flames, firebombs, arrows, gunSmoke, breath, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, harm, sound, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, get day() { return day; }, follow, flames, firebombs, arrows, enemies, gunSmoke, breath, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, harm, sound, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -305,6 +410,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   });
   if (m.k === 'f') return burnt(m, c, fx, removed);
   if (m.k === 'm') return splashOut(m, c, fx);
+  if (m.k === 'p') return smashed(m, c, fx, removed);
   let broke = m.k === 'x' || !!m.h?.length;
   level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
   effects.groundChanged(c, m.r * 1.2);
@@ -313,6 +419,8 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
     firebombs.blowOut(c, m.r);
   }
   if (stuff) struck(stuff, c, removed.length);
+  const melee = m.y === undefined ? undefined : GUNS[m.y]?.melee;
+  if (fx && melee !== undefined) heard(BLOWS[melee], c);
   if (fx) {
     // (that of a bullet is where it goes in, see Projectiles.dips)
     const w = m.k === 'b' ? null : level.waterAt(c.clone().setY(c.y - 0.4));
@@ -325,7 +433,8 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
       effects.voxelDebris(removed, c.clone().setY(c.y - 0.6), 10, 800);
     } else {
       const n = normal ?? UP;
-      effects.impact(c, n);
+      if (melee === undefined || stuff === 'metal') effects.impact(c, n);
+      else effects.dustBurst(c.clone().addScaledVector(n, 0.08), n, 6, 2);
       effects.voxelDebris(removed, c.clone().sub(n).setY(c.y - 0.2), 4, 24);
     }
   }
@@ -347,6 +456,18 @@ function splashOut(m: ImpactMsg, c: THREE.Vector3, fx: boolean) {
   heard('lit', c, { size: 3, loud: 1.6 });
   effects.sparkBurst(c, n, kind === 1 ? 14 : 40, kind === 1 ? 0xffa040 : 0xfff2d0);
   if (n.y > 0.7) effects.scorch(c, bombConfig(kind).splash * 0.55);
+}
+
+/** Something thrown goes through glass: the pane bursts, and its pieces fly along. */
+function smashed(m: ImpactMsg, c: THREE.Vector3, fx: boolean, removed: RemovedVoxel[]) {
+  let broke = false;
+  level.scenery.at(m.w, () => (broke = level.smash(c, fx ? removed : undefined)));
+  if (!broke) return;
+  level.touched(c, 1);
+  if (!fx) return;
+  const v = new THREE.Vector3(...(m.v ?? [0, 0, 0]));
+  heard('pane', c);
+  effects.voxelDebris(removed, c.clone().addScaledVector(v.normalize(), -0.5), 4, 90);
 }
 
 /** The rest of an impact for a flame: wood burns away, and what it touched stays on fire for a while. */
@@ -379,8 +500,10 @@ function shakePlants(p: THREE.Vector3, radius: number) {
 let rams: { ch: Character; at: THREE.Vector3; wait: number }[] = [];
 effects.onBlast = (p, radius, grenade) => {
   shakePlants(p, radius);
-  heard(grenade ? 'grenade' : 'blast', p, { size: radius / 2.2 });
-  for (const ch of [player, ...[...remotes.values()].map((r) => r.ch)]) {
+  const sunk = (level.waterAt(p)?.top ?? -Infinity) > p.y + 0.25; // not in a puddle
+  heard(!grenade ? 'blast' : sunk ? 'depthCharge' : 'grenade', p, { size: radius / 2.2 });
+  enemies.noise(p, 2);
+  for (const ch of [player, ...[...remotes.values()].map((r) => r.ch), ...enemies.foes.filter((f) => !f.gone).map((f) => f.ch)]) {
     const d = middle(ch).distanceTo(p);
     const { reach, near } = CONFIG.effects.push;
     if (d < Math.max(reach, near)) rams.push({ ch, at: p.clone(), wait: Shockwaves.arrival(d, radius) });
@@ -397,13 +520,26 @@ function updateRams(dt: number) {
     if (way.length() < 0.1) way.set(-Math.sin(r.ch.yaw), 0, -Math.cos(r.ch.yaw)); // right under it: backwards
     way.normalize();
     // too close: it is thrown off its feet
-    if (r.ch === player && far < near && motor.knock(new THREE.Vector2(way.x, way.z), new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw)), thrown, lie)) {
-      nadeAiming = nadeRelease = false;
+    const own = enemies.foes.find((f) => f.ch === r.ch), foe = leads() ? own : undefined, mine = r.ch === player ? motor : foe?.motor;
+    const body = mine ? mine.limp : own ? own.shows : [...remotes.values()].find((q) => q.ch === r.ch)?.down?.doll, dead = own ? !own.alive : r.ch === player && harm.dead !== null;
+    const much = dead ? CONFIG.effects.ragdoll.power / 100 : 1, v = Math.sqrt(0.7 * FALL * thrown) * (far < near ? 1 : 0.6 * Math.max(0, (reach - far) / Math.max(0.1, reach - near)) ** 2);
+    if (dead || (body && far >= near)) { // one that lies there already
+      if (v * much > 0.4) body?.blast(r.at, v * much);
+      return false;
+    }
+    if (mine && far < near && mine.knock(r.at, thrown, lie)) {
+      if (r.ch === player) nadeAiming = nadeRelease = false;
+      return false;
+    }
+    if (!mine && far < near) { // its own computer throws it: here it falls likewise
+      if (body) body.blast(r.at, v);
+      else r.ch.blown = { at: r.at, v, when: performance.now() };
       return false;
     }
     if (k <= 0 || !power) return false;
     r.ch.stagger(way.x, way.z, (k * sway) / 100);
     if (r.ch === player) motor.shove(way.x * k * power, way.z * k * power);
+    foe?.motor.shove(way.x * k * power, way.z * k * power);
     return false;
   });
 }
@@ -428,6 +564,7 @@ function explodeTarget(t: Bursting, fx: boolean, w = level.scenery.moment) {
   level.scenery.at(w, () => burst(t.id, c, fx, w));
 }
 function burst(id: number, c: THREE.Vector3, fx: boolean, w?: number) {
+  if (fx && leads()) enemies.blast(c, BURST.r, (d) => BURST.damage * (1 - (0.75 * d) / BURST.r));
   applyImpact({ t: 'impact', p: [c.x, c.y, c.z], r: BURST.r, s: id * 7919 + 13, k: 'x', w, ...blast(c, BURST.r, (d) => BURST.damage * (1 - (0.75 * d) / BURST.r)) }, fx);
 }
 
@@ -498,27 +635,32 @@ function inWater(pos: THREE.Vector3): '' | 'in' | 'under' {
   return headUnder ? 'under' : w ? 'in' : '';
 }
 
-/** Falls and fire take health. Without any, the player falls down, and is back at the spawn a little later. */
-function suffer(pos: THREE.Vector3, facing: THREE.Vector2, dt: number) {
-  const w = level.waterAt(pos), deep = w ? w.top - pos.y : 0, lived = harm.dead === null;
-  const ouch = motor.fell ? harm.fell(motor.fell, deep) : 0;
-  if (ouch) effects.trauma = Math.min(1, effects.trauma + 0.25 + ouch / 100);
-  const tall = MOVE.tall[motor.low], lit = fires.touch(pos, tall);
-  let hot = lit, most = lit ? CONFIG.harm.fire.damage : 0;
-  if (deep <= 0.4) for (const { kind, far } of firebombs.closest(pos, tall)) {
+/** What the flames around take from someone. Those he touches set him on fire: returns how much that hurts, HP per second, else null. */
+function heat(pos: THREE.Vector3, tall: number, h: Harm, dt: number): number | null {
+  let most = fires.touch(pos, tall) ? CONFIG.harm.fire.damage : null;
+  for (const { kind, far } of firebombs.closest(pos, tall)) {
     const { hurt, reach } = bombConfig(kind);
     if (!hurt || far >= reach) continue;
-    if (far < 0.15) [hot, most] = [true, Math.max(most, hurt)]; // it catches fire
+    if (far < 0.15) most = Math.max(most ?? 0, hurt); // it catches fire
     else {
-      harm.hurt(hurt * fireReach(far, reach) * dt);
-      harm.flash = Math.max(harm.flash, 0.5);
+      h.hurt(hurt * fireReach(far, reach) * dt);
+      h.flash = Math.max(h.flash, 0.5);
     }
   }
-  if (harm.update(dt, hot, deep > 0.4, most)) return respawn(level.spawnPoint(net.online ? net.id : 0));
+  return most;
+}
+
+/** Falls and fire take health. Without any, the player falls down, and is back at the spawn a little later. */
+function suffer(pos: THREE.Vector3, facing: THREE.Vector2, dt: number) {
+  const w = level.waterAt(pos), deep = w ? w.top - pos.y : 0;
+  const ouch = motor.fell ? harm.fell(motor.fell, deep) : 0;
+  if (ouch) effects.trauma = Math.min(1, effects.trauma + 0.25 + ouch / 100);
+  const most = deep > 0.4 ? null : heat(pos, MOVE.tall[motor.low], harm, dt);
+  if (harm.update(dt, most !== null, deep > 0.4, most ?? 0)) return respawn(level.spawnPoint(net.online ? net.id : 0));
   if (harm.alight) effects.alight(pos, MOVE.tall[motor.low], dt);
-  if (lived && harm.dead !== null) {
+  if (harm.dead !== null && !motor.out) { // whatever it was that took the last of it
     nadeAiming = nadeRelease = false;
-    motor.collapse(motor.vel.length() > 1 || Math.random() < 0.5 ? facing : facing.clone().negate(), facing);
+    motor.collapse(facing.clone().multiplyScalar(motor.vel.length() > 1 || Math.random() < 0.5 ? 1 : -1));
   }
 }
 
@@ -537,18 +679,53 @@ function doorsNear(p: THREE.Vector3, r: number): Pick<ImpactMsg, 'm'> {
 
 const seed = () => (Math.random() * 1e9) | 0;
 
-function onBulletHit(h: BulletHit, { damage, craterRadius: crater }: GunSpec) {
+/** `struck`: with this slot, not shot. */
+function onBulletHit(h: BulletHit, { damage, craterRadius: crater }: Pick<GunSpec, 'damage' | 'craterRadius'>, struck?: number) {
   const p = h.point.clone().addScaledVector(h.dir, 0.06), hurt = h.target ?? level.scenery.fragile.find((f) => f.touches(p));
-  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(hurt && { h: [[hurt.id, damage]] }), ...doorsNear(p, crater), w: level.scenery.moment };
+  const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: crater, s: seed(), k: 'b', ...(struck !== undefined && { y: struck }), ...(hurt && { h: [[hurt.id, damage]] }), ...doorsNear(p, crater), w: level.scenery.moment };
   applyImpact(m, true, h.normal);
   net.send(m);
 }
+
+/** Of what hits in a swing, seen from where it is aimed: radians up and to the side. The middle comes first. */
+const FAN = [0, 0.14, -0.14, 0.3, -0.3, 0.48, -0.48];
+/** The weapon in the hand is at the end of its swing: it hits the first thing within reach, where it is aimed or a little beside that. */
+function blow(kind: 0 | 1) {
+  const { melee } = guns[slot].spec;
+  if (melee === undefined) return;
+  const c = CONFIG.weapons[MELEE[melee]], o = player.root.position.clone(), aside = kind === 1 && (melee === 0 || melee === 3);
+  o.y += [1.25, 0.8, 0.3][motor.low];
+  const way = (player.target ?? aim).clone().sub(o), up = THREE.MathUtils.clamp(Math.atan2(way.y, Math.hypot(way.x, way.z)), -1.2, 1.2), turn = Math.atan2(way.x, way.z);
+  for (const solid of [true, false]) for (const off of solid ? FAN : [0]) { // the ground only if nothing else is there
+    const p = THREE.MathUtils.clamp(up + (aside ? 0 : off), -1.45, 1.45), t = turn + (aside ? off : 0), dir = new THREE.Vector3(Math.sin(t) * Math.cos(p), Math.sin(p), Math.cos(t) * Math.cos(p));
+    const ground = level.terrain.raycast(o, dir, c.reach);
+    let far = solid ? level.raycastSolids(o, dir, c.reach) : ground, normal = solid ? dir.clone().negate() : UP.clone(), target: VoxelTarget | null = null;
+    if (solid) for (const q of level.targets) {
+      const h = q.raycast(o, dir, Math.min(c.reach, far));
+      if (h && h.t < far) [far, normal, target] = [h.t, h.normal, q];
+    }
+    const foe = solid ? enemies.raycast(o, dir, Math.min(c.reach, far, ground), 0.08, true) : null;
+    if (foe) {
+      hitFoe(foe.foe, o.clone().addScaledVector(dir, foe.t), dir, (kind ? c.damage2 : c.damage) * (foe.head ? CONFIG.enemies.body.head : 1), 0, force(kind ? c.damage2 : c.damage));
+      if (!foe.foe.alive && !leads()) net.send({ t: 'foehurt', f: foe.foe.id, d: 20, w: [+Math.sin(t).toFixed(2), +Math.cos(t).toFixed(2)] });
+      heard('whack', foe.foe.at, { loud: 0.8 });
+      return;
+    }
+    if (far > c.reach || (solid && ground < far)) continue;
+    onBulletHit({ point: o.clone().addScaledVector(dir, far), normal, dir, target }, { damage: kind ? c.damage2 : c.damage, craterRadius: c.hole / 100 }, slot);
+    if (melee === 1 || melee === 2) recoil.shot(0.3);
+    return;
+  }
+}
+/** What is heard when it hits. */
+const BLOWS: SoundKind[] = ['chop', 'whack', 'clang', 'chop'];
 
 function onBulletEnd(p: THREE.Vector3) {
   if (p.y < level.floorAt(p.x, p.z, p.y) + 0.25) effects.groundPuff(p);
 }
 
 function onNadeDetonate(id: string, p: THREE.Vector3) {
+  blastFoes(p, nadeReach(), nadeDamage);
   const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: GRENADE.radius, s: seed(), k: 'g', gid: id, ...blast(p, nadeReach(), nadeDamage), ...doorsNear(p, GRENADE.radius), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
@@ -556,6 +733,7 @@ function onNadeDetonate(id: string, p: THREE.Vector3) {
 
 function onArrowBoom(id: string, p: THREE.Vector3) {
   const { radius, reach } = CONFIG.weapons.boomarrow;
+  blastFoes(p, reach, boomDamage);
   const m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: radius, s: seed(), k: 'g', gid: id, ...blast(p, reach, boomDamage), ...doorsNear(p, radius), w: level.scenery.moment };
   applyImpact(m, true);
   net.send(m);
@@ -600,8 +778,9 @@ function resetLevel(whole = false) { // whole: nothing broke since it was made
   pendingExplosions.length = 0;
   rams = [];
   queued.clear();
-  buildBars();
   hangSoftBoxes(); // relights the fires
+  enemies.load(level.data.enemies);
+  buildBars();
   rules.start(mode === 'test');
   demo?.again();
 }
@@ -671,6 +850,8 @@ RATTLE[SPAS_SLOT] = [['shell', 0.97, 0.07]];
 function shoot(spec: GunSpec, from: THREE.Vector3, to: THREE.Vector3, local: boolean, spread: number, extra: number) {
   for (let n = spec.pellets ?? 1; n > 0; n--) projectiles.fire(spec, from, to, local, spec.pellets && !local ? spec.spreadDeg : spread, spec.pellets ? spec.range : extra);
 }
+/** How big the sound of each swing is. */
+const SWISH = [0.6, 1.1, 1.2, 0.8];
 const BANG = (s: GunSpec): SoundKind => (s.pellets ? 'shotgun' : s.small ? 'pistol' : 'rifle');
 /** Its empty magazines fall to the ground, and the weapon is heard while it is loaded. */
 function loads(ch: Character, v: THREE.Vector2) {
@@ -781,7 +962,10 @@ net.onMessage = (m: NetMsg) => {
       r.ladder = (m.a === 8 && Array.isArray(m.v) && level.ladders.all[m.v[0]]) || null;
       // these likewise: how far they are comes last
       const v = Array.isArray(m.v) ? m.v.map((n) => Number(n) || 0) : [], on = (was: { s: number; hit: boolean } | null, s: number) => (was && s > was.s - 0.5 ? { s: Math.max(s, was.s), hit: was.hit, got: s } : { s, hit: false, got: s });
-      r.down = m.a === 5 ? { front: !!v[0], sit: v[1] ?? 0, ...on(r.down, v[2] ?? 0) } : null;
+      if (m.a === 5) {
+        const now = on(r.down, v[2] ?? 0);
+        r.down = { front: !!v[0], sit: v[1] ?? 0, ...now, doll: copied(r.down?.doll ? { doll: r.down.doll, s: r.down.s } : null, now.s, level, r.v, r.ch, !!v[3]).doll };
+      } else r.down = null;
       r.dip = m.a === 6 ? { dive: !!v[0], ...on(r.dip, v[1] ?? 0) } : null;
       r.swim = m.a === 7 ? { under: v[0] ?? 0, rise: v[1] ?? 0 } : null;
       if ((m.w ?? 0) !== r.ch.weapon && GUNS[m.w]) r.ch.setWeapon(m.w);
@@ -804,6 +988,13 @@ net.onMessage = (m: NetMsg) => {
     case 'shot': {
       const spec = GUNS[m.w ?? 0] ?? GUNS[0];
       if (spec.flame || spec.throws !== undefined) break;
+      if (spec.melee !== undefined) {
+        const ch = remotes.get(m.from)?.ch;
+        if (ch && ch.weapon !== m.w) ch.setWeapon(m.w!);
+        ch?.strike(m.a?.[0] ? 1 : 0, CONFIG.weapons[MELEE[spec.melee]].time);
+        if (ch) heard('swish', ch.root.position, { size: SWISH[spec.melee], wait: 0.36 * CONFIG.weapons[MELEE[spec.melee]].time });
+        break;
+      }
       const o = v3(m.o), e = v3(m.e);
       if (spec.bow) {
         arrows.shoot(m.id ?? '', m.a?.[0] ? 1 : 0, o, e, m.a?.[1] ?? 1, false);
@@ -812,6 +1003,7 @@ net.onMessage = (m: NetMsg) => {
         break;
       }
       shoot(spec, o, e, false, 0, m.x ?? 0);
+      enemies.noise(o, spec.small ? 0.7 : 1);
       effects.muzzle(o, e.clone().sub(o).normalize(), spec.flash);
       gunSmoke.shot(m.from, o, e.clone().sub(o).normalize(), !spec.small);
       if (spec.pellets && !level.waterAt(o)) breath.shoot(o, e.clone().sub(o).normalize());
@@ -826,6 +1018,15 @@ net.onMessage = (m: NetMsg) => {
       }
       break;
     }
+    case 'foes':
+      if (m.from === net.lead) for (const s of m.s) if (enemies.foes[s[0]]) enemies.foes[s[0]].told = s;
+      break;
+    case 'foeshot':
+      if (enemies.foes[m.f]) foeShot(enemies.foes[m.f], v3(m.o), v3(m.e));
+      break;
+    case 'foehurt':
+      if (leads()) enemies.foes[m.f]?.hurt(m.d, new THREE.Vector2(...m.w), m.b);
+      break;
     case 'nade':
       if (GUNS[remotes.get(m.from)?.ch.weapon ?? 0].throws === (m.i ?? 0)) remotes.get(m.from)!.ch.toss(m.i ? bombConfig(m.i).cooldown : GRENADE.cooldown);
       if (m.i) firebombs.throw(m.id, m.i, v3(m.o), v3(m.e), false);
@@ -990,7 +1191,7 @@ function openEditor() {
   brought = bringing = false;
   clearRemotes();
   setMode('edit');
-  startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], softBoxes: [], zones: [], rules: [] });
+  startLevel({ ...DEFAULT_LEVEL, walls: [], targets: [], enemies: [], softBoxes: [], zones: [], rules: [] });
   rules.stop();
   editor.open();
 }
@@ -1111,18 +1312,26 @@ function toggleTorch() {
   hud.torch.ariaPressed = String(torch);
 }
 
+let lastMelee = MELEE_SLOT;
+/** F: what one struck with last, and then the next of these. */
+function nextMelee() {
+  selectWeapon(slot < MELEE_SLOT ? lastMelee : MELEE_SLOT + ((slot - MELEE_SLOT + 1) % MELEE.length));
+}
+
 function selectWeapon(i: number) {
   if (i === slot || i < 0 || i >= guns.length) return;
   guns[slot].holster();
   slot = i;
   player.setWeapon(i);
   if (!keys.has('KeyG')) nadeAiming = false; // one that was held back is not thrown
-  const { throws } = guns[i].spec;
+  const { throws, melee } = guns[i].spec;
+  if (melee !== undefined) lastMelee = i;
   if (throws !== undefined) {
     nadeKind = throws;
     player.bare = nadeWaits[throws];
   }
   bowPull = 0;
+  swingNext = null;
   player.stocked = true;
   drawDelay = GUNS[i].flame || GUNS[i].restDeg !== undefined ? 0.45 : 0.3; // heavy ones take longer
   updateSlots();
@@ -1159,13 +1368,14 @@ addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyX') crawlRequest = true;
   if (e.code === 'ControlLeft') motor.crawl = false;
-  if (e.code === 'KeyF') toggleTorch();
+  if (e.code === 'KeyQ') toggleTorch();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyV') switchView();
   if (e.code === 'KeyL' && !e.ctrlKey && !DEMO) return openLevels();
   if (e.code === 'KeyZ') rules.live = !rules.live;
   const key = SLOT_KEYS.findIndex((k) => k.code === e.code.replace('Numpad', 'Digit'));
-  if (key >= 0) selectWeapon(key);
+  if (key >= MELEE_SLOT) nextMelee();
+  else if (key >= 0) selectWeapon(key);
   if (e.code === 'Enter') {
     if (net.online) net.send({ t: 'reset' });
     else startOver();
@@ -1200,7 +1410,7 @@ fullBtn.addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) return await document.exitFullscreen();
     await document.documentElement.requestFullscreen();
-    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyG', 'KeyH', 'KeyC', 'KeyL', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', ...SLOT_KEYS.map((k) => k.code)]);
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyQ', 'KeyG', 'KeyH', 'KeyC', 'KeyL', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', ...SLOT_KEYS.map((k) => k.code)]);
   } catch { /* the browser doesn't allow it: all goes on as before */ }
 });
 document.addEventListener('fullscreenchange', () => {
@@ -1243,6 +1453,8 @@ renderer.domElement.addEventListener('mousedown', (e) => {
     if (guns[slot].spec.bow) switchArrows();
   }
   if (e.button === 0) firing = true;
+  // a short click counts too, also while the arm is still on its way back from the last swing
+  if ((e.button === 0 || e.button === 2) && guns[slot].spec.melee !== undefined && (player.swings ?? 1) > 0.5) swingNext = e.button ? 1 : 0;
   if (e.button === 0 && guns[slot].spec.throws !== undefined) nadeAiming = true;
   if (e.button === 2) sighting = true;
 });
@@ -1255,6 +1467,7 @@ addEventListener('mouseup', (e) => {
   if (e.button === 2) sighting = false;
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
+let swingNext: 0 | 1 | null = null;
 let wheelAcc = 0;
 let wheelRest = 0; // pressed, the wheel easily turns a little: until then that doesn't count
 addEventListener('wheel', (e) => {
@@ -1356,6 +1569,7 @@ const ringPts: THREE.Vector3[] = [];
 const raycaster = new THREE.Raycaster();
 const CENTRE = new THREE.Vector2();
 let aimTarget: VoxelTarget | null = null;
+let aimFoe: Foe | null = null; // likewise
 const GUN_HEIGHT = [1.4, 0.95, 0.5]; // above the feet: standing, crouching, lying
 let inTunnel = false;
 let covered = false; // a bridge, a hill or a wall would hide the player
@@ -1401,9 +1615,10 @@ function updateCut(dt: number, pos: THREE.Vector3) {
 
 /** The ground under the mouse, from above, whatever stands in between. It doesn't jump when the mouse crosses the leaves of a tree. */
 let aimGround: THREE.Vector3 | null = null;
-/** Point under the mouse: first voxel, wall or the floor. Also sets aimTarget and aimGround. */
+/** Point under the mouse: first voxel, wall, enemy or the floor. Also sets aimTarget, aimFoe and aimGround. */
 function aimPoint(): THREE.Vector3 {
   aimGround = null;
+  aimFoe = null;
   raycaster.setFromCamera(follow.on ? CENTRE : mouse, camera);
   const { origin, direction } = raycaster.ray;
   // what is between the camera and the character is no target
@@ -1441,10 +1656,16 @@ function aimPoint(): THREE.Vector3 {
       aimTarget = t;
     }
   }
+  const foe = enemies.raycast(origin, direction, best, follow.on ? 0 : 0.06);
+  if (foe) {
+    best = foe.t + 0.1;
+    aimFoe = foe.foe;
+    aimTarget = null;
+  }
   const p = origin.clone().addScaledVector(direction, best), ground = follow.on || inTunnel ? Infinity : level.terrain.raycast(origin, direction, 200);
   if (ground < Infinity) aimGround = origin.clone().addScaledVector(direction, ground);
   // the crosshair sits on the floor inside a damaged target's footprint: still aiming at it
-  if (!aimTarget) aimTarget = level.targets.find((t) => t.alive && t.box.distanceToPoint(p) < 0.3) ?? null;
+  if (!aimTarget && !aimFoe) aimTarget = level.targets.find((t) => t.alive && t.box.distanceToPoint(p) < 0.3) ?? null;
   return p;
 }
 
@@ -1454,7 +1675,7 @@ function aimPoint(): THREE.Vector3 {
  */
 function levelAim(pos: THREE.Vector3): THREE.Vector3 | null {
   const { terrain } = level, way = aim.clone().sub(camera.position).normalize(), gunY = pos.y + GUN_HEIGHT[motor.low] + (motor.low === 2 ? 0 : 0.18 * player.sights);
-  if (aimTarget || way.y > -0.1) return null;
+  if (aimTarget || aimFoe || way.y > -0.1) return null;
   const front = aim.clone().addScaledVector(way, -0.05), behind = aim.clone().addScaledVector(way, 0.05);
   if (terrain.flat || !terrain.solid(behind) || terrain.bridgeOver(aim.x, aim.z)) return null;
   if (!terrain.solid(front) && !(terrain.ceiling(front.x, front.z, 0.01, front.y) < Infinity && Math.abs(front.y - pos.y) < 3)) {
@@ -1494,6 +1715,7 @@ function slopeAt(ch: Character) {
 
 /** How far past the crosshair a round may fly: through the aimed target, else nowhere. */
 function rangeExtra(): number {
+  if (aimFoe) return 1.5; // it may have moved on by then
   if (!aimTarget) return 0;
   const s = aimTarget.box.getSize(new THREE.Vector3());
   return Math.hypot(s.x, s.z);
@@ -1573,6 +1795,7 @@ function flamePath(from: THREE.Vector3, dir: THREE.Vector3, range: number): Stre
     const h = q.raycast(o, dir, Math.min(t, all));
     if (h && h.t < t) t = h.t;
   }
+  t = Math.min(t, enemies.raycast(o, dir, Math.min(t, all))?.t ?? Infinity);
   const hit = t < all;
   let reach = Math.max(0.05, Math.min(t, all) - back), wet = false;
   for (let k = 0; k <= reach && !wet; k += 0.3) if (level.waterAt(spot.copy(from).addScaledVector(dir, k))) {
@@ -1594,6 +1817,7 @@ function flamePuff(from: THREE.Vector3, to: THREE.Vector3) {
   if (wet) return effects.dustBurst(c, UP, 2, 1.5, 0xc8ccd0, 0.1);
   if (!hit) return;
   const p = c.clone().addScaledVector(dir, 0.05), { h } = blast(p, 0.25 + 0.6 * reach * wide, () => f.damage / PUFFS);
+  if (enemies.blast(p, 0.25 + 0.6 * reach * wide, () => f.damage / PUFFS, f.after)) hitShown = 0.14;
   // only wood and leaves burn away
   const burns = f.holes > 0 && (stuffAt(level, p) === 'wood' || level.scenery.trees.some((t) => t.alive && !t.around(p).next().done));
   const r = burns ? 0.13 * Math.cbrt(f.holes / 100) * (f.holes < 100 ? f.holes / 100 : 1) : 0;
@@ -1699,8 +1923,8 @@ GUNS.forEach((spec, i) => {
 });
 hud.torch.className = 'slot';
 hud.torch.role = 'button';
-hud.torch.title = 'Flashlight (F)';
-hud.torch.innerHTML = '<b>F</b>LIGHT';
+hud.torch.title = 'Flashlight (Q)';
+hud.torch.innerHTML = '<b>Q</b>LIGHT';
 hud.torch.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   toggleTorch();
@@ -1713,8 +1937,8 @@ $('role').addEventListener('click', () => {
 function updateSlots() {
   [...hud.slots.children].slice(0, GUNS.length).forEach((el, i) => el.classList.toggle('active', i === slot));
   const s = guns[slot].spec;
-  hud.gunLabel.textContent = s.throws !== undefined ? `${s.name.toUpperCase()} · ${s.range} M` : s.bow ? s.name.toUpperCase() : s.flame ? `${s.name.toUpperCase()} · ${s.range} M` : `${s.name.toUpperCase()} · ${s.rpm} RPM${s.spreadDeg ? '' : ' · NO SPREAD'}`;
-  hud.ammoMax.textContent = s.flame ? ` / ${+(s.magazine / PUFFS).toFixed(1)} s` : ` / ${s.magazine}`;
+  hud.gunLabel.textContent = s.throws !== undefined || s.melee !== undefined ? `${s.name.toUpperCase()} · ${s.range} M` : s.bow ? s.name.toUpperCase() : s.flame ? `${s.name.toUpperCase()} · ${s.range} M` : `${s.name.toUpperCase()} · ${s.rpm} RPM${s.spreadDeg ? '' : ' · NO SPREAD'}`;
+  hud.ammoMax.textContent = s.melee !== undefined ? '' : s.flame ? ` / ${+(s.magazine / PUFFS).toFixed(1)} s` : ` / ${s.magazine}`;
 }
 selectRole(role);
 onConfig(() => {
@@ -1724,24 +1948,29 @@ onConfig(() => {
 });
 
 const LOOK_EVERY = 6; // frames
-interface Bar { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget; look: number; seen: boolean }
+interface Bar { el: HTMLDivElement; fill: HTMLElement; t: VoxelTarget | Foe; look: number; seen: boolean }
 let bars: Bar[] = [];
 function buildBars() {
   hud.bars.innerHTML = '';
-  bars = level.targets.map((t, i) => {
+  bars = [...level.targets, ...enemies.foes].map((t, i) => {
     const el = document.createElement('div');
-    el.className = 'hp';
+    el.className = t instanceof VoxelTarget ? 'hp' : 'hp foe';
     el.innerHTML = '<i></i>';
     el.title = t.name;
     hud.bars.appendChild(el);
     return { el, fill: el.querySelector('i')!, t, look: i % LOOK_EVERY, seen: false };
   });
 }
+enemies.load(level.data.enemies);
 buildBars();
 
 const proj = new THREE.Vector3();
 /** From behind the character, hills and walls hide what is behind them, and so its health bar. */
-function inSight(t: VoxelTarget): boolean {
+function inSight(t: VoxelTarget | Foe): boolean {
+  if (!(t instanceof VoxelTarget)) { // an enemy isn't given away: only what the character could see
+    const eye = player.headAt(new THREE.Vector3()), to = t.head.clone().sub(eye), long = to.length();
+    return long < fog.far && level.raycastStatic(eye, to.divideScalar(long), long) > long - 0.3;
+  }
   const way = t.center.clone().setY(t.box.max.y).sub(camera.position), far = way.length();
   return far < fog.far && level.raycastStatic(camera.position, way.divideScalar(far), far) > far - 1;
 }
@@ -1758,6 +1987,10 @@ function updateHud(dt: number) {
   hud.ammo.textContent = g.reloading && !g.spec.pellets ? '··' : g.spec.flame ? (g.ammo / PUFFS).toFixed(1) : String(g.ammo);
   hud.reload.classList.toggle('reloading', g.reloading);
   hud.reload.style.width = `${(g.reloading ? 1 - g.reloadLeft / g.spec.reloadTime : g.spec.bow && bowPull ? bowPull : g.ammo / g.spec.magazine) * 100}%`;
+  if (g.spec.melee !== undefined) {
+    hud.ammo.textContent = '∞';
+    hud.reload.style.width = `${(player.swings ?? 1) * 100}%`;
+  }
   if (g.spec.throws !== undefined) {
     const wait = nadeWaits[g.spec.throws];
     hud.ammo.textContent = wait > 0 ? '0' : '1';
@@ -1782,10 +2015,10 @@ function updateHud(dt: number) {
   hud.sprint.classList.toggle('cooling', !sprinting && motor.sprintCd > 0);
   hud.sprint.style.width = `${(sprinting ? motor.sprintLeft / motor.sprint.time : 1 - motor.sprintCd / (motor.sprint.reload || 1)) * 100}%`;
   hud.sprintText.textContent = sprinting ? 'Sprinting' : motor.sprintCd > 0 ? `${motor.sprintCd.toFixed(1)} s` : motor.run ? 'Shift again!' : 'Ready';
-  const alive = level.aliveCount;
-  hud.targets.textContent = `Targets ${alive} / ${level.targets.length}`;
+  const alive = level.aliveCount, foes = enemies.foes.length, left = enemies.left, comeBack = CONFIG.enemies.back.time > 0;
+  hud.targets.textContent = [...(level.targets.length || !foes ? [`Targets ${alive} / ${level.targets.length}`] : []), ...(foes ? [`Enemies ${left} / ${foes}`] : [])].join(' · ');
   // a level that a rule finishes goes on when all targets are gone
-  const byRule = level.data.rules.some((r) => r.acts.some((a) => a.type === 'finish')), done = rules.finished ?? (!byRule && alive === 0 && level.targets.length ? 'All targets destroyed' : null);
+  const byRule = level.data.rules.some((r) => r.acts.some((a) => a.type === 'finish')), done = rules.finished ?? (!byRule && alive === 0 && (!left || comeBack) && (level.targets.length || (foes && !comeBack)) ? (!foes || comeBack ? 'All targets destroyed' : level.targets.length ? 'Targets and enemies defeated' : 'All enemies defeated') : null);
   hud.banner.classList.toggle('hidden', done === null);
   if (done !== null && hud.banner.dataset.text !== done + mode) {
     hud.banner.dataset.text = done + mode;
@@ -1796,11 +2029,11 @@ function updateHud(dt: number) {
   if (net.online) hud.net.textContent = `Online · you are player ${net.id} · ${remotes.size + 1} in game${levelNow ? ` · ${level.data.name}` : ''}`;
   for (const b of bars) {
     const hidden = !inTunnel && level.terrain.ceiling(b.t.center.x, b.t.center.z, 0.1, b.t.box.min.y + 0.3) < Infinity; // in a tunnel
-    if (!b.t.alive || hidden || (follow.on && !seen(b))) {
+    if (!b.t.alive || hidden || ((follow.on || !(b.t instanceof VoxelTarget)) && !seen(b))) {
       b.el.style.display = 'none';
       continue;
     }
-    proj.set(b.t.center.x, b.t.box.max.y + 0.45, b.t.center.z).project(camera);
+    proj.set(b.t.center.x, b.t.box.max.y + (b.t instanceof VoxelTarget ? 0.45 : 0.3), b.t.center.z).project(camera);
     if (proj.z > 1) {
       b.el.style.display = 'none';
       continue;
@@ -1901,6 +2134,7 @@ function drawEditor(dt: number) {
   sound.background(null);
   sound.fires([]);
   sound.jets([]);
+  sound.ropes([]);
   editor.update(dt);
   level.scenery.moveGrass(dt, editor.weather && windOf(editor.weather), editor.walkers);
   leaves.update(dt, editor.shedding(), leafFloor);
@@ -1935,6 +2169,7 @@ function draw() {
     Number(keys.has('KeyS') || keys.has('ArrowDown')) - Number(keys.has('KeyW') || keys.has('ArrowUp')),
   );
   if (mv.lengthSq() > 0) mv.normalize();
+  motor.keys = { aside: mv.x, ahead: -mv.y };
   if (follow.on) follow.steer(mv);
   else mv.rotateAround(ORIGIN, -camTurn);
   const facing = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw));
@@ -1983,7 +2218,12 @@ function draw() {
   aimTorch(inTunnel ? mark : aim, dt);
   const throws = guns[slot].spec.throws !== undefined;
   if (throws) player.pull = nadeAiming && hands && nadeWaits[nadeKind] <= 0 ? 1 : 0;
-  const sights = sighting && !throws && !nadeAiming && hands && player.reload === null && drawDelay <= 0;
+  const { melee } = guns[slot].spec;
+  if (!hands) {
+    player.letBe();
+    swingNext = null;
+  }
+  const sights = sighting && !throws && melee === undefined && !nadeAiming && hands && player.reload === null && drawDelay <= 0;
   player.animate(dt, { climbing: up, ladder: rungs, down, dip, swim, moving, air, sprint: motor.sprinting, sights, fire: hands && (firing || nadeAiming || sights), low: down ? 0 : motor.low, slope: motor.low === 2 ? slopeAt(player) : 0 });
   tread(player, !!dip);
   player.muzzle(muzzle);
@@ -2001,7 +2241,15 @@ function draw() {
   const gun = guns[slot];
   // a reload goes on after climbing
   const canShoot = hands && drawDelay <= 0 && turning < 0.7 && player.ready;
-  const shots = gun.update(hands ? dt : 0, firing && canShoot && !gun.spec.bow && !throws);
+  const shots = gun.update(hands ? dt : 0, firing && canShoot && !gun.spec.bow && !throws && melee === undefined);
+  if (melee !== undefined && canShoot && !nadeAiming && (firing || sighting || swingNext !== null) && player.swings === null) {
+    const kind = swingNext ?? (firing ? 0 : 1), { time } = CONFIG.weapons[MELEE[melee]];
+    player.onStrike = blow;
+    player.strike(kind, time);
+    net.send({ t: 'shot', o: [pos.x, pos.y + 1, pos.z], e: [mark.x, mark.y, mark.z], w: slot, a: [kind, 0] });
+    sound.play('swish', { size: SWISH[melee], wait: 0.36 * time, who: 'me', place: acoustics.at(pos) });
+    swingNext = null;
+  }
   const extra = inside ? gun.spec.range : rangeExtra();
   const steady = CONFIG.weapons.sights, rests = gun.spec.restDeg !== undefined && motor.low === 2 && !moving, own = rests ? gun.spec.restDeg! : gun.spec.spreadDeg, spread = THREE.MathUtils.lerp(own, Math.min(own, (100 - (motor.low ? steady.low : steady.accuracy)) / 10), player.sights);
   if (gun.spec.bow) shootBow(gun, mark, spread, hands && drawDelay <= 0 && player.ready, turning < 0.7, dt);
@@ -2013,6 +2261,7 @@ function draw() {
     net.send({ t: 'shot', o: [muzzle.x, muzzle.y, muzzle.z], e: [mark.x, mark.y, mark.z], x: extra, w: slot });
     if (gun.spec.pellets) player.rack(); // the case comes out with the pump
     else effects.cartridge(player.port(), player.yaw, motor.vel.x, motor.vel.y, !!gun.spec.small);
+    enemies.noise(muzzle, gun.spec.small ? 0.7 : 1);
     gunSmoke.shot(-1, muzzle, mark.clone().sub(muzzle).normalize(), !gun.spec.small);
     sound.play(BANG(gun.spec), { size: gun.spec.size, wait: (i * 60) / gun.spec.rpm, who: 'me', place: acoustics.at(pos) });
   }
@@ -2083,7 +2332,8 @@ function draw() {
   glowFires();
   arrows.update(dt);
   rules.update(dt, !net.online || (net.lead === net.id && net.inStep));
-  level.updateDoors(dt, rules.players());
+  level.updateDoors(dt, [...rules.players(), ...enemies.foes.filter((f) => !f.gone).map((f) => f.at)]);
+  enemies.update(dt, follow.on ? pos : camFocus, fog.far);
 
   for (let i = 0; i < pendingExplosions.length; i++) {
     const p = pendingExplosions[i];
@@ -2100,7 +2350,7 @@ function draw() {
   effects.ear.copy(pos);
   felling.update(dt);
   level.updateAir(dt);
-  level.scenery.moveGrass(dt, level.weather && windOf(level.weather), rules.players());
+  level.scenery.moveGrass(dt, level.weather && windOf(level.weather), [...rules.players(), ...enemies.foes.filter((f) => f.ch.root.visible).map((f) => ({ id: 1000 + f.id, x: f.at.x, y: f.at.y, z: f.at.z }))]);
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
 
   effects.update(dt);
@@ -2109,7 +2359,7 @@ function draw() {
 
   // remote players
   const k = 1 - Math.exp(-15 * dt);
-  const smokes = (s: GunSpec) => !s.small && !s.flame && !s.bow;
+  const smokes = (s: GunSpec) => !s.small && !s.flame && !s.bow && s.melee === undefined;
   if (smokes(GUNS[slot])) gunSmoke.hold(-1, muzzle);
   for (const [id, r] of remotes) {
     const p = r.ch.root.position;
@@ -2129,6 +2379,10 @@ function draw() {
     r.ch.yaw += dy * k;
     wade(p, r.moving, dt);
     for (const q of [r.down, r.dip]) if (q) q.s = Math.max(q.s, Math.min(q.got + 0.1, q.s + dt * 1.2)); // about as fast as it is, until the next message
+    if (r.down?.doll && r.down.s < 2) {
+      r.down.doll.step(dt);
+      r.down.doll.drawTo(r.x, r.y, r.z, dt);
+    }
     landing(p, r.ch.yaw, r.down, r.dip);
     if (r.burns) effects.alight(p, MOVE.tall[r.low], dt);
     r.ch.animate(dt, { climbing: up, ladder: r.ladder, down: r.down, dip: r.dip, swim: r.swim, moving: r.moving, sprint: r.a === 1, air: r.a === 3, sights: r.sights, low: r.low, slope: r.low === 2 ? slopeAt(r.ch) : 0 });
@@ -2168,7 +2422,8 @@ function draw() {
   recoil.apply(dt, flat);
   sharpAim.lerp(aim, 1 - Math.exp(-10 * dt));
   const lit = updateWeather(dt, level.weather, level.data.sky, level.lighting, camFocus, shadowReach, level.data.water?.level ?? -1e6), light = demo?.tune(lit) ?? lit, lamps = demo?.street(level.scenery.lamps, dt) ?? day.lamps(level.scenery.lamps);
-  sound.background(level.weather, acoustics.at(pos).inside, inWater(pos));
+  sound.background(level.weather, acoustics.at(pos).inside, inWater(pos), day.isNight(level.lighting));
+  hearRopes();
   hearFires();
   quietStrings();
   // all are always there, so that nothing has to be prepared when one is turned on; the same goes for lamps that rules may turn on
@@ -2182,16 +2437,18 @@ function draw() {
   Dashes.pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))) / innerHeight;
   cross.position.copy(mark);
   cross.scale.setScalar(Math.max(DOT, camera.position.distanceTo(mark) * Dashes.pixel * 3) * (64 / 40));
-  crossMat.color.set(gun.reloading ? 0xffa030 : 0xffffff);
+  hitShown = Math.max(0, hitShown - dt);
+  crossMat.color.set(hitShown > 0 ? 0xff3a20 : gun.reloading ? 0xffa030 : 0xffffff);
   reloadRing.visible = gun.reloading;
   if (gun.reloading) {
     drawReloadRing(1 - gun.reloadLeft / gun.spec.reloadTime);
     reloadRing.position.copy(mark);
   }
-  aimLine.mesh.visible = !showArc && !throws;
+  aimLine.mesh.visible = !showArc && !throws && melee === undefined;
   aimLine.material.opacity = 0.6 * player.aiming ** 2 * player.pointsAt(mark); // gone while the weapon is carried in a sprint, or points elsewhere, as in a reload
   const far = mark.clone().sub(muzzle), inRange = far.length() <= gun.spec.range + 0.5;
-  crossMat.opacity = inRange ? 1 : 0.4; // out of range
+  const near = melee === undefined ? inRange : Math.hypot(mark.x - pos.x, mark.y - pos.y - 1.25, mark.z - pos.z) <= gun.spec.range + 0.05;
+  crossMat.opacity = near ? 1 : 0.4; // out of range
   if (bowPull && !showArc) { // where the arrow would fly now
     const end = arrowPath(level, muzzle, arrowVelocity(muzzle, mark, arrowSpeed(bowPull)), arcPts), [ring] = nadeRings;
     aimLine.set(arcPts, camera.position, { from: muzzle, far: FADE.line * 1.6, least: 0.15 });
@@ -2206,12 +2463,12 @@ function draw() {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.climbing ? 4 : motor.ladder ? 8 : down ? 5 : dip ? 6 : swim ? 7 : air ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.ladder && { v: [level.ladders.all.indexOf(motor.ladder.on)] }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(sights && { s: 1 as const }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(jetting && { j: [+mark.x.toFixed(2), +mark.y.toFixed(2), +mark.z.toFixed(2)] as Vec3 }), ...(bowPull && { d: +bowPull.toFixed(2) }), ...(throws && player.pull && { d: 1 }), ...(slot === BOW_SLOT && player.arrow && { q: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.ladder && { v: [level.ladders.all.indexOf(motor.ladder.on)] }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2), Number(harm.dead !== null)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(sights && { s: 1 as const }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(jetting && { j: [+mark.x.toFixed(2), +mark.y.toFixed(2), +mark.z.toFixed(2)] as Vec3 }), ...(bowPull && { d: +bowPull.toFixed(2) }), ...(throws && player.pull && { d: 1 }), ...(slot === BOW_SLOT && player.arrow && { q: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);
   level.scenery.simplify(camera, renderer.domElement.height);
-  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim }, { dt, movers: [{ id: -1, at: pos, yaw: player.yaw }, ...[...remotes].map(([id, r]) => ({ id, at: r.ch.root.position, yaw: r.ch.yaw }))] });
+  post.render(scene, camera, light, level.data.water, level.shore, { from: pos, to: sharpAim }, { dt, movers: [{ id: -1, at: pos, yaw: player.yaw }, ...[...remotes].map(([id, r]) => ({ id, at: r.ch.root.position, yaw: r.ch.yaw })), ...enemies.foes.filter((f) => f.ch.root.visible).map((f) => ({ id: 1000 + f.id, at: f.at, yaw: f.ch.yaw }))] });
   recoil.undo();
 }
 {

@@ -66,7 +66,7 @@ export class Demo {
     document.getElementById('full-btn')!.before(settings);
     document.querySelector('#top-left .title')!.textContent = 'VOXEL SUBURB · DEMO';
     const keys = document.getElementById('bottom-right')!, row = (html: string) => el('div', { innerHTML: html });
-    [...keys.children].find((d) => d.textContent!.includes('levels'))!.replaceWith(row('<b>F</b> flashlight · <b>C</b> change role'), row('<b>M</b> weather, day and night · <b>O</b> graphics'));
+    [...keys.children].find((d) => d.textContent!.includes('levels'))!.replaceWith(row('<b>Q</b> flashlight · <b>C</b> change role'), row('<b>M</b> weather, day and night · <b>O</b> graphics'));
     document.getElementById('top-left')!.append(el('div', { id: 'demo-moods', role: 'group', ariaLabel: 'Weather and time of day' }, ...this.buttons));
     document.getElementById('hud')!.append(this.panel);
     addEventListener('keydown', (e) => {

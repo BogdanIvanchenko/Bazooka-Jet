@@ -15,6 +15,9 @@ export interface ItemDef { key: string; label: string; note?: string; fields: Fi
 export interface SectionDef { key: keyof Config; label: string; note: string; items: ItemDef[] }
 
 export interface GunConfig { damage: number; rpm: number; range: number; magazine: number; reload: number; accuracy: number; recoil: number; bipod?: number }
+/** `time`: seconds one swing takes. `hole`: cm. */
+export interface MeleeConfig { damage: number; damage2: number; reach: number; time: number; hole: number }
+export type MeleeKey = 'knife' | 'bat' | 'pipe' | 'machete';
 export type RifleKey = 'pkm' | 'ak74m' | 'ar15' | 'aug';
 export interface RoleConfig { name: string; hp: number; armor: number; walk: number; speed: number; sprint: number; sprintTime: number; sprintReload: number; idle: number; sway: number; runSway: number; sprintSway: number; hill: number; jump: number; water: number; climb: ClimbKey; over: number; up: number }
 /** Of the flamethrower. `color1` to `color4` run from the nozzle to the tip, `at2` and `at3` are where the ones in the middle are, percent. */
@@ -27,12 +30,13 @@ export interface FirebombConfig { splash: number; reach: number; duration: numbe
 export interface ShotgunConfig extends GunConfig { pellets: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
-  weapons: Record<RifleKey, GunConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; molotov: FirebombConfig; incendiary: FirebombConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
+  weapons: Record<RifleKey, GunConfig> & Record<MeleeKey, MeleeConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; molotov: FirebombConfig; incendiary: FirebombConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
   inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number; breath: number; breathFar: number } };
+  enemies: { body: { hp: number; walk: number; speed: number; head: number }; fight: { sight: number; hears: number; react: number; accuracy: number; damage: number; holes: number }; back: { time: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; ragdoll: { limp: number; stay: number; power: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number; breath: number; breathFar: number } };
   picture: { quality: { quality: QualityKey; fps: number; sharp: number }; motion: MotionConfig; film: FilmConfig };
   sound: { loud: { volume: number; steps: number } };
 }
@@ -87,6 +91,13 @@ const gradient: ItemDef['strip'] = (v) => {
   const near = Number(v.at2) / 100;
   return [[0, String(v.color1)], [near, String(v.color2)], [Math.max(near, Number(v.at3) / 100), String(v.color3)], [1, String(v.color4)]];
 };
+const melee = (key: MeleeKey, label: string, note: string, ways: [string, string], c: MeleeConfig): ItemDef => ({ key, label, note, fields: [
+  num('damage', `Damage ${ways[0]}`, c.damage, 1, 2000, 5, 'HP', 'With the left mouse button'),
+  num('damage2', `Damage ${ways[1]}`, c.damage2, 1, 2000, 5, 'HP', 'With the right mouse button'),
+  num('reach', 'Reach', c.reach, 0.5, 5, 0.1, 'm', 'From the middle of the body'),
+  num('time', 'One swing takes', c.time, 0.15, 3, 0.05, 's', 'Shorter is faster. It hits in the middle of that time'),
+  num('hole', 'Size of holes', c.hole, 0, 100, 1, 'cm', 'How much it breaks out of walls, trees and the ground. At 0 nothing'),
+] });
 type FirebombStart = Pick<FirebombConfig, 'splash' | 'reach' | 'duration' | 'damage' | 'hurt' | 'range' | 'cooldown' | 'bounce' | 'color1' | 'color2' | 'color3' | 'color4' | 'smoke' | 'sparks'>;
 const firebomb = (key: 'molotov' | 'incendiary', label: string, note: string, c: FirebombStart): ItemDef => ({ key, label, note: `${note} The strip shows its flames from their foot on the left to their tips on the right.`, strip: gradient, fields: [
   num('splash', 'Splash zone', c.splash, 0.5, 8, 0.1, 'm', 'So far the burning liquid gets from where it bursts. The harder it was thrown, the more of it goes on in that direction. Big ones need a faster computer'),
@@ -191,6 +202,10 @@ export const SECTIONS: SectionDef[] = [
     ] },
     firebomb('molotov', 'Molotov cocktail', 'Select it like a weapon, or choose with H what G throws. The bottle breaks where it hits, and the burning petrol splashes: it spreads over floors, runs down walls, falls off edges and drips from ceilings.', { splash: 3, reach: 1, duration: 8, damage: 50, hurt: 20, range: 18, cooldown: 20, bounce: 35, color1: '#fff0b0', color2: '#ffae2b', color3: '#ff5512', color4: '#7a1408', smoke: 60, sparks: 30 }),
     firebomb('incendiary', 'Incendiary grenade', 'Select it like a weapon, or choose with H what G throws. It bounces off things and rolls until its fuse has burned down. Smaller, but much hotter than a Molotov cocktail.', { splash: 2, reach: 1.2, duration: 10, damage: 110, hurt: 30, range: 20, cooldown: 30, bounce: 40, color1: '#ffffff', color2: '#fff0c0', color3: '#ff9a30', color4: '#8a2408', smoke: 40, sparks: 120 }),
+    melee('knife', 'Combat knife', 'Left mouse button: a stab. Right mouse button: a cut from the side.', ['of a stab', 'of a cut'], { damage: 60, damage2: 45, reach: 1.3, time: 0.45, hole: 12 }),
+    melee('bat', 'Wooden bat', 'Left mouse button: a swing from above. Right mouse button: from below.', ['from above', 'from below'], { damage: 90, damage2: 80, reach: 1.7, time: 0.8, hole: 20 }),
+    melee('pipe', 'Metal tube', 'One metre long. Left mouse button: a swing from above. Right mouse button: from below.', ['from above', 'from below'], { damage: 120, damage2: 105, reach: 1.9, time: 1, hole: 26 }),
+    melee('machete', 'Machete', 'Left mouse button: a chop from above. Right mouse button: a cut from the side.', ['of a chop', 'of a cut'], { damage: 80, damage2: 70, reach: 1.6, time: 0.6, hole: 28 }),
     { key: 'sights', label: 'Aiming down the sights', note: 'While the right mouse button is held, with any weapon. A weapon that is more accurate by itself stays so.', fields: [
       num('zoom', 'Zoom', 30, 0, 200, 5, '%', 'How much bigger everything looks. At 0 the camera stays as it is'),
       num('accuracy', 'Accuracy', 80, 0, 100, 1, '%', '100: every bullet goes to the crosshair'),
@@ -198,7 +213,7 @@ export const SECTIONS: SectionDef[] = [
     ] },
   ] },
   { key: 'inventory', label: 'Inventory', note: 'What characters carry besides weapons.', items: [
-    { key: 'flashlight', label: 'Flashlight', note: 'F turns it on and off. It works with any weapon.', fields: [
+    { key: 'flashlight', label: 'Flashlight', note: 'Q turns it on and off. It works with any weapon.', fields: [
       num('power', 'Brightness', 100, 5, 400, 5, '%'),
       num('range', 'Range', 22, 5, 50, 1, 'm'),
       num('angle', 'Beam width', 50, 15, 110, 1, '°'),
@@ -221,6 +236,25 @@ export const SECTIONS: SectionDef[] = [
     role('assault', { name: 'Assault', hp: 100, armor: 50, walk: 2.5, speed: 6, over: 100, up: 100, ...SAME }, 'All-rounder'),
     role('heavy', { name: 'Heavy', hp: 150, armor: 100, walk: 2.2, speed: 5, over: 80, up: 75, ...SAME }, 'Slow and tough'),
     role('scout', { name: 'Scout', hp: 80, armor: 25, walk: 2.8, speed: 7.2, over: 125, up: 125, ...SAME }, 'Fast and light'),
+  ] },
+  { key: 'enemies', label: 'Enemies', note: 'The men with yellow and black tape. Where they stand, and with which weapon, is set in the level editor.', items: [
+    { key: 'body', label: 'Health and speed', note: 'The same for all enemies.', fields: [
+      num('hp', 'Health', 100, 5, 5000, 5, 'HP'),
+      num('walk', 'Walking speed', 1.6, 0.5, 12, 0.1, 'm/s', 'While they are on guard'),
+      num('speed', 'Running speed', 4.5, 0.5, 12, 0.1, 'm/s', 'In a fight, and when they look for someone'),
+      num('head', 'Hits on the head', 2, 1, 20, 0.5, '× damage', 'So many times as much as the same hit elsewhere'),
+    ] },
+    { key: 'fight', label: 'Fighting', note: 'They shoot with the weapons of the players: fire rate, range and magazine are those under Weapons.', fields: [
+      num('sight', 'They see up to', 25, 2, 100, 1, 'm', 'In front of them, and not through walls'),
+      num('hears', 'They hear shots up to', 30, 0, 200, 1, 'm', 'Then they go and look. At 0 they are deaf'),
+      num('react', 'Time to notice someone', 0.6, 0, 5, 0.1, 's', 'Close by. Far away it takes up to three times as long, and longer if the player crouches or lies'),
+      num('accuracy', 'Accuracy', 60, 0, 100, 1, '%', '100: as well as their weapon can. 0: up to 10° off'),
+      num('damage', 'Damage of their shots', 50, 0, 500, 5, '%', 'Of what the weapon does in the hands of a player. At 0 they hurt nobody'),
+      num('holes', 'Holes from their shots', 60, 0, 100, 5, '%', 'How big they are, compared with those of the same shots of a player'),
+    ] },
+    { key: 'back', label: 'Coming back', fields: [
+      num('time', 'Back after', 0, 0, 600, 5, 's', 'At 0 a defeated enemy stays away until the level starts again'),
+    ] },
   ] },
   { key: 'harm', label: 'Damage to players', note: 'What takes health from characters. How much they have is set under Characters.', items: [
     { key: 'fall', label: 'Falling', note: 'Counted from the highest point of a jump or fall to where the character lands. Water softens it: from 1 m deep it doesn’t hurt at all.', fields: [
@@ -254,6 +288,11 @@ export const SECTIONS: SectionDef[] = [
       num('near', 'Knock-down distance', 3, 0, 15, 0.5, 'm', 'Characters this close to an explosion are thrown off their feet, and get up again. At 0 nobody is'),
       num('thrown', 'Thrown back', 5, 0.5, 20, 0.5, 'm', 'How far they are thrown, unless a wall stops them'),
       num('lie', 'Time on the ground', 0.7, 0.1, 5, 0.1, 's', 'How long they lie there before they get up'),
+    ] },
+    { key: 'ragdoll', label: 'Falling bodies', note: 'Characters without strength fall by the laws of physics: thrown by an explosion, after a long fall, and without health.', fields: [
+      num('limp', 'Lose their footing after falling', 4, 0, 30, 0.5, 'm', 'Then they tumble, and get up after they landed. Not above deep water. At 0 they always land on their feet'),
+      num('stay', 'Defeated enemies lie there for', 60, 0, 600, 5, 's', 'Explosions, bullets and blows move them as long as they are there. At 0 they stay until the level is reset'),
+      num('power', 'Explosions throw them', 100, 0, 300, 10, '%', 'How hard explosions throw those who have no health left. Shots and blows too'),
     ] },
     { key: 'plants', label: 'Plants and explosions', note: 'Grass and trees bend away as the wave reaches them, swing back and calm down.', fields: [
       num('power', 'Strength', 100, 0, 300, 5, '%', 'How far they bend. At 0 plants don’t react. Trees whose Sway is 0 in the level editor stay stiff'),

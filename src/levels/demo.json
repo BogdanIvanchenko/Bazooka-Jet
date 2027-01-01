@@ -27,5 +27,11 @@
     { "x": -1, "z": 18 },
     { "x": 1, "z": 18 },
     { "x": 3, "z": 18 }
+  ],
+  "enemies": [
+    { "x": 0, "z": -15, "turn": 180, "weapon": "rifle", "walks": 4 },
+    { "x": 13, "z": -7, "turn": 90, "weapon": "spas", "walks": 5 },
+    { "x": -13, "z": -8, "turn": 270, "weapon": "ak74m", "walks": 4 },
+    { "x": 8, "z": -1, "turn": 180, "weapon": "pistol", "walks": 4 }
   ]
 }

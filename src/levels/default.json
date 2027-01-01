@@ -21,5 +21,10 @@
     { "x": -1, "z": 18 },
     { "x": 1, "z": 18 },
     { "x": 3, "z": 18 }
+  ],
+  "enemies": [
+    { "x": -2, "z": -14, "turn": 180, "weapon": "rifle", "walks": 5 },
+    { "x": 14, "z": -8, "turn": 90, "weapon": "pistol", "walks": 6 },
+    { "x": -16, "z": -9, "turn": 270, "weapon": "ak74m", "walks": 4 }
   ]
 }

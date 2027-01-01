@@ -137,6 +137,37 @@ export class VoxelPiece extends VoxelGrid {
     const { origin: o, cell: s } = this, q = this.rest(p), x = Math.floor((q.x - o.x) / s.x), y = Math.floor((q.y - o.y) / s.y), z = Math.floor((q.z - o.z) / s.z);
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) if (this.solid(x + a, y + b, z + c)) yield this.idx(x + a, y + b, z + c);
   }
+  /** Is there glass at a place, or a thin bar between two panes? */
+  glazed(p: THREE.Vector3): boolean {
+    const { origin: o, cell: s } = this, q = this.rest(p), x = Math.floor((q.x - o.x) / s.x), y = Math.floor((q.y - o.y) / s.y), z = Math.floor((q.z - o.z) / s.z);
+    return this.solid(x, y, z) && (this.isGlass(x, y, z) || this.bar(x, y, z));
+  }
+  private bar(x: number, y: number, z: number): boolean {
+    const far = Math.ceil(0.12 / this.cell.x), side = (a: number, b: number, c: number) => {
+      for (let k = 1; k <= far; k++) if (this.solid(x + a * k, y + b * k, z + c * k) && this.isGlass(x + a * k, y + b * k, z + c * k)) return true;
+      return false;
+    };
+    return [[1, 0, 0], [0, 1, 0], [0, 0, 1]].some(([a, b, c]) => side(a, b, c) && side(-a, -b, -c));
+  }
+  /** Something flies through its glass: the panes that are less than `r` metres away break as a whole, with the bars between them there. */
+  smash(p: THREE.Vector3, r: number, out?: RemovedVoxel[]): boolean {
+    const { origin: o, cell: s, nx, ny, nz } = this, q = this.rest(p), n = Math.ceil(r / s.x), [X, Y, Z] = [(q.x - o.x) / s.x, (q.y - o.y) / s.y, (q.z - o.z) / s.z].map(Math.floor);
+    const gone = new Set<number>();
+    for (let y = Y - n; y <= Y + n; y++) for (let z = Z - n; z <= Z + n; z++) for (let x = X - n; x <= X + n; x++) {
+      if (!this.solid(x, y, z) || Math.hypot(o.x + (x + 0.5) * s.x - q.x, o.y + (y + 0.5) * s.y - q.y, o.z + (z + 0.5) * s.z - q.z) > r) continue;
+      if (this.isGlass(x, y, z) || this.bar(x, y, z)) gone.add(this.idx(x, y, z));
+    }
+    for (const i of gone) { // (it grows on the way)
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      if (!this.isGlass(x, y, z)) continue;
+      for (const [a, b, c] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const u = x + a, v = y + b, w = z + c;
+        if (u >= 0 && v >= 0 && w >= 0 && u < nx && v < ny && w < nz && this.solid(u, v, w) && this.isGlass(u, v, w)) gone.add(this.idx(u, v, w));
+      }
+    }
+    if (gone.size) this.release((i) => gone.has(i), out);
+    return gone.size > 0;
+  }
   /** Lets go of all voxels that `goes` says yes to. */
   release(goes: (i: number) => boolean, out?: RemovedVoxel[]) {
     const { nx, nz } = this;

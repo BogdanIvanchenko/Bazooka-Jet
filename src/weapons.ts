@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Level } from './level';
 import type { VoxelTarget } from './voxel';
-import { CONFIG, onConfig, type GunConfig, type RifleKey } from './config';
+import { CONFIG, onConfig, type GunConfig, type MeleeKey, type RifleKey } from './config';
 
 export interface GunSpec {
   name: string;
@@ -23,6 +23,8 @@ export interface GunSpec {
   bow?: boolean;
   /** It is thrown: 0 a grenade, 1 a Molotov cocktail, 2 an incendiary grenade. `range` is that of the throw. */
   throws?: 0 | 1 | 2;
+  /** It is swung: which of MELEE it is. `range` is its reach. */
+  melee?: 0 | 1 | 2 | 3;
   /** Its name on the button, where there is little room. */
   tag: string;
   /** A pistol: another sound, a fireball, and no smoke rises from it afterwards. */
@@ -106,10 +108,16 @@ export const THROWS: GunSpec[] = [
 ];
 export const THROW_SLOT = 9; // of the first of them
 
+const swung = (melee: 0 | 1 | 2 | 3, name: string, tag: string): GunSpec => ({ ...THROWN, name, tag, melee, range: CONFIG.weapons[MELEE[melee]].reach });
+/** What one strikes with: their names in the configurator, in the order of the slots. */
+export const MELEE: MeleeKey[] = ['knife', 'bat', 'pipe', 'machete'];
+export const STRIKERS: GunSpec[] = [swung(0, 'Combat knife', 'KNIFE'), swung(1, 'Wooden bat', 'BAT'), swung(2, 'Metal tube', 'TUBE'), swung(3, 'Machete', 'MACHETE')];
+export const MELEE_SLOT = 12; // of the first of them
+
 /** Weapon slots: the keys are in SLOT_KEYS. The models in body.ts and arms.ts have the same order. */
-export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0], SPAS12, ...THROWS];
-/** Their keys: the row of digits, and the two keys after it. */
-export const SLOT_KEYS = [...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => ({ code: `Digit${n}`, text: String(n) })), { code: 'Minus', text: '-' }, { code: 'Equal', text: '=' }];
+export const GUNS = [RIFLE, PISTOL, FLAMER, ARMS.pkm, ARMS.ak74m, ARMS.ar15, ARMS.aug, ARCHERY[0], SPAS12, ...THROWS, ...STRIKERS];
+/** Their keys: the row of digits, the two keys after it, and F for all that one strikes with. */
+export const SLOT_KEYS = [...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => ({ code: `Digit${n}`, text: String(n) })), { code: 'Minus', text: '-' }, { code: 'Equal', text: '=' }, ...MELEE.map(() => ({ code: 'KeyF', text: 'F' }))];
 
 export const BULLET_SPEED = 110; // m/s
 
@@ -123,6 +131,7 @@ onConfig(() => {
   for (const key of Object.keys(ARMS) as RifleKey[]) Object.assign(ARMS[key], rifleSpec(key));
   Object.assign(SPAS12, spasSpec());
   [g, CONFIG.weapons.molotov, CONFIG.weapons.incendiary].forEach((c, i) => (THROWS[i].range = c.range));
+  STRIKERS.forEach((s, i) => (s.range = CONFIG.weapons[MELEE[i]].reach));
   bowSpec().forEach((s, i) => Object.assign(ARCHERY[i], s));
   const near = g.near, mid = Math.max(near, g.mid), less = Math.min(g.damage, g.damage2);
   const ranges = [{ r: near, damage: g.damage }, { r: mid, damage: less }, { r: Math.max(mid, g.far), damage: Math.min(less, g.damage3) }];
@@ -138,7 +147,13 @@ export interface BulletHit {
   target: VoxelTarget | null;
 }
 
+/** Whose bullet it is: of this player, of another one, or of an enemy. */
+export type Shooter = 'me' | 'other' | 'foe';
+/** A character that a bullet meets. `hit` hurts it. */
+export interface Struck { t: number; hit(point: THREE.Vector3, dir: THREE.Vector3): void }
+
 interface Bullet {
+  by: Shooter;
   pos: THREE.Vector3;
   dir: THREE.Vector3;
   left: number; // distance left before the crosshair limit
@@ -159,6 +174,8 @@ interface Nade {
   local: boolean;
   mesh: THREE.Mesh;
   landed: number; // time waiting at the end (remote only)
+  inside: boolean; // it went through glass: then it flies on until it hits something
+  over: boolean;
 }
 
 /** Magazine, fire rate and reload of one gun. */
@@ -253,24 +270,32 @@ function aboveGround(level: Level, p: THREE.Vector3): THREE.Vector3 {
   return p;
 }
 
-/** First contact (target voxel, wall or floor) on the segment a→b, or null. */
-export function nadeSegmentHit(level: Level, a: THREE.Vector3, b: THREE.Vector3): THREE.Vector3 | null {
+/** First contact (target voxel, wall or floor) on the segment a→b, or null. It goes through glass; `panes` gets the places. */
+export function nadeSegmentHit(level: Level, a: THREE.Vector3, b: THREE.Vector3, panes?: THREE.Vector3[]): THREE.Vector3 | null {
   const seg = b.clone().sub(a);
   const len = seg.length();
   if (len < 1e-6) return null;
   seg.divideScalar(len);
-  let best = level.raycastSolids(a, seg, len);
-  // stop just short of a cliff, so the point stays on the near side of it
-  const ground = level.terrain.raycast(a.clone().setY(a.y - NADE_RADIUS), seg, len);
-  best = Math.min(best, Math.max(0, ground - 0.02));
-  for (const t of level.targets) {
-    const h = t.raycast(a, seg, Math.min(len, best));
-    if (h && h.t < best) best = h.t;
-  }
-  if (best > len) return null;
-  const p = a.clone().addScaledVector(seg, best);
-  return aboveGround(level, p);
+  const hit = level.pastGlass(a, seg, len, (o, max) => {
+    let t = level.raycastSolids(o, seg, max);
+    // stop just short of a cliff, so the point stays on the near side of it
+    const ground = level.terrain.raycast(o.clone().setY(o.y - NADE_RADIUS), seg, max);
+    t = Math.min(t, Math.max(0, ground - 0.02));
+    for (const q of level.targets) {
+      const h = q.raycast(o, seg, Math.min(max, t));
+      if (h && h.t < t) t = h.t;
+    }
+    return t <= max ? { t } : null;
+  }, panes);
+  return hit && aboveGround(level, a.clone().addScaledVector(seg, hit.t));
 }
+/** Is a pane right in front of a grenade that is at the end of its throw? Who aims at a window wants it to land behind that. */
+function glassAhead(level: Level, p: THREE.Vector3, way: THREE.Vector3): boolean {
+  const panes: THREE.Vector3[] = [];
+  nadeSegmentHit(level, p, p.clone().addScaledVector(way.clone().normalize(), 0.3), panes);
+  return panes.length > 0;
+}
+const MORE = 3; // s that it may fly on behind a window
 
 /**
  * Samples the throw from→to (flight time T) into `out` and returns where it
@@ -281,9 +306,10 @@ export function predictNade(level: Level, from: THREE.Vector3, to: THREE.Vector3
   out.length = 0;
   out.push(from.clone());
   let prev = from.clone();
-  for (let i = 1; i <= steps; i++) {
+  const panes: THREE.Vector3[] = [];
+  for (let i = 1; i <= steps || ((panes.length || glassAhead(level, prev, prev.clone().sub(out[out.length - 2]))) && (T * i) / steps < T + MORE); i++) {
     const p = nadeAt(from, vel, (T * i) / steps, new THREE.Vector3());
-    const hit = nadeSegmentHit(level, prev, p);
+    const hit = nadeSegmentHit(level, prev, p, panes);
     if (hit) {
       out.push(hit);
       return hit;
@@ -304,11 +330,15 @@ export class Projectiles {
   private nadeGeo = new THREE.SphereGeometry(0.04, 12, 8);
   private nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d5a2a, emissive: 0x220800 });
   private tmp = new THREE.Vector3();
+  /** One's own grenade goes through a window there, with that speed. */
+  onGlass: (p: THREE.Vector3, v: THREE.Vector3) => void = () => {};
+  /** Which character is in the way of a bullet. */
+  bodies: (o: THREE.Vector3, d: THREE.Vector3, max: number, by: Shooter, spec: GunSpec) => Struck | null = () => null;
 
   constructor(
     private scene: THREE.Scene,
     private level: Level,
-    private onBulletHit: (h: BulletHit, spec: GunSpec) => void,
+    private onBulletHit: (h: BulletHit, spec: GunSpec, by: Shooter) => void,
     private onBulletEnd: (p: THREE.Vector3) => void,
     private onNadeDetonate: (id: string, p: THREE.Vector3) => void,
     private onWater: (p: THREE.Vector3, dir: THREE.Vector3, color: string, spec: GunSpec) => void,
@@ -346,7 +376,7 @@ export class Projectiles {
    * or `extra` metres further when the crosshair sits on a target, so the
    * rounds can keep chewing through the object they were aimed at.
    */
-  fire(spec: GunSpec, from: THREE.Vector3, to: THREE.Vector3, local: boolean, spreadDeg = spec.spreadDeg, extra = 0) {
+  fire(spec: GunSpec, from: THREE.Vector3, to: THREE.Vector3, local: boolean, spreadDeg = spec.spreadDeg, extra = 0, by: Shooter = local ? 'me' : 'other') {
     const dir = to.clone().sub(from);
     const dist = dir.length();
     if (dist < 0.05) return;
@@ -362,7 +392,7 @@ export class Projectiles {
     mesh.scale.set(spec.tracerWidth, spec.tracerWidth, 0.01);
     mesh.lookAt(this.tmp.copy(from).add(dir)); // +Z forward; geometry trails along -Z
     this.scene.add(mesh);
-    this.bullets.push({ pos: from.clone(), dir, left: Math.min(spec.range, dist + 0.25 + extra), local, spec, mesh, travelled: 0, wet: !!this.level.waterAt(from) });
+    this.bullets.push({ by, pos: from.clone(), dir, left: Math.min(spec.range, dist + 0.25 + extra), local, spec, mesh, travelled: 0, wet: !!this.level.waterAt(from) });
   }
 
   throwNade(id: string, from: THREE.Vector3, to: THREE.Vector3, T: number, local: boolean) {
@@ -370,7 +400,7 @@ export class Projectiles {
     mesh.castShadow = true;
     mesh.position.copy(from);
     this.scene.add(mesh);
-    this.nades.push({ id, from: from.clone(), vel: nadeVelocity(from, to, T), pos: from.clone(), t: 0, T, local, mesh, landed: 0 });
+    this.nades.push({ id, from: from.clone(), vel: nadeVelocity(from, to, T), pos: from.clone(), t: 0, T, local, mesh, landed: 0, inside: false, over: false });
   }
 
   /** Removes a remote grenade once its detonation arrives. */
@@ -384,7 +414,7 @@ export class Projectiles {
 
   /** Everything it draws with. */
   materials(): THREE.Material[] {
-    for (const g of GUNS) if (!g.flame && !g.bow && g.throws === undefined) this.tracer(g);
+    for (const g of GUNS) if (!g.flame && !g.bow && g.throws === undefined && g.melee === undefined) this.tracer(g);
     return [this.nadeMat, ...this.tracerMats.values()];
   }
 
@@ -412,14 +442,18 @@ export class Projectiles {
       }
       const floorT = this.level.terrain.raycast(b.pos, b.dir, step);
       let ended = false;
-      this.dips(b, Math.min(step, hitT, floorT));
-      if (hitT <= step && hitT <= floorT) {
+      const body = this.bodies(b.pos, b.dir, Math.min(step, hitT, floorT), b.by, b.spec);
+      this.dips(b, Math.min(step, hitT, floorT, body?.t ?? Infinity));
+      if (body) {
+        body.hit(b.pos.addScaledVector(b.dir, body.t).clone(), b.dir);
+        ended = true;
+      } else if (hitT <= step && hitT <= floorT) {
         b.pos.addScaledVector(b.dir, hitT);
-        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone(), target }, b.spec);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: hitNormal ?? b.dir.clone().negate(), dir: b.dir.clone(), target }, b.spec, b.by);
         ended = true;
       } else if (floorT <= step) {
         b.pos.addScaledVector(b.dir, floorT);
-        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: new THREE.Vector3(0, 1, 0), dir: b.dir.clone(), target: null }, b.spec);
+        if (b.local) this.onBulletHit({ point: b.pos.clone(), normal: new THREE.Vector3(0, 1, 0), dir: b.dir.clone(), target: null }, b.spec, b.by);
         ended = true;
       } else {
         b.pos.addScaledVector(b.dir, step);
@@ -444,16 +478,19 @@ export class Projectiles {
     for (let i = 0; i < this.nades.length; i++) {
       const n = this.nades[i];
       let detonate = false;
-      if (n.t < n.T) {
-        n.t = Math.min(n.T, n.t + dt);
-        const prev = this.tmp.copy(n.pos);
+      if (!n.over) {
+        n.t = n.inside ? n.t + dt : Math.min(n.T, n.t + dt);
+        const prev = this.tmp.copy(n.pos), panes: THREE.Vector3[] = [];
         const next = nadeAt(n.from, n.vel, n.t, new THREE.Vector3());
-        const hit = nadeSegmentHit(this.level, prev, next);
+        const hit = nadeSegmentHit(this.level, prev, next, panes), way = next.clone().sub(prev);
         n.pos.copy(hit ?? next);
-        if (hit || n.t >= n.T) {
+        if (panes.length) n.inside = true;
+        if (n.local) for (const p of panes) this.onGlass(p, way.clone().divideScalar(dt || 1));
+        if (!hit && !n.inside && n.t >= n.T && glassAhead(this.level, n.pos, way)) n.inside = true;
+        if (hit || n.t >= (n.inside ? n.T + MORE : n.T)) {
           aboveGround(this.level, n.pos);
           detonate = true;
-          n.t = n.T;
+          n.over = true;
         }
         n.mesh.position.copy(n.pos);
         n.mesh.rotation.x += dt * 12;
@@ -465,7 +502,7 @@ export class Projectiles {
         this.nades.splice(i, 1);
         i--;
         this.onNadeDetonate(n.id, n.pos.clone());
-      } else if (!n.local && n.t >= n.T && n.landed > 1.5) {
+      } else if (!n.local && n.over && n.landed > 1.5) {
         this.scene.remove(n.mesh); // remote grenade: its impact message never came
         this.nades.splice(i, 1);
         i--;

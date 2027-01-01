@@ -17,7 +17,7 @@ import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './veh
 import { DESIGN, GRASS_LOOKS, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, type DesignDef, type GrassLook, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
 import { DOOR_SECS, DOOR_WAYS, type DoorDef, type DoorWay } from './door';
-import { LADDER, type LadderDef } from './ladders';
+import { LADDER, ROPE, type LadderDef } from './ladders';
 import { SKY, defaultSky, type SkyDef } from './sky';
 import { TREE, TREE_TYPES, defaultTree, type TreeDef, type TreeType } from './tree';
 import { ACTS, IFS, RULE_LIMITS, WHENS, parsePart, type RefKind, type RuleDef } from './rules';
@@ -75,6 +75,18 @@ export interface SpawnDef {
   z: number;
   y?: number;
 }
+/** The weapons of enemies: which slot they have in GUNS, and what they are called. */
+export const ENEMY_ARMS = {
+  rifle: { slot: 0, name: 'Assault rifle' }, pistol: { slot: 1, name: 'Pistol' }, spas: { slot: 8, name: 'SPAS-12' }, pkm: { slot: 3, name: 'PKM' },
+  ak74m: { slot: 4, name: 'AK-74M' }, ar15: { slot: 5, name: 'AR-15' }, aug: { slot: 6, name: 'AUG A4' },
+};
+/** An enemy: `turn` is where he looks, degrees; `walks` how far he goes from there on patrol, metres (0: he stays). */
+export interface EnemyDef extends SpawnDef {
+  turn: number;
+  weapon: keyof typeof ENEMY_ARMS;
+  walks: number;
+}
+export const ENEMY = { most: 40, walks: 40 };
 
 /**
  * A glowing box that lights what its front faces. (x, z) is its middle, `up` that middle's height
@@ -327,6 +339,7 @@ export interface LevelData {
   lines: LineDef[]; // drawn walls
   designs: DesignDef[]; // how those look
   spawns: SpawnDef[];
+  enemies: EnemyDef[];
   softBoxes: SoftBoxDef[];
   water: WaterDef | null;
   weather: WeatherDef | null;
@@ -646,6 +659,10 @@ export function parseLevel(raw: unknown): LevelData {
     }),
     designs,
     spawns: list(l.spawns, 'spawns', (s, at) => ({ x: num(s.x, `${at}.x`, -C, C), z: num(s.z, `${at}.z`, -C, C), ...height(s.y, at) })),
+    enemies: list(few(l.enemies ?? [], '“enemies”', ENEMY.most), 'enemies', (e, at): EnemyDef => {
+      if (typeof e.weapon !== 'string' || !Object.hasOwn(ENEMY_ARMS, e.weapon)) throw new Error(`${at}.weapon “${String(e.weapon)}” is unknown`);
+      return { x: num(e.x, `${at}.x`, -C, C), z: num(e.z, `${at}.z`, -C, C), ...height(e.y, at), turn: num(e.turn ?? 0, `${at}.turn`, 0, 360), weapon: e.weapon as EnemyDef['weapon'], walks: num(e.walks ?? 0, `${at}.walks`, 0, ENEMY.walks) };
+    }),
     softBoxes: list(l.softBoxes ?? [], 'softBoxes', (b, at) => ({
       x: num(b.x, `${at}.x`, -C, C),
       z: num(b.z, `${at}.z`, -C, C),
@@ -678,10 +695,10 @@ export function parseLevel(raw: unknown): LevelData {
       ...(Object.fromEntries(Object.entries(SKY).map(([k, [lo, hi]]) => [k, num(box[k], `sky.${k}`, lo, hi)])) as Record<keyof typeof SKY, number>), color: hex(box.color, 'sky.color'),
     },
     ladders: list(l.ladders ?? [], 'ladders', (d, at): LadderDef => {
-      if (d.look !== 'metal' && d.look !== 'wood') throw new Error(`${at}.look “${String(d.look)}” is unknown`);
+      if (d.look !== 'metal' && d.look !== 'wood' && d.look !== 'rope') throw new Error(`${at}.look “${String(d.look)}” is unknown`);
       return {
-        x: num(d.x, `${at}.x`, -C, C), z: num(d.z, `${at}.z`, -C, C), up: num(d.up ?? 0, `${at}.up`, -LIMITS.boxUp, LIMITS.boxUp), h: num(d.h, `${at}.h`, ...LADDER.h), lean: num(d.lean ?? 0, `${at}.lean`, ...LADDER.lean),
-        turn: num(d.turn, `${at}.turn`, 0, 360), w: num(d.w, `${at}.w`, ...LADDER.w), leaning: d.leaning === true, look: d.look, color: hex(d.color, `${at}.color`), ...height(d.y, at),
+        x: num(d.x, `${at}.x`, -C, C), z: num(d.z, `${at}.z`, -C, C), up: num(d.up ?? 0, `${at}.up`, -LIMITS.boxUp, LIMITS.boxUp), h: num(d.h, `${at}.h`, ...((d.look === 'rope' ? ROPE.h : LADDER.h) as readonly [number, number])), lean: num(d.lean ?? 0, `${at}.lean`, ...LADDER.lean),
+        turn: num(d.turn, `${at}.turn`, 0, 360), w: num(d.w, `${at}.w`, ...LADDER.w), leaning: d.leaning === true && d.look !== 'rope', look: d.look, ...(d.look === 'rope' && d.over !== undefined && { over: num(d.over, `${at}.over`, 0, 2) }), color: hex(d.color, `${at}.color`), ...height(d.y, at),
       };
     }),
     fires: list(l.fires ?? [], 'fires', (f, at) => ({
@@ -729,5 +746,5 @@ export const DEFAULT_LEVEL: LevelData = parseLevel(defaultJson);
 export const DEMO_LEVEL: LevelData = parseLevel(demoJson);
 
 export function emptyLevel(): LevelData {
-  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], ladders: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes };
+  return { version: LEVEL_VERSION, name: 'Untitled level', arena: 44, border: false, camera: defaultCamera(), objectRes: 12, terrain: { res: 4, areas: [], sculpt: {}, paths: [], roads: [], bridges: [], holes: [], rounds: [] }, walls: [], targets: [], trees: [], houses: [], vehicles: [], models: [], crafts: [], ladders: [], poles: [], patches: [], lines: [], designs: defaultDesigns(), enemies: [], spawns: [{ x: 0, z: 18 }], softBoxes: [], water: null, weather: null, sky: defaultSky(), fires: [], springs: [], zones: [], rules: [], lighting: defaultLighting(), time: 'Day', times: {}, day: DAY.minutes };
 }

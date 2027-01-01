@@ -1,6 +1,7 @@
 import { between, fine, limb, scuffed, type P3, type Paint } from './body';
 import { bowGeometry } from './bow';
 import { bottleGeometry, canGeometry, nadeGeometry } from './firebomb';
+import { MELEE_MODELS } from './melee';
 import { spasGeometry } from './spas';
 
 /**
@@ -214,7 +215,7 @@ const legs: Paint = (x, y, z) => {
 };
 export const bipodGeometry = fine([-0.16, -0.34, -0.03], [0.16, 0.02, 0.05], legs);
 
-/** In the order of GUNS, after the flamethrower: PKM, AK-74M, AR-15, AUG A4, the bow, see bow.ts, the SPAS-12, see spas.ts, and what is thrown, see firebomb.ts. */
+/** In the order of GUNS, after the flamethrower: PKM, AK-74M, AR-15, AUG A4, the bow, see bow.ts, the SPAS-12, see spas.ts, what is thrown, see firebomb.ts, and what one strikes with, see melee.ts. */
 export const ARMS = [
   fine([-0.06, -0.13, -0.37], [0.06, 0.15, 0.84], pkm),
   fine([-0.05, -0.13, -0.31], [0.04, 0.14, 0.67], ak),
@@ -225,6 +226,7 @@ export const ARMS = [
   nadeGeometry,
   bottleGeometry,
   canGeometry,
+  ...MELEE_MODELS,
 ];
 export const ARM_MAGAZINES = [
   fine([-0.06, -0.16, 0.02], [0.06, 0.08, 0.21], pkmBox),

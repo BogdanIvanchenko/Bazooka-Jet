@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LADDER, ladderWay } from '../ladders';
+import { LADDER, ROPE, ladderWay } from '../ladders';
 
 /** Finds the lines that ladders snap to: where a wall, house or cliff meets the ground, and its edge above that. */
 
@@ -117,6 +117,116 @@ function upTo(ray: Ray, foot: THREE.Vector3, way: number): WallLine | null {
     return far;
   };
   return { foot, top: new THREE.Vector3(foot.x + wx * gap(end), edge, foot.z + wz * gap(end)), turn: ((way * 180) / Math.PI + 720) % 360, out, sides: [side(1), side(-1)] };
+}
+
+/** Where a rope hangs: its upper end, and the line of the edge that it goes over. */
+export interface RopeSpot {
+  top: THREE.Vector3;
+  turn?: number; // degrees, from outside towards what it is tied to
+  over: number; // see LadderDef
+  line: WallLine | null;
+}
+const HIGH = 1.2; // m: lower places need no rope
+const SIDE = Math.PI / 2;
+
+/** The place for a rope where the mouse points: the edge next to it, or (`straight`) what is right above the free space there. `view` is the way the mouse looks. */
+export function ropeAt(ray: Ray, p: THREE.Vector3, view: THREE.Vector3, straight: boolean): RopeSpot | null {
+  if (!straight) {
+    const flat = Math.abs(floorBelow(ray, new THREE.Vector3(p.x - view.x * 0.03, p.y + 0.1, p.z - view.z * 0.03), 1) - p.y) < 0.06, at = flat ? p : above(ray, p, view);
+    let edge = at && edgeAt(ray, at);
+    if (!edge && flat) { // the floor in front of a wall
+      const wall = wallAt(ray, p), w = wall && ladderWay(wall.turn);
+      edge = wall && w && edgeAt(ray, new THREE.Vector3(wall.top.x + w.x * 0.15, wall.top.y, wall.top.z + w.y * 0.15), 1);
+    }
+    if (edge) return edge;
+  }
+  // down through what it is, to its lower side
+  for (let y = p.y - 0.05; y > p.y - 9; y -= 0.1) {
+    const from = new THREE.Vector3(p.x, y, p.z), free = ray(from, DOWN, 60);
+    if (free > HIGH && free < 60) return { top: from.setY(y + 0.08), over: 0, line: null };
+  }
+  return null;
+}
+/** The top of a wall that one points at. */
+function above(ray: Ray, p: THREE.Vector3, view: THREE.Vector3): THREE.Vector3 | null {
+  const d = new THREE.Vector3(view.x, 0, view.z);
+  if (d.lengthSq() < 1e-6) return null;
+  d.normalize();
+  for (let y = p.y; y < p.y + ROPE.h[1]; y += 0.1) {
+    const o = new THREE.Vector3(p.x - d.x * 0.1, y, p.z - d.z * 0.1);
+    if (ray(o, d, 0.6) < 0.6) continue;
+    const top = floorBelow(ray, o.addScaledVector(d, 0.25), 0.6);
+    if (top > -Infinity) return o.setY(top);
+  }
+  return null;
+}
+/** The closest edge around a place on top of something. */
+function edgeAt(ray: Ray, p: THREE.Vector3, reach = 4): RopeSpot | null {
+  /** How far it is to the edge, and how high it is there. */
+  const walk = (o: THREE.Vector3, a: number, max: number): [number, number] | null => {
+    const dx = Math.sin(a), dz = Math.cos(a);
+    let y = o.y;
+    for (let t = 0.1; t < max; t += 0.1) {
+      const q = new THREE.Vector3(o.x + dx * t, y + 0.6, o.z + dz * t), now = floorBelow(ray, q, 60);
+      if (now > y + 0.55) return null; // a wall
+      if (now > y - HIGH) {
+        y = now;
+        continue;
+      }
+      if (now === -Infinity) return null;
+      let lo = t - 0.1, hi = t;
+      for (let i = 0; i < 5; i++) {
+        const mid = (lo + hi) / 2;
+        if (floorBelow(ray, q.set(o.x + dx * mid, y + 0.6, o.z + dz * mid), 60) > y - HIGH) lo = mid;
+        else hi = mid;
+      }
+      return [hi, y];
+    }
+    return null;
+  };
+  let way = 0, near = reach, high = 0;
+  for (let i = 0; i < LOOKS; i++) {
+    const a = (i / LOOKS) * 2 * Math.PI, e = walk(p, a, near);
+    if (e && e[0] < near) [near, high, way] = [e[0], e[1], a];
+  }
+  if (near >= reach) return null;
+  // which way the edge goes: seen from a place just behind it
+  const e = new THREE.Vector3(p.x + Math.sin(way) * near, high, p.z + Math.cos(way) * near);
+  const from = (a: number, s: number, back: number) => new THREE.Vector3(e.x - Math.sin(a) * back + Math.cos(a) * s, high + 0.05, e.z - Math.cos(a) * back - Math.sin(a) * s);
+  const row = (a: number) => {
+    const out: [number, number][] = [];
+    for (let k = -5; k <= 5; k++) {
+      const s = k * 0.15, t = walk(from(a, s, 0.3), a, 0.9);
+      if (t) out.push([s, t[0]]);
+    }
+    return out;
+  };
+  for (let round = 0; round < 2; round++) {
+    const pts = row(way), slopes = pts.flatMap(([s, t], i) => pts.slice(i + 1).filter(([q]) => q - s > 0.4).map(([q, v]) => (v - t) / (q - s))).sort((q, v) => q - v);
+    if (slopes.length) way -= Math.atan(slopes[slopes.length >> 1]);
+  }
+  const straight = Math.round(way / SIDE) * SIDE;
+  if (Math.abs(way - straight) < 0.2) way = straight;
+  const last = walk(from(way, 0, 0.3), way, 0.9);
+  if (!last) return null;
+  const top = from(way, 0, 0.3 - last[0] - ROPE.gap), turn = (((way + Math.PI) * 180) / Math.PI + 720) % 360;
+  top.y = last[1] + 0.03;
+  for (let i = 0; i < 4 && ray(new THREE.Vector3(top.x, top.y + 0.1, top.z), DOWN, HIGH) < HIGH; i++) { // past a gutter
+    top.x += Math.sin(way) * 0.1;
+    top.z += Math.cos(way) * 0.1;
+  }
+  const level = (back: number) => Math.abs(floorBelow(ray, new THREE.Vector3(top.x - Math.sin(way) * back, top.y + 0.4, top.z - Math.cos(way) * back), 1) - top.y) < 0.2;
+  const side = (s: number) => {
+    let far = 0;
+    while (far < 4) {
+      const t = walk(from(way, s * (far + 0.125), 0.3), way, 0.9);
+      if (!t || Math.abs(t[0] - last[0]) > 0.1 || Math.abs(t[1] - last[1]) > 0.15) break;
+      far += 0.125;
+    }
+    return far;
+  };
+  const foot = from(way, 0, 0.3 - last[0]).setY(last[1]), b = side(1), a = side(-1); // one looks from outside, so left is the other way round
+  return { top, turn, over: level(ROPE.over) ? ROPE.over : ROPE.gap + 0.1, line: { foot, top: foot, turn, out: 0, sides: [a, b] } };
 }
 
 /** Both ends of the line, for showing it, and the way along it. */

@@ -7,9 +7,10 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines, shotgun shells and gas cylinders that land, cases that fall into water, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines, shotgun shells and gas cylinders that land, cases that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
+  night: { file: new URL('./sounds/night.webm', import.meta.url).href, level: 1.8 }, // in any weather that is silent itself, but not while it snows
   rain: { file: new URL('./sounds/rain.mp3', import.meta.url).href, level: 6.5 }, // it is recorded very quietly
   heavyRain: { file: new URL('./sounds/heavyrain.mp3', import.meta.url).href, level: 0.45 },
   sandstorm: { file: new URL('./sounds/sandstorm.webm', import.meta.url).href, level: 0.8 },
@@ -17,7 +18,8 @@ const BACKGROUNDS = {
 /** What one hears with the head under water, instead of the weather. */
 const DEPTHS = { file: new URL('./sounds/underwater.webm', import.meta.url).href, level: 0.4 };
 const CALM = 3; // m/s: with more wind than this, rain sounds heavy
-function backgroundOf(w: WeatherDef | null) {
+function backgroundOf(w: WeatherDef | null, night: boolean) {
+  if (night && (!w || w.kind === 'sun' || w.kind === 'cloud')) return BACKGROUNDS.night;
   if (w?.kind === 'sun') return BACKGROUNDS.clear;
   if (w?.kind === 'sand') return BACKGROUNDS.sandstorm;
   if (w?.kind !== 'rain') return null;
@@ -56,10 +58,13 @@ const HULLS = [
   { file: new URL('./sounds/shell2.wav', import.meta.url).href, louder: 1.6 },
 ];
 const GRENADE = new URL('./sounds/grenade.wav', import.meta.url).href;
+const DEPTH_CHARGE = new URL('./sounds/watergrenade.wav', import.meta.url).href;
 /** The string of the bow is drawn: it creaks more and more. `last`: when the loudest creak comes, at the end. */
 const STRING = { file: new URL('./sounds/bowstring.wav', import.meta.url).href, last: 1.30 };
 /** So much of it is left out if drawing takes `secs`, so that the last creak comes when the string is fully drawn. */
 export const stringFrom = (secs: number) => max(0, STRING.last - secs);
+/** A rope creaks under someone who climbs it. `join`: seconds in which its end fades into its beginning, as it is repeated. */
+const ROPE = { file: new URL('./sounds/rope.wav', import.meta.url).href, join: 0.5 };
 const PISTOL = new URL('./sounds/pistol.wav', import.meta.url).href;
 const SHOTGUN = new URL('./sounds/shotgun.wav', import.meta.url).href;
 const COLLAPSE = { file: new URL('./sounds/collapse.webm', import.meta.url).href, from: 0.06 }; // without the silence before it
@@ -77,6 +82,13 @@ const FIRE = { file: new URL('./sounds/fire.webm', import.meta.url).href, level:
 const BIG_THUNDER = { file: new URL('./sounds/bigthunder.webm', import.meta.url).href, level: 1.1, from: 0.155 };
 const JOIN = 1.5; // seconds in which the end of one fades into its beginning
 const SMALL = 0.12, MOST = [24, 44]; // sounds at the same time: of quiet ones, and of all
+
+/** So that it can be repeated: its end fades into its beginning, for `join` samples. */
+const joined = (a: Wave, join: number): Wave => {
+  const n = a.length - join, b = a.slice(0, n);
+  for (let i = 0; i < join; i++) b[i] = a[i] * Math.sin((Math.PI / 2) * (i / join)) + a[n + i] * Math.cos((Math.PI / 2) * (i / join));
+  return b;
+};
 
 /** Where something sounds: `inside` 0 (in the open) to 1 (walls and a roof all around). */
 export interface Place {
@@ -119,6 +131,7 @@ export class Sound {
   private fireAsked = false;
   private readonly burning = new Map<number, { src: AudioBufferSourceNode; gain: GainNode; dull: BiquadFilterNode; pan: StereoPannerNode }>(); // the fires one hears
   private readonly jetting = new Map<number, { src: AudioBufferSourceNode; gain: GainNode; dull: BiquadFilterNode; pan: StereoPannerNode }>(); // flamethrowers
+  private readonly creaking: typeof this.jetting = new Map(); // ropes, by who climbs them
   private under = false; // the head is under water
   private struck = 0; // which thunder was heard last
   on = true;
@@ -136,6 +149,7 @@ export class Sound {
       this.background(null);
       this.fires([]);
       this.jets([]);
+      this.ropes([]);
     });
   }
 
@@ -153,9 +167,11 @@ export class Sound {
       this.steps(FLOOR).then((w) => (this.waves.floor = w)),
       this.magazines().then((w) => (this.waves.mag = w)),
       Promise.all(HULLS.map(async ({ file, louder }) => (await this.whole(file)).map((s) => s.map((v) => v * louder)))).then((w) => (this.waves.hull = w)),
+      this.whole(ROPE.file).then((w) => (this.waves.rope = [w.map((s) => joined(s, ROPE.join * RATE))])),
       this.whole(STRING.file).then((w) => (this.waves.string = [w])),
       this.whole(PISTOL).then((w) => (this.waves.pistol = [w])),
       this.whole(SHOTGUN).then((w) => (this.waves.shotgun = [w])),
+      this.whole(DEPTH_CHARGE).then((w) => (this.waves.depthCharge = [w])),
       this.whole(GRENADE).then((w) => (this.waves.grenade = [w])),
       this.whole(COLLAPSE.file).then((w) => (this.waves.collapse = [w.map((s) => s.slice(COLLAPSE.from * RATE))])),
       this.whole(CYLINDER).then((w) => (this.waves.cylinder = [w])),
@@ -260,10 +276,10 @@ export class Sound {
 
   /**
    * For every frame: what the weather is, and how much is one inside? Its sound swells and fades slowly, and walls and a roof keep most of it out.
-   * `water`: is one in water, or even the head? Then that is heard, at once, and hardly anything of the weather.
+   * `night`: then crickets and owls are heard, unless the weather is louder. `water`: is one in water, or even the head? Then that is heard, at once, and hardly anything of the weather.
    */
-  background(weather: WeatherDef | null, inside = 0, water: '' | 'in' | 'under' = '') {
-    const { ctx, master } = this, now = backgroundOf(weather), under = water === 'under', shut = under ? 1 : inside;
+  background(weather: WeatherDef | null, inside = 0, water: '' | 'in' | 'under' = '', night = false) {
+    const { ctx, master } = this, now = backgroundOf(weather, night), under = water === 'under', shut = under ? 1 : inside;
     if (!ctx || !master || ctx.state !== 'running') return;
     if (now && !this.backgrounds.has(now.file)) void this.load(now.file, ctx, master);
     if (water && !this.backgrounds.has(DEPTHS.file)) void this.load(DEPTHS.file, ctx, master); // before the head goes under
@@ -296,6 +312,12 @@ export class Sound {
     const { ctx, master, jetting } = this, wave = this.waves.jet[0];
     if (!ctx || !master || ctx.state !== 'running' || !wave || (!all.length && !jetting.size)) return;
     this.keep(jetting, this.buffer(wave), all, (f) => this.level('jet', f.far) * f.loud * (f.behind ? 0.5 : 1), 0.03, 0.06);
+  }
+  /** For every frame: the ropes that someone climbs. */
+  ropes(all: HeardFire[]) {
+    const { ctx, master, creaking } = this, wave = this.waves.rope[0];
+    if (!ctx || !master || ctx.state !== 'running' || !wave || (!all.length && !creaking.size)) return;
+    this.keep(creaking, this.buffer(wave), all, (f) => this.level('rope', f.far) * f.loud * (f.behind ? 0.5 : 1), 0.05, 0.08);
   }
   /** Sounds that go on: those of `all` are heard, the others end. They swell and fade in so many seconds. */
   private keep(playing: typeof this.burning, wave: AudioBuffer, all: HeardFire[], level: (f: HeardFire) => number, swell: number, fade: number) {
@@ -362,9 +384,7 @@ export class Sound {
     const from = await ctx.decodeAudioData(await (await fetch(file)).arrayBuffer()), join = Math.round(JOIN * ctx.sampleRate), n = from.length - join;
     const loop = ctx.createBuffer(from.numberOfChannels, n, ctx.sampleRate);
     for (let c = 0; c < from.numberOfChannels; c++) {
-      const a = from.getChannelData(c), b = loop.getChannelData(c);
-      b.set(a.subarray(0, n));
-      for (let i = 0; i < join; i++) b[i] = a[i] * Math.sin((Math.PI / 2) * (i / join)) + a[n + i] * Math.cos((Math.PI / 2) * (i / join));
+      loop.copyToChannel(joined(from.getChannelData(c), join), c);
     }
     return loop;
   }

@@ -7,7 +7,7 @@ import { Details } from '../detail';
 import { Configurator } from '../configurator';
 import type { Sharp } from '../blur';
 import type { GlowPanel } from '../glow';
-import { CAMERA, DAY, type CameraNumber, defaultCamera, DEFAULT_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
+import { CAMERA, DAY, ENEMY, ENEMY_ARMS, type CameraNumber, defaultCamera, DEFAULT_LEVEL, LIMITS, MOODS, OLD_MOODS, TIMES, isMood, moodOf, defaultGlow, defaultWater, type GlowDef, OBJECT_RES, TERRAIN_RES, WATER_RES, FLOW_RES, WALL_COLOR, defaultFire, defaultLighting, defaultSpring, emptyLevel, parseLevel, type WeatherDef, WEATHER, WEATHERS, type LevelData, type LightColor, type LightNumber, type LightingDef, type WaterDef } from '../leveldata';
 import { fireLight } from '../fire';
 import { WATER_LOOK, type WaterLook } from '../foam';
 import { GROUND, GROUNDS, type GroundDef, type GroundNumber } from '../ground';
@@ -29,6 +29,7 @@ import { checkLevel, conflict, outside, type Strip } from './check';
 import {
   areaDefs, itemBox, itemFoot, itemLabels, itemName, itemSize, itemsOf, newId, modelOf, movesOf, refFits, round3, rulesOf, sideways, toLevel, turnItem,
   craftsIn, type AreaItem, type CraftItem, type Extras, type Item, type FireItem, type HouseItem, type LightItem, type Prop, type Settings, type LadderItem, type SpringItem, type TargetItem, type TreeItem, type VehicleItem, type WallItem, type ZoneItem,
+  type EnemyItem,
 } from './items';
 import { insideLoop, loopArea, loopDepth, smoothLoop, type Pt } from './outline';
 import { ruleCards, ruleRefs, type EditRule } from './rulecards';
@@ -47,8 +48,8 @@ import { HOUSE, HOUSE_NAMES, HOUSE_TYPES, defaultHouse } from '../houses';
 import { VEHICLE, VEHICLE_NAMES, VEHICLE_TYPES, defaultVehicle } from '../vehicles';
 import { ROAD, ROAD_CELLS, ROAD_RES, defaultRoad, roadCells, roadWidth, type RoadDef } from '../roads';
 import { POLE, defaultPole, poleSpots, type PoleDef } from '../poles';
-import { LADDER, defaultLadder, hitLadder, ladderWay, leanOn } from '../ladders';
-import { floorBelow, lineEnds, wallAt, type Ray, type WallLine } from './walls';
+import { LADDER, ROPE, defaultLadder, defaultRope, hitLadder, ladderWay, leanOn } from '../ladders';
+import { floorBelow, lineEnds, ropeAt, wallAt, type Ray, type WallLine } from './walls';
 import { newId as newLevelId, shelf } from '../shelf';
 import type { Chosen } from '../gallery';
 import { DEMO } from '../demo';
@@ -117,7 +118,9 @@ const PRESETS: Preset[] = [
   ...VEHICLE_TYPES.map((type): Preset => ({ label: VEHICLE_NAMES[type], key: '', make: () => ({ id: 0, kind: 'vehicle', x: 0, z: 0, ...defaultVehicle(type) }) })),
   { label: 'Ladder', key: '', make: () => ({ id: 0, kind: 'ladder', x: 0, z: 0, ...defaultLadder(false) }) },
   { label: 'Leaning ladder', key: '', make: () => ({ id: 0, kind: 'ladder', x: 0, z: 0, ...defaultLadder(true) }) },
+  { label: 'Rope', key: '', make: () => ({ id: 0, kind: 'ladder', x: 0, z: 0, ...defaultRope() }) },
   { label: 'Player spawn', key: '0', make: () => ({ id: 0, kind: 'spawn', x: 0, z: 0 }) },
+  { label: 'Enemy', key: '', make: () => ({ id: 0, kind: 'enemy', x: 0, z: 0, turn: 0, weapon: 'rifle', walks: 4 }) },
   {
     label: 'Soft box', key: 'K',
     make: () => ({ id: 0, kind: 'light', x: 0, z: 0, up: BOX_UP, w: 1.5, d: 1.5, turn: 0, tilt: 0, color: '#ffd9a0', power: 1, range: 12, soft: 1 }),
@@ -132,7 +135,7 @@ const PRESETS: Preset[] = [
 
 /** Things with handles. */
 type Handled = WallItem | SpringItem | LadderItem | AreaItem | LightItem | FireItem | ZoneItem | TreeItem | HouseItem;
-const MOST = { ladder: [LADDER.most, 'ladders'], craft: [CRAFT.most, 'models'], house: [HOUSE.most, 'houses'], vehicle: [VEHICLE.most, 'vehicles'], tree: [TREE.most, 'trees'], light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
+const MOST = { enemy: [ENEMY.most, 'enemies'], ladder: [LADDER.most, 'ladders'], craft: [CRAFT.most, 'models'], house: [HOUSE.most, 'houses'], vehicle: [VEHICLE.most, 'vehicles'], tree: [TREE.most, 'trees'], light: [LIMITS.softBoxes, 'lights'], fire: [LIMITS.fires, 'fires'], spring: [LIMITS.springs, 'water blocks'], zone: [RULE_LIMITS.zones, 'zones'] } as const;
 
 /** Handles of a wall: one per side, plus its height (h). An area has its height and a handle to move it (m). A leaning ladder has one at each end. */
 type Handle = '+x' | '-x' | '+z' | '-z' | 'h' | 'm' | 'top' | 'foot';
@@ -966,6 +969,10 @@ export class Editor {
   private placeGhost() {
     if (!this.ghost || !this.hasRoom(1) || !this.hasMore([this.ghost.item])) return;
     this.updateGhost();
+    if (this.ghost.item.kind === 'ladder' && this.ghost.item.look === 'rope' && !this.ropeSpot) {
+      this.toast('A rope needs a high place: point at the edge of a roof, a wall, a bridge or a cliff', true);
+      return;
+    }
     const item = { ...this.ghost.item, id: newId() };
     if (outside(itemFoot(item), this.set.arena / 2)) {
       this.toast('That is outside the arena', true);
@@ -996,15 +1003,17 @@ export class Editor {
 
   // ---------- ladders ----------
 
+  private ropeSpot = false; // the mouse points at a place for a rope
   private snapped: WallLine | null = null; // the line that a ladder snaps to
   private readonly snapBar = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff9a3c, depthTest: false, transparent: true, opacity: 0.9 }));
 
   /** Rays that stop at everything ladders can stand on or lean against. */
-  private solidRay(): Ray {
+  private solidRay(hit: { kind?: Item['kind'] } = {}): Ray {
     const { level } = this.host, made = new Map<Item, VoxelPiece>(), box = new THREE.Box3(), at = new THREE.Vector3(), line = new THREE.Ray();
     const things = this.items.filter((i) => ['wall', 'target', 'tree', 'house', 'vehicle', 'craft'].includes(i.kind) && !this.cutAway(i)).map((i) => ({ i, box: itemBox(i, new THREE.Box3(), this.groundAt(i)) }));
     return (o, d, max) => {
       let best = Math.min(level.raycastStatic(o, d, max), max);
+      hit.kind = undefined;
       line.set(o, d);
       for (const { i, box: b } of things) {
         box.copy(b);
@@ -1014,11 +1023,16 @@ export class Editor {
         const s = i.kind === 'wall' || i.kind === 'target' ? undefined : modelOf(i);
         if (!s) {
           best = t;
+          hit.kind = i.kind;
           continue;
         }
         let p = made.get(i);
         if (!p) made.set(i, (p = new VoxelPiece(s.cells, s, new THREE.Vector3(i.x - s.x, (i.kind === 'tree' ? treeFoot(this.groundAt(i), this.lowUnder(i)) : this.groundAt(i) + (i.kind === 'craft' ? i.up : 0)) - s.y, i.z - s.z), s.voxel, {}, null)));
-        best = Math.min(best, p.raycast(o, d, best)?.t ?? Infinity);
+        const far = p.raycast(o, d, best)?.t ?? Infinity;
+        if (far < best) {
+          best = far;
+          hit.kind = i.kind;
+        }
       }
       return best < max ? best : Infinity;
     };
@@ -1056,6 +1070,7 @@ export class Editor {
   }
   /** Puts a ladder where the mouse is: on the line of the wall there, as high as that is. Alt keeps it from snapping. */
   private putLadder(i: LadderItem, fresh = false) {
+    if (i.look === 'rope') return this.putRope(i, fresh);
     const ray = this.solidRay(), p = this.solidFloor(ray);
     if (!p) return;
     const was = this.snapped, line = (this.snapped = this.freeSnap ? null : wallAt(ray, p));
@@ -1080,10 +1095,49 @@ export class Editor {
     } else Object.assign(i, { h: round3(clamp(line.top.y - foot.y + 0.2, ...LADDER.h)), lean: 0, turn: round3(line.turn) });
     this.setFoot(i, foot);
   }
+  /** Hangs a rope where the mouse is: over the edge next to it, or straight down from there (with Alt, and from trees). It reaches the ground, unless it was made shorter. */
+  private putRope(i: LadderItem, fresh = false) {
+    const hit: { kind?: Item['kind'] } = {}, ray = this.solidRay(hit), p = this.solidPoint(ray), spot = p && ropeAt(ray, p, this.ray.ray.direction, this.freeSnap || hit.kind === 'tree');
+    this.ropeSpot = !!spot;
+    this.snapped = spot?.line ?? null;
+    if (!spot) return;
+    const { top, line } = spot, was = this.ladderFoot(i), short = fresh ? 0 : was.y - floorBelow(ray, was.clone().setY(was.y + 0.3));
+    if (line && line.turn % 90 === 0) { // along the edge it keeps to the grid
+      const w = ladderWay(line.turn), along = clamp(Math.abs(w.y) > 0.5 ? (this.snap(top.x) - top.x) * Math.sign(w.y) : -(this.snap(top.z) - top.z) * Math.sign(w.x), -line.sides[1], line.sides[0]);
+      top.x += w.y * along;
+      top.z -= w.x * along;
+    }
+    const floor = floorBelow(ray, top.clone().setY(top.y - 0.1));
+    if (floor === -Infinity) return;
+    const y = Math.max(floor + (short > 0.3 && short < top.y - floor - 1 ? short : 0.1), top.y - ROPE.h[1]);
+    i.turn = round3(spot.turn ?? (((this.yaw * 180) / Math.PI + 180) % 360 + 360) % 360);
+    if (spot.over) i.over = round3(spot.over);
+    else delete i.over;
+    this.setFoot(i, top.clone().setY(y));
+    i.h = round3(clamp(top.y - y, ...ROPE.h));
+  }
+  /** Makes a rope longer or shorter: its lower end follows the mouse. */
+  private cutRope(i: LadderItem) {
+    const at = this.handleCoord(i, 'h', 0), foot = this.ladderFoot(i), top = foot.y + i.h;
+    if (at === null) return;
+    const floor = floorBelow(this.solidRay(), new THREE.Vector3(foot.x, top - 0.2, foot.z));
+    let y = Math.max(at, floor + 0.1);
+    if (y < floor + 0.3) y = floor + 0.1;
+    y = clamp(y, top - ROPE.h[1], top - ROPE.h[0]);
+    this.setFoot(i, foot.setY(y));
+    i.h = round3(top - y);
+  }
   /** Moves one end of a leaning ladder. Its top goes along what the mouse points at and snaps to edges; in the air it follows the mouse. */
   private moveEnd(d: Extract<Drag, { mode: 'rung' }>) {
-    const { item: i, hold } = d, ray = this.solidRay(), mouse = this.mouse.clone();
+    const { item: i, hold } = d, mouse = this.mouse.clone();
+    if (i.look === 'rope' && d.end === 'top') return this.putRope(i);
+    const ray = this.solidRay();
     this.mouse.add(d.grab);
+    if (i.look === 'rope') {
+      this.cutRope(i);
+      this.mouse.copy(mouse);
+      return;
+    }
     let foot = hold, rest: THREE.Vector3 | null = hold;
     if (d.end === 'foot') {
       const p = this.solidFloor(ray);
@@ -1128,7 +1182,7 @@ export class Editor {
   }
   /** Shows the line that it snaps to. */
   private syncSnapLine() {
-    const busy = this.ghost ? this.ghost.item.kind === 'ladder' && this.overCanvas : this.drag?.mode === 'move' && this.drag.moved, bar = this.snapBar;
+    const busy = this.ghost ? this.ghost.item.kind === 'ladder' && this.overCanvas : this.drag?.mode === 'rung' ? this.drag.item.look === 'rope' && this.drag.end === 'top' : this.drag?.mode === 'move' && this.drag.moved, bar = this.snapBar;
     if (!busy) this.snapped = null;
     bar.visible = !!this.snapped;
     if (!this.snapped) return;
@@ -1221,7 +1275,7 @@ export class Editor {
   private get handleItem(): Handled | null {
     if (this.selected.size !== 1 || this.preset || this.groundTool) return null;
     const i = this.selection[0];
-    return !i || i.kind === 'spawn' || i.kind === 'target' || i.kind === 'vehicle' || i.kind === 'craft' ? null : i;
+    return !i || i.kind === 'spawn' || i.kind === 'enemy' || i.kind === 'target' || i.kind === 'vehicle' || i.kind === 'craft' ? null : i;
   }
 
   /**
@@ -3251,7 +3305,7 @@ export class Editor {
     else if (this.ghost) {
       this.updateGhost();
       const { item, obj } = this.ghost;
-      obj.visible = this.overCanvas;
+      obj.visible = this.overCanvas && (item.kind !== 'ladder' || item.look !== 'rope' || this.ropeSpot);
       placeObject(obj, item, this.groundAt(item), this.lowUnder(item), 0, this.set.objectRes);
       if (obj.visible) {
         const bad = outside(itemFoot(item), this.set.arena / 2) || this.items.some((i) => i.kind !== 'area' && conflict(item, i, itemFoot(item, undefined, this.groundAt(item)), itemFoot(i, undefined, this.groundAt(i))));
@@ -3281,13 +3335,13 @@ export class Editor {
 
     const w = this.handleItem;
     for (const [h, m] of this.handles) {
-      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'ladder' && w.leaning ? h === 'top' || h === 'foot' : h === 'top' || h === 'foot' ? false : w.kind === 'light' || w.kind === 'fire' || w.kind === 'tree' || w.kind === 'ladder' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
+      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'ladder' && (w.leaning || w.look === 'rope') ? h === 'top' || h === 'foot' : h === 'top' || h === 'foot' ? false : w.kind === 'light' || w.kind === 'fire' || w.kind === 'tree' || w.kind === 'ladder' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
       if (!w || !m.visible) continue;
       m.position.copy(this.handlePos(w, h));
       m.scale.setScalar(this.host.camera.position.distanceTo(m.position) * (h === handle ? 0.015 : 0.011));
     }
     if (this.posing) {
-      const things = new Set<THREE.Object3D>(this.items.filter((i) => i.kind !== 'spawn' && i.kind !== 'light').map((i) => this.objects.get(i.id)!));
+      const things = new Set<THREE.Object3D>(this.items.filter((i) => i.kind !== 'spawn' && i.kind !== 'enemy' && i.kind !== 'light').map((i) => this.objects.get(i.id)!));
       for (const c of this.root.children) if (!things.has(c)) c.visible = false;
       return;
     }
@@ -3425,7 +3479,7 @@ export class Editor {
     for (const i of this.items) if (i.kind === 'target') voxels += voxelCount(i.type, this.set.objectRes);
     const n = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).length;
     const doors = this.items.filter((i) => i.kind === 'wall' && i.door).length;
-    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('tree') ? `${n('tree')} trees · ` : ''}${n('house') ? `${n('house')} houses · ` : ''}${n('vehicle') ? `${n('vehicle')} vehicles · ` : ''}${n('craft') ? `${n('craft')} models · ` : ''}${n('spawn')} spawns · ${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.roads.length ? `${this.roads.length} roads · ` : ''}${posts ? `${posts} poles · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
+    this.stats.textContent = `${n('wall') - doors} walls · ${doors ? `${doors} doors · ` : ''}${n('target')} targets · ${n('tree') ? `${n('tree')} trees · ` : ''}${n('house') ? `${n('house')} houses · ` : ''}${n('vehicle') ? `${n('vehicle')} vehicles · ` : ''}${n('craft') ? `${n('craft')} models · ` : ''}${n('spawn')} spawns · ${n('enemy') ? `${n('enemy')} enemies · ` : ''}${n('light')} lights · ${n('fire') ? `${n('fire')} fires · ` : ''}${n('spring') ? `${n('spring')} water blocks · ` : ''}${n('zone') ? `${n('zone')} zones · ` : ''}${this.rules.length ? `${this.rules.length} rules · ` : ''}${areaDefs(this.items).length} ground areas · ${this.paths.length ? `${this.paths.length} paths · ` : ''}${this.lines.length ? `${this.lines.length} drawn walls · ` : ''}${this.roads.length ? `${this.roads.length} roads · ` : ''}${posts ? `${posts} poles · ` : ''}${this.host.level.scenery.count.rocks ? `${this.host.level.scenery.count.rocks} rocks · ` : ''}${this.host.level.scenery.count.grass ? `${this.host.level.scenery.count.grass.toLocaleString('en')} tufts of grass · ` : ''}${voxels.toLocaleString('en')} voxels`;
   }
 
   private buildProps() {
@@ -3625,6 +3679,14 @@ export class Editor {
     if (cars.length) this.vehicleFields(p, cars);
     const crafts = sel.filter((i): i is CraftItem => i.kind === 'craft');
     if (crafts.length) this.craftFields(p, crafts);
+    const foes = sel.filter((i): i is EnemyItem => i.kind === 'enemy');
+    if (foes.length) {
+      const arms = Object.keys(ENEMY_ARMS) as EnemyItem['weapon'][];
+      this.choiceField(p, 'Weapon', 'Its numbers are those of the players, see Configurator → Weapons', arms.map((k) => ENEMY_ARMS[k].name), arms.indexOf(foes[0].weapon), (i) => foes.forEach((f) => (f.weapon = arms[i])));
+      this.rangeField(p, 'Direction', 'Where he looks while he is on guard', foes[0].turn, 345, 15, '°', (v) => foes.forEach((f) => (f.turn = v)), true);
+      this.rangeField(p, 'Patrol', 'How far he walks around from here. At 0 he stays where he is', foes[0].walks, ENEMY.walks, 1, 'm', (v) => foes.forEach((f) => (f.walks = v)), true);
+      p.append(el('div', { className: 'dim' }, 'Health, speed and how well enemies fight are set in the Configurator, under Enemies.'));
+    }
     if (one?.kind === 'fire') this.fireFields(p, one);
     if (one?.kind === 'spring') this.springFields(p, one);
     if (one?.kind === 'ladder') this.ladderFields(p, one);
@@ -4036,6 +4098,16 @@ export class Editor {
   }
 
   private ladderFields(p: HTMLElement, l: LadderItem) {
+    if (l.look === 'rope') {
+      this.numberField(p, 'Length', () => l.h, (v) => { // its top stays where it is
+        l.up = round3(clamp(l.up + l.h - v, -LIMITS.boxUp, LIMITS.boxUp));
+        l.h = v;
+      }, ...ROPE.h, 0.1);
+      this.numberField(p, 'Above ground', () => l.up, (v) => (l.up = v), -LIMITS.boxUp, LIMITS.boxUp, 0.1);
+      this.rangeField(p, 'Direction', 'Which way one looks when climbing it', Math.round(l.turn), 360, 5, '°', (v) => (l.turn = v), true);
+      p.append(el('div', { className: 'dim' }, 'Drag the square at its top to hang it somewhere else, and the one at its end to make it longer or shorter. It snaps to edges; hold Alt to hang it straight down from where you point.'));
+      return;
+    }
     this.numberField(p, 'Height', () => l.h, (v) => (l.h = v), ...LADDER.h, 0.1);
     if (l.leaning) this.numberField(p, 'Leans by', () => l.lean, (v) => (l.lean = v), ...LADDER.lean, 0.1);
     this.numberField(p, 'Width', () => l.w, (v) => (l.w = v), ...LADDER.w, 0.05);
@@ -4552,7 +4624,7 @@ export class Editor {
       this.refresh();
     });
     this.loadUi();
-    for (const f of FILTERS) this.filterBtns.append(this.button(f, () => this.setFilter(f), f === 'Effects' ? 'Lights, fire and water' : f === 'Objects' ? 'Walls, targets and spawns' : f === 'Models' ? 'Those you built yourself' : ''));
+    for (const f of FILTERS) this.filterBtns.append(this.button(f, () => this.setFilter(f), f === 'Effects' ? 'Lights, fire and water' : f === 'Objects' ? 'Walls, targets, spawns and enemies' : f === 'Models' ? 'Those you built yourself' : ''));
     this.palette.addEventListener('wheel', (e) => {
       if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       e.preventDefault();

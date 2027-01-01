@@ -805,6 +805,38 @@ function bowShot(): Wave[] {
   noise(out, (t) => 0.2 * min(1, t / 0.02) * exp(-t / 0.075), (t) => 4800 * exp(-t / 0.12) + 700, 900, 0.01);
   return finish([out], 1.4, 0.12);
 }
+/** Something is swung through the air: a breath of noise that swells, gets brighter as it is fastest, and is gone. */
+function swish(): Wave[] {
+  const long = rnd(0.26, 0.32), out = wave(long + 0.06), peak = long * 0.55, shape = (t: number) => exp(-(((t - peak) / (long * 0.17)) ** 2));
+  noise(out, (t) => 0.7 * shape(t), (t) => 500 + 1900 * shape(t), 260);
+  noise(out, (t) => 0.25 * shape(t) ** 2, () => 4200, 1400);
+  return finish([out], 1, 0.06);
+}
+/** A wooden bat hits: a short, hard knock of thick wood, and the dull blow behind it. */
+function whack(): Wave[] {
+  const out = wave(0.4), shake = uneven(0.4, 0.4);
+  thud(out, 1.1, rnd(700, 950), 0.022, 0.001);
+  split(out, 0.001, 0.55, 1.5);
+  band(out, 2, (t) => 0.34 * shake(t) * min(1, t / 0.0008) * exp(-t / 0.012), 0.001, 0.1);
+  band(out, 1, (t) => 0.4 * shake(t) * min(1, t / 0.001) * exp(-t / 0.02), 0.001, 0.14);
+  return finish([out], 1.4, 0.12);
+}
+/** A steel tube hits: a dull blow, and the tube rattles in the hands for a moment. */
+function clang(): Wave[] {
+  const out = wave(0.5), tilt = () => rnd(-2.5, 2.5), size = rnd(0.94, 1.06);
+  thud(out, 0.9, 900, 0.02, 0.001);
+  clank(out, 0.001, [-30, -22, -16, -15, -17, -19, -22, -25, -29, -34].map((d) => d + tilt()), rnd(0.018, 0.026), 0.35, 0.05, size);
+  clank(out, rnd(0.03, 0.05), [-60, -40, -32, -29, -29, -31, -34, -37, -41, -46].map((d) => d + tilt()), 0.012, 0.25, 0.03, size);
+  return finish([out], 1.4, 0.14);
+}
+/** A blade goes into something: a short, dry cut. */
+function chop(): Wave[] {
+  const out = wave(0.25);
+  thud(out, 0.8, 1300, 0.012, 0.001);
+  noise(out, (t) => 0.6 * exp(-t / 0.004), () => 6500, 1100, 0.001, 0.03);
+  noise(out, (t) => 0.16 * exp(-t / 0.03), () => 2600, 500, 0.004, 0.15);
+  return finish([out], 1.3, 0.08);
+}
 /** An arrow goes into something. */
 function arrowIn(): Wave[] {
   const out = wave(0.3), shake = rough(0.3, 75, 0.9);
@@ -819,11 +851,16 @@ export const KINDS = {
   rifle: { n: 6, make: rifle, level: 0.55, near: 14, out: 0.27, in: 0.7 },
   pistol: { n: 1, make: pistol, level: 0.62, near: 13, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
+  depthCharge: { n: 0, make: () => [], level: 1.3, near: 22, out: 0.1, in: 0.35 }, // a grenade explodes under water: a recording, see sound.ts
   grenade: { n: 1, make: explosion, level: 1.3, near: 22, out: 0.18, in: 0.5 }, // only until its recording is there, see sound.ts
   shotgun: { n: 1, make: shotgun, level: 0.9, near: 17, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   shell: { n: 5, make: shellIn, level: 0.2, near: 4, out: 0.04, in: 0.4 },
   bow: { n: 5, make: bowShot, level: 0.3, near: 7, out: 0.06, in: 0.4 },
   string: { n: 0, make: () => [], level: 1.3, near: 4, out: 0.02, in: 0.25 }, // it is drawn: a recording, see sound.ts
+  swish: { n: 6, make: swish, level: 0.2, near: 5, out: 0.04, in: 0.3 },
+  whack: { n: 6, make: whack, level: 0.42, near: 8, out: 0.08, in: 0.45 },
+  clang: { n: 6, make: clang, level: 0.4, near: 9, out: 0.09, in: 0.5 },
+  chop: { n: 6, make: chop, level: 0.3, near: 6, out: 0.06, in: 0.4 },
   arrow: { n: 6, make: arrowIn, level: 0.26, near: 8, out: 0.08, in: 0.4 },
   jet: { n: 1, make: flameRoar, level: 0.42, near: 9, out: 0, in: 0 }, // it goes on as long as the flame, see Sound.jets
   lit: { n: 3, make: flameLit, level: 0.34, near: 9, out: 0.1, in: 0.4 },
@@ -843,6 +880,7 @@ export const KINDS = {
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
   brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
   drip: { n: 0, make: () => [], level: 0.3, near: 5, out: 0.04, in: 0.4 }, // an empty case falls into water: a recording, see sound.ts
+  rope: { n: 0, make: () => [], level: 1.6, near: 5, out: 0, in: 0 }, // it creaks as long as someone climbs it: a recording, see Sound.ropes
   hull: { n: 0, make: () => [], level: 0.22, near: 5, out: 0.05, in: 0.45 }, // an empty shell of the shotgun on something hard: recordings, see sound.ts
   mag: { n: 0, make: () => [], level: 0.32, near: 5, out: 0.05, in: 0.45 }, // an empty magazine on something hard: a recording, see sound.ts
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },

@@ -128,6 +128,12 @@ export class Day {
     return mod(this.from + (this.runs ? (Math.max(0, age - this.at) / this.long) * 24 : 0), 24);
   }
 
+  /** Is the sun down? If time stands still, the light of the level tells. */
+  isNight(light: LightingDef): boolean {
+    const { hour } = this;
+    return this.runs ? hour < RISE || hour >= SET : nightOf(light) > 0.5;
+  }
+
   /** How much it is the time between sun and moon, 0–1. */
   get twilight(): number {
     return this.runs ? 1 - risen(this.hour) : 0;

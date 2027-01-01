@@ -19,8 +19,14 @@ export type NetMsg =
   | { t: 'rules'; from: number; s: RuleState }
   | ActMsg
   | ({ t: 'state'; from: number } & PlayerState)
-  // of a bow, e is how fast the arrow flies which way, and a says which kind it is and how far the string was drawn
+  // of a bow, e is how fast the arrow flies which way, and a says which kind it is and how far the string was drawn; of what one strikes with, a says which swing it is, and o and e don't matter
   | { t: 'shot'; from: number; o: Vec3; e: Vec3; x?: number; w?: number; id?: string; a?: [kind: number, pull: number] }
+  /** From the lead: all enemies, see enemies.ts. */
+  | { t: 'foes'; from: number; s: number[][] }
+  /** One of them shoots, from o to e. */
+  | { t: 'foeshot'; from: number; f: number; o: Vec3; e: Vec3 }
+  /** For the lead: a player hit an enemy, from which side, and for how many seconds it burns. */
+  | { t: 'foehurt'; from: number; f: number; d: number; w: [number, number]; b?: number }
   | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number; i?: 1 | 2 } // i: a Molotov cocktail or an incendiary grenade; then e is how fast it flies which way
   | ImpactMsg;
 
@@ -67,12 +73,13 @@ export interface ImpactMsg {
   p: Vec3;
   r: number;
   s: number;
-  k: 'b' | 'g' | 'x' | 'f' | 'm';
+  k: 'b' | 'g' | 'x' | 'f' | 'm' | 'p'; // 'p': something thrown goes through glass
   i?: 1 | 2; // of 'm': Molotov cocktail or incendiary grenade
   u?: Vec3; // of 'm': which way the surface faces that it hit
   at?: number; // of 'm': when that was, on the clock of all players
-  v?: Vec3; // of 'm': how fast it was
+  v?: Vec3; // of 'm' and 'p': how fast it was
   o?: 1; // of a flame: it only burns on where it has been
+  y?: number; // of 'b': it was struck with this slot, not shot
   gid?: string;
   m?: DoorSpot[];
   w?: number;
