@@ -13,6 +13,7 @@ import { Lighting, type PlacedBox } from './light';
 import { Post } from './post';
 import { Sky, type SkyDef } from './sky';
 import { BREEZE, Weather, airLight, windOf } from './weather';
+import { Wildfires } from './wildfire';
 import { Fires, fireAir } from './fire';
 import { bombConfig, bombPath, bombVelocity, Firebombs, type BombKind } from './firebomb';
 import { Flames, type Stream } from './flame';
@@ -97,6 +98,17 @@ flames.onSpark = (x, y, z, d) => effects.sparks.spawn(x, y, z, d.x * 7 + (Math.r
 const bombFlames = { 1: new Flames(scene, () => CONFIG.weapons.molotov), 2: new Flames(scene, () => CONFIG.weapons.incendiary) };
 for (const f of Object.values(bombFlames)) f.onSmoke = flames.onSmoke;
 const firebombs = new Firebombs(scene, level, bombFlames);
+const grassFlames = new Flames(scene, () => CONFIG.weapons.molotov);
+grassFlames.onSmoke = flames.onSmoke;
+const wildfires = new Wildfires(scene, level, effects, grassFlames);
+/** Fire of this player is at a place: if it touches grass, that burns down. */
+function kindle(p: THREE.Vector3): boolean {
+  if (!wildfires.catches(p)) return false;
+  const { x, z } = windOf(level.weather), m: ImpactMsg = { t: 'impact', p: [p.x, p.y, p.z], r: CONFIG.effects.wildfire.across / 2, s: seed(), k: 'w', v: [x, 0, z], at: net.time };
+  applyImpact(m, true);
+  net.send(m);
+  return true;
+}
 firebombs.onSpark = (p, white) => {
   if (!white) return effects.sparkBurst(p, UP, 1, 0xffd080);
   const a = Math.random() * 6.283, s = 1 + 3.5 * Math.random();
@@ -121,6 +133,7 @@ firebombs.onGlass = (p, v) => {
 };
 /** Twice a second the liquid that this player threw takes health from what is near its flames, and burns wood. */
 firebombs.onBurn = (kind, patches, at) => {
+  for (const f of patches) if (kindle(f.p)) break;
   const c = bombConfig(kind), h: [number, number][] = [], most = Math.max(...patches.map((f) => f.p.distanceTo(at))) + c.reach;
   if (c.damage) for (const t of [...level.targets, ...level.scenery.fragile]) {
     const away = (p: THREE.Vector3) => (t instanceof VoxelTarget ? t.box.distanceToPoint(p) : t.away(p));
@@ -195,6 +208,7 @@ const walled = new Map<number, { behind: boolean; time: number }>(); // the fire
 function hearFires() {
   const me = player.root.position, right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), now = performance.now() / 1000;
   const spilled = firebombs.blazes().map((b) => ({ id: 1e6 + b.id, at: b.at, far: Math.max(0, b.at.distanceTo(me) - bombConfig(b.kind).splash * 0.6), loud: 0.5 + 0.8 * b.k }));
+  spilled.push(...wildfires.blazes(me).map((b) => ({ id: 2e6 + b.id, at: b.at, far: b.at.distanceTo(me), loud: 0.6 + 0.9 * b.k })));
   sound.fires([...fires.near(me, FIRE_HEARD * 3).map(({ id, fire: f, far, burn }) => ({ id, at: new THREE.Vector3(f.x, f.y, f.z), far, loud: burn * THREE.MathUtils.clamp(Math.sqrt((f.w * f.h) / 1.5), 0.6, 1.3) })), ...spilled].map(({ id, at, far, loud }) => {
     let w = walled.get(id);
     if (far < FIRE_HEARD && (!w || now - w.time > 0.3)) walled.set(id, (w = { behind: acoustics.behind(at, me), time: now }));
@@ -374,7 +388,7 @@ arrows.onBody = (from, dir, long, a) => {
     scene.add(one);
   }
 }
-(window as unknown as { game: object }).game = { CONFIG, get day() { return day; }, follow, flames, firebombs, arrows, enemies, gunSmoke, breath, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, harm, sound, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
+(window as unknown as { game: object }).game = { CONFIG, get day() { return day; }, follow, flames, firebombs, wildfires, arrows, enemies, gunSmoke, breath, remotes: () => remotes, leaves, level, effects, camera, guns, motor, projectiles, harm, sound, renderer, scene, lighting, stillShadows, post, holes, quality, weather, sky, fires, felling, get rules() { return rules; }, get player() { return player; }, get editor() { return editor; } }; // console debugging
 
 // ---------- destruction (shared by local and remote events) ----------
 type Bursting = VoxelTarget | VehiclePiece | CraftPiece | CraftPart;
@@ -416,6 +430,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   });
   if (m.k === 'f') return burnt(m, c, fx, removed);
   if (m.k === 'm') return splashOut(m, c, fx);
+  if (m.k === 'w') return grassCatches(m, c, fx);
   if (m.k === 'p') return smashed(m, c, fx, removed);
   let broke = m.k === 'x' || !!m.h?.length;
   level.scenery.at(m.w, () => level.withDoors(m.m, () => (broke = level.damageStatic(c, m.r, m.s, fx ? removed : undefined, m.k === 'b') || broke)));
@@ -423,6 +438,7 @@ function applyImpact(m: ImpactMsg, fx: boolean, normal?: THREE.Vector3) {
   if (m.k === 'g') {
     fires.blowOut(c, m.r, fx);
     firebombs.blowOut(c, m.r);
+    wildfires.blowOut(c, m.r);
   }
   if (stuff) struck(stuff, c, removed.length);
   const melee = m.y === undefined ? undefined : GUNS[m.y]?.melee;
@@ -462,6 +478,14 @@ function splashOut(m: ImpactMsg, c: THREE.Vector3, fx: boolean) {
   heard('lit', c, { size: 3, loud: 1.6 });
   effects.sparkBurst(c, n, kind === 1 ? 14 : 40, kind === 1 ? 0xffa040 : 0xfff2d0);
   if (n.y > 0.7) effects.scorch(c, bombConfig(kind).splash * 0.55);
+}
+
+/** Grass starts to burn. Who comes later sees how far it has got. */
+function grassCatches(m: ImpactMsg, c: THREE.Vector3, fx: boolean) {
+  const go = (age: number) => wildfires.start(c, m.r, m.s, [m.v?.[0] ?? 0, m.v?.[2] ?? 0], age);
+  if (!fx) return void lateFires.push((now) => go(Math.max(0, now - (m.at ?? 0))));
+  go(0);
+  heard('lit', c, { size: 2, loud: 1 });
 }
 
 /** Something thrown goes through glass: the pane bursts, and its pieces fly along. */
@@ -773,6 +797,7 @@ function resetLevel(whole = false) { // whole: nothing broke since it was made
   projectiles.clear();
   flames.clear();
   firebombs.clear();
+  wildfires.clear();
   lateFires = [];
   arrows.clear();
   smoulder.clear();
@@ -1948,6 +1973,7 @@ function flamePuff(from: THREE.Vector3, to: THREE.Vector3) {
   const f = CONFIG.weapons.flamethrower, wide = Math.tan(THREE.MathUtils.degToRad(f.width / 2)), dir = flameWay(from, to, player);
   dir.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(1.4 * wide)).normalize();
   const { reach, hit, wet } = flamePath(from, dir, f.range), c = from.clone().addScaledVector(dir, reach);
+  for (let k = reach; k > 0.8; k -= 0.5) if (kindle(spot.copy(from).addScaledVector(dir, k))) break;
   if (wet) return effects.dustBurst(c, UP, 2, 1.5, 0xc8ccd0, 0.1);
   if (!hit) return;
   const p = c.clone().addScaledVector(dir, 0.05), { h } = blast(p, 0.25 + 0.6 * reach * wide, () => f.damage / PUFFS);
@@ -2011,9 +2037,11 @@ function updateFlames(dt: number, mark: THREE.Vector3) {
   }
 }
 let flameLit = false;
-let glowing = -1;
+let glowing = -1, grassGlow = -1;
 /** The nearest burning liquid lights up what is around it. */
 function glowFires() {
+  const [g] = wildfires.blazes(player.root.position).sort((a, c) => c.k - a.k);
+  grassGlow = g ? effects.glow(g.middle.setY(g.middle.y + 1.3), 42 * g.k * (0.85 + 0.3 * Math.random()), grassGlow) : -1;
   const [b] = firebombs.blazes().sort((a, c) => a.at.distanceToSquared(player.root.position) - c.at.distanceToSquared(player.root.position));
   if (!b) return void (glowing = -1);
   const { light } = bombConfig(b.kind);
@@ -2493,6 +2521,7 @@ function draw() {
     lateFires = [];
   }
   firebombs.update(dt);
+  wildfires.update(dt);
   glowFires();
   arrows.update(dt);
   rules.update(dt, !net.online || (net.lead === net.id && net.inStep));

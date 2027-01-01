@@ -84,6 +84,26 @@ function growing(away: number, reach: number, { wide, density }: PatchDef, stout
   const k = reach / Math.max(away, 0.01);
   return Math.min(1, Math.max(THIN.least * THIN.size, wide * stout * k, (k * k) / (THIN.gap ** 2 * density)) / THIN.size) * (1 + THIN.band);
 }
+/** Seconds on the clock of burning grass, see wildfire.ts. */
+export const BURN = { value: 0 };
+const BURNS = 2.2; // seconds until a tuft has burned down
+/** How much of a tuft burns or burned away, 0–1. */
+export const burntOf = (t: Tuft) => t.mesh.geometry.getAttribute('aPush').getW(t.i);
+/** A tuft catches fire at a time on that clock, and so much of it burns away. null: its fire goes out now. */
+export function scorch(t: Tuft, at: number | null, much = 1) {
+  const a = t.mesh.geometry.getAttribute('aPush') as THREE.BufferAttribute, was = a.getW(t.i);
+  if (at === null) {
+    const go = (BURN.value - a.getZ(t.i)) / BURNS;
+    if (!was || go >= 1) return;
+    a.setZ(t.i, go <= 0 ? 0 : BURN.value - 2 * BURNS);
+    a.setW(t.i, go <= 0 ? 0 : was * THREE.MathUtils.smoothstep(go, 0.1, 1));
+  } else {
+    if (was >= much) return;
+    a.setZ(t.i, at);
+    a.setW(t.i, much);
+  }
+  a.needsUpdate = true;
+}
 /** For a blade that has no ground to grow on: it isn't drawn. */
 export const BARE = 1000;
 
@@ -105,9 +125,9 @@ export class GrassMotion {
     if (known) return known;
     const look = lookOf(made, sort), mat = new THREE.MeshLambertMaterial({ vertexColors: !look.heads, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     const turn = (k: number) => `fract(aKind.z * 61.8${look.cubes ? '' : ' + float(blade) * 0.25'}) * ${(2 * MIX).toFixed(2)} + ${k.toFixed(2)}`;
-    const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string) => {
-      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...HEAT, ...SEEN, ...JOLTS, ...needed });
-      s.vertexShader = `${JOLT}${HEATMAP}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec4 aPart, aMap, aFoot, aKind${look.heads ? ', aHead' : ''}; // sway, width, rank, density; aMap: see MAP in scatter.ts, then the colour of heads\n${look.uses ?? ''}${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+    const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string, seen: boolean) => {
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, uBurn: BURN, ...HEAT, ...SEEN, ...JOLTS, ...needed });
+      s.vertexShader = `${JOLT}${HEATMAP}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust, uBurn; varying float vEmber; attribute float aBlade; attribute vec2 aWide; attribute vec4 aPush, aPart, aMap, aFoot, aKind${look.heads ? ', aHead' : ''}; // sway, width, rank, density; aMap: see MAP in scatter.ts, then the colour of heads\n${look.uses ?? ''}${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
         int blade = int(mod(aBlade + 0.5, 4.0)), form = int(aBlade + 0.5) / 4;
         float away = max(distance(instanceMatrix[3].xyz, uSeen.xyz), 0.01), k = uSeen.w / away, tall = length(instanceMatrix[1].xyz);
         float grown = 1.0, covers = 1.0;
@@ -115,6 +135,14 @@ export class GrassMotion {
         float up = clamp(max(aKind.y * length(instanceMatrix[0].xyz) * k * ${(look.stout ?? 1).toFixed(1)}, k * k / (${(THIN.gap ** 2).toFixed(1)} * aKind.w)) / ${THIN.size.toFixed(2)}, ${THIN.least.toFixed(2)}, 1.0) * ${(1 + THIN.band).toFixed(2)}, over = max(0.0, up - 1.0);
         grown = clamp((up - aKind.z) / ${THIN.band.toFixed(2)} * 2.5 - 0.5 * float(blade), 0.0, 1.0);
         covers = up - ${(THIN.band / 2).toFixed(2)} - over * over / ${(THIN.band * 2).toFixed(2)};`}
+        // aPush: pushed to x and z, catches fire then, so much of it burns. It gets black and short; embers glow on for a while
+        float burnt = 0.0, ember = 0.0;
+        if (aPush.w > 0.0) {
+          float on = (uBurn - aPush.z) / ${BURNS.toFixed(1)} - 0.25 * fract(aKind.z * 37.0 + float(blade) * 0.31);
+          grown *= 1.0 - aPush.w * smoothstep(0.1, 1.0, on);
+          burnt = smoothstep(0.0, 0.25, on) * min(1.0, aPush.w * 1.5);
+          ember = burnt * (1.0 - smoothstep(0.5, 1.7, on)) * (0.5 + 0.5 * sin(uBurn * 9.0 + aKind.z * 400.0));
+        }
         // which form is seen here
         float small = k * (${turn(1 - MIX)})${look.cubes ? ' * aKind.y * length(instanceMatrix[0].xyz)' : ''};
         int shown = 1${look.steps.map((v) => ` + int(small * ${v.toFixed(3)} < 1.0)`).join('')};
@@ -122,20 +150,23 @@ export class GrassMotion {
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
         vec2 heat = aMap.x > 0.0 ? aMap.x * heatAt(root, aMap.y, aMap.z) : vec2(0.0);
         float wave = sin(down * 0.6 + side * 0.15 - uGust + 2.0 * heat.y) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
-        vec2 lean = aPush + aKind.x * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
+        vec2 lean = aPush.xy + aKind.x * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
         // hot and cold spots of the wind map turn the wind, and make it stronger and weaker
         float turned = heat.x * uHeatAir.y, c = cos(turned), s = sin(turned);
-        lean = aPush + mat2(c, s, -s, c) * (lean - aPush) * exp(1.3 * heat.y) * (1.0 + 0.45 * aMap.x * uHeatAir.y);
+        lean = aPush.xy + mat2(c, s, -s, c) * (lean - aPush.xy) * exp(1.3 * heat.y) * (1.0 + 0.45 * aMap.x * uHeatAir.y);
         if (uJoltN > 0.0) lean += 1.9 * jolts(instanceMatrix[3].xyz, 1.5 + 0.7 * fract(aKind.z * 53.0)).xz;
         float foot = aFoot[blade] / tall; // every blade stands on the ground right below it
-        ${look.bend}${colour}
+        ${look.bend}${colour}${seen ? `
+        vColor.rgb = mix(vColor.rgb, vec3(0.012, 0.01, 0.009), burnt);
+        vEmber = ember;` : ''}
         transformed.x += dot(push, instanceMatrix[0].xz) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6);
         transformed.z += dot(push, instanceMatrix[2].xz) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6);
         if (aFoot[blade] > ${(BARE / 2).toFixed(1)} || grown <= 0.0 || transformed.y < -1e3 || (form > 0 && form != shown)) transformed = vec3(0.0);`);
+      if (seen) s.fragmentShader = `varying float vEmber;\n${s.fragmentShader}`.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.5, 0.33, 0.04) * vEmber;');
     };
-    mat.onBeforeCompile = (s) => compile(s, look.colour);
+    mat.onBeforeCompile = (s) => compile(s, look.colour, true);
     depth.onBeforeCompile = (s) => {
-      compile(s, '');
+      compile(s, '', false);
       s.vertexShader = s.vertexShader.replace('#include <project_vertex>', `transformed.y = foot + (transformed.y - foot) * min(1.0, ${LOW} / tall);\n#include <project_vertex>`);
     };
     depth.customProgramCacheKey = () => `grass-depth-${kind}`;
@@ -151,7 +182,7 @@ export class GrassMotion {
     m.userData.grass = { n, up: n, kinds: [...new Set(of)], look, wide: [Math.min(...wides), Math.max(...wides)], first: 0, last: look.steps.length } satisfies Field;
     m.geometry.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.geometry.setAttribute('aMap', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
-    m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
+    m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4).setUsage(THREE.DynamicDrawUsage));
     m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
     m.customDepthMaterial = style.depth;

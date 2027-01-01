@@ -307,7 +307,7 @@ export class Level {
       uOwn.value = own;
     }
     this.layTurf(t);
-    applyPaint(this.floor.uniforms, def.ground ? (def.ground.turf ? turfTexture(def.ground) : def.ground) : undefined); // for what is around the arena
+    applyPaint(this.floor.uniforms, def.ground ? (def.ground.turf ? turfTexture(def.ground) : { ...def.ground, blend: 1 }) : undefined); // for what is around the arena
     this.floor.uniforms.uPlain.value = Number(!!def.ground);
     this.view = openTunnels ? t.opened() : t;
     this.ground.sync(this.view, !this.data.border);
@@ -769,7 +769,7 @@ export class Level {
       thing = h;
       on = what;
     };
-    for (const q of this.scenery.near(x, z, r)) look(q.supportUnder(x, z, r, up), q.from.patch === undefined ? 'hard' : 'rock');
+    for (const q of this.scenery.near(x, z, r)) look(q.supportUnder(x, z, r, up), q.from.road !== undefined ? 'road' : q.from.patch === undefined ? 'hard' : 'rock');
     for (const s of this.solids) if (s.height <= up && overlaps(s, x, z, r)) look(s.height, 'hard');
     for (const q of [...this.walls, ...this.targets]) look(q.supportUnder(x, z, r, up), 'hard');
     if (off(thing) < off(soil) - 0.02) return on;

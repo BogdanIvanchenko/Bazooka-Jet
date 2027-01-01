@@ -7,12 +7,13 @@ import { hash3 } from './voxel';
 /** How trees grow. Other processor cores do this too, so nothing here needs the page; what trees are drawn with is in tree.ts. */
 
 /** Voxels of a tree are at least this big, so that shooting at large ones stays quick. */
-export const treeVoxel = (t: TreeLook) => Math.max(t.voxel, Math.cbrt((t.h * t.w * t.w) / 330000));
+export const treeVoxel = (t: TreeLook) => Math.max(t.voxel, Math.cbrt((t.fallen ? (0.71 * t.h + t.w) ** 2 * (0.7 * t.w + 0.5) : t.h * t.w * t.w) / 330000));
 
 /** In the colours of a tree: branches and leaves don't stop players, the trunk does. */
 export const SOFT = 0x2000000;
 const FULL = 0x1000000;
 const ROOT = 0.4; // metres the trunk goes into the ground
+const DEEP = 0.35; // … and the roots of a fallen one
 
 /** A model of a tree. The middle of its trunk on the ground is at (x, y, z), metres from its corner. */
 export interface TreeShape extends Shape {
@@ -20,13 +21,15 @@ export interface TreeShape extends Shape {
   y: number;
   z: number;
   voxel: number;
+  /** Of a fallen tree: the way its trunk points, which way is up from the ground it lies on, and how thick it is. */
+  lying?: { way: P3; up: P3; r: number };
 }
 
 type P3 = [number, number, number];
 const ca = new THREE.Color(), cb = new THREE.Color();
 const mix = (a: string, b: string, t: number, shade: number) => ca.set(a).lerp(cb.set(b), Math.min(1, Math.max(0, t))).multiplyScalar(shade).getHex();
 const lerp = (a: P3, b: P3, t: number): P3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const OFF = 512, key = (x: number, y: number, z: number) => x + OFF + 1024 * (z + OFF) + 1048576 * (y + 64);
+const OFF = 512, key = (x: number, y: number, z: number) => x + OFF + 1024 * (z + OFF) + 1048576 * (y + OFF);
 
 /** What tells the kinds with branches that fork apart. Angles in radians. */
 const GROWTH = {
@@ -38,7 +41,22 @@ const GROWTH = {
   pine: { limbs: [18, 80], per: 3.2, open: 0.95, thick: 0.17, crook: 0.18, leaves: 2.5, reach: 0.17, top: 0.985, thin: 0.12 },
 } as const;
 
-export function treeShape(t: TreeLook): TreeShape {
+const PRESS = 0.35; // metres above the ground: closer than this, what is under a fallen tree is pressed flat
+/** How the parts of a tree lie once it has fallen, on ground that rises by `slope` degrees the way it points. */
+function layer(t: TreeLook, slope: number) {
+  const a = (t.turn * Math.PI) / 180, b = (slope * Math.PI) / 180, side: P3 = [Math.cos(a), 0, -Math.sin(a)], way: P3 = [Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)], up: P3 = [-Math.sin(a) * Math.sin(b), Math.cos(b), -Math.cos(a) * Math.sin(b)];
+  const roll = hash3(1, 0, 5, t.seed + 17) * 6.28, c = Math.cos(roll), s = Math.sin(roll), flip = t.seed % 2 ? 1 : -1, r = t.trunk / 2;
+  /** From the standing tree. It is bent sideways, and its crown holds it up a little. What is too low is pressed flat, unless it is `free`. */
+  const lay = (p: P3, free = false): P3 => {
+    const u = flip * (p[0] * c + p[2] * s), h = r + 0.06 * Math.max(0, p[1]) - p[0] * s + p[2] * c, n = free || h > PRESS ? h : PRESS * Math.exp((h - PRESS) / PRESS);
+    return [0, 1, 2].map((k) => side[k] * u + way[k] * p[1] + up[k] * n) as P3;
+  };
+  const dot = (p: P3, q: P3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  return { lay, side, way, up, r, above: (p: P3) => dot(p, up), along: (p: P3) => dot(p, way), beside: (p: P3) => dot(p, side) };
+}
+
+export function treeShape(look: TreeLook, slope = 0): TreeShape {
+  const t = look.bald ? { ...look, leaves: 0 } : look, down = t.fallen ? layer(t, slope) : null, lay = (p: P3): P3 => (down ? down.lay(p) : p);
   const v = treeVoxel(t), cells = new Map<number, number>(), rnd = (k: number, n = 0) => hash3(k, n, 5, t.seed + 17);
   const put = (x: number, y: number, z: number, c: number) => cells.set(key(x, y, z), c | FULL);
   const cell = (p: P3): P3 => [Math.floor(p[0] / v), Math.floor(p[1] / v), Math.floor(p[2] / v)];
@@ -51,22 +69,31 @@ export function treeShape(t: TreeLook): TreeShape {
     }
   };
   const bark = (x: number, y: number, z: number, at: P3, i: number, j: number, k: number) => {
-    const a = Math.atan2(z - at[2], x - at[0]), grain = 0.92 + 0.16 * hash3(i, j, k, 2);
+    const grain = 0.92 + 0.16 * hash3(i, j, k, 2);
+    let a = Math.atan2(z - at[2], x - at[0]);
+    if (down) { // around the trunk, and along it
+      const p: P3 = [x, y, z];
+      a = Math.atan2(down.above(p) - down.above(at), down.beside(p) - down.beside(at));
+      y = Math.max(0, down.along(p));
+    }
     if (t.type === 'birch') return mix(t.bark, t.bark2, noise(a * 1.1 + 9, y * 7, 4, t.seed) > 0.66 ? 1 : 0.08 * hash3(i, j, k, 3), grain);
     if (t.type === 'palm') return mix(t.bark, t.bark2, Math.floor(y / Math.max(0.2, 2 * v)) & 1 ? 0.85 : 0.15, grain);
     return mix(t.bark, t.bark2, noise(a * 2.2 + 9, y * 1.1 + 9, 4, t.seed) * 1.5 - 0.25, grain);
   };
   /** A round piece of wood from a to b. */
-  const wood = (a: P3, b: P3, ra: number, rb: number, soft: boolean) => {
+  const wood = (from: P3, to: P3, ra: number, rb: number, soft: boolean, free = false) => {
+    const [a, b] = free && down ? [down.lay(from, true), down.lay(to, true)] : [lay(from), lay(to)], round = soft || !!down;
     const R = Math.max(ra, rb) + v, d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len = d[0] ** 2 + d[1] ** 2 + d[2] ** 2 || 1;
-    fill([Math.min(a[0], b[0]) - R, Math.min(a[1], b[1]) - (soft ? R : 0), Math.min(a[2], b[2]) - R], [Math.max(a[0], b[0]) + R, Math.max(a[1], b[1]) + (soft ? R : 0), Math.max(a[2], b[2]) + R], (x, y, z, i, j, k) => {
+    fill([Math.min(a[0], b[0]) - R, Math.min(a[1], b[1]) - (round ? R : 0), Math.min(a[2], b[2]) - R], [Math.max(a[0], b[0]) + R, Math.max(a[1], b[1]) + (round ? R : 0), Math.max(a[2], b[2]) + R], (x, y, z, i, j, k) => {
+      if (down && down.above([x, y, z]) < -DEEP) return null;
       const s = Math.min(1, Math.max(0, ((x - a[0]) * d[0] + (y - a[1]) * d[1] + (z - a[2]) * d[2]) / len)), at = lerp(a, b, s);
       if (Math.hypot(x - at[0], y - at[1], z - at[2]) > Math.max(ra + (rb - ra) * s, 0.72 * v)) return null;
       return bark(x, y, z, at, i, j, k) | (soft ? SOFT : 0);
     });
   };
   /** One voxel after the other from a to b, side to side, so that it holds together. */
-  const line = (a: P3, b: P3, paint: (s: number, i: number, j: number, k: number) => number) => {
+  const line = (from: P3, to: P3, paint: (s: number, i: number, j: number, k: number) => number) => {
+    const a = lay(from), b = lay(to);
     const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / v * 3) + 1, now = cell(a);
     for (let q = 0; q <= n; q++) {
       const to = cell(lerp(a, b, q / n));
@@ -89,8 +116,8 @@ export function treeShape(t: TreeLook): TreeShape {
   const leaf = (light: number, shade: number, i: number, j: number, k: number) => mix(t.leaf, t.leaf2, light + 0.4 * hash3(i, j, k, 9), shade * (0.88 + 0.2 * hash3(i, j, k, 8))) | SOFT;
   const twigWood = (i: number, j: number, k: number) => mix(t.bark, t.bark2, t.type === 'birch' ? 0.9 : 0.3 * hash3(i, j, k, 3), 0.85) | SOFT;
   /** Leaves grow on twigs from voxel to voxel, so that they hold together, with gaps between them. */
-  const foliage = (twigs: P3[][], count: number, reach: number, down: number) => {
-    const deep = Math.max(2, Math.round(reach / v)), total = twigs.reduce((n, q) => n + q.length, 0), mid = low + crown / 2, axis = cell(stem(mid));
+  const foliage = (twigs: P3[][], count: number, reach: number, hang: number) => {
+    const deep = Math.max(2, Math.round(reach / v)), total = twigs.reduce((n, q) => n + q.length, 0), mid = low + crown / 2, axis = cell(lay(stem(mid))), tall = down ? Math.max(1, half) : crown, mean = down ? (axis[1] + 0.5) * v : mid;
     for (const twig of twigs) {
       const tint = 0.3 * roll(), grown: [number, number, number, number][] = twig.map(([x, y, z]) => [x, y, z, 0]);
       let left = Math.round((count * twig.length) / total + roll() - 0.5);
@@ -98,12 +125,12 @@ export function treeShape(t: TreeLook): TreeShape {
         const [x, y, z, far] = grown[Math.floor(roll() * grown.length)];
         if (far >= deep) continue;
         const way = roll(), side = Math.floor(roll() * 4);
-        const i = x + (way > down ? [1, -1, 0, 0][side] : 0), k = z + (way > down ? [0, 0, 1, -1][side] : 0), j = y + (way > down ? 0 : way < down * 0.62 ? -1 : 1);
-        if (cells.has(key(i, j, k))) continue;
+        const i = x + (way > hang ? [1, -1, 0, 0][side] : 0), k = z + (way > hang ? [0, 0, 1, -1][side] : 0), j = y + (way > hang ? 0 : way < hang * 0.62 ? -1 : 1);
+        if (cells.has(key(i, j, k)) || (down && down.above([(i + 0.5) * v, (j + 0.5) * v, (k + 0.5) * v]) < 0)) continue;
         const near = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].reduce((n, [a, b, c]) => n + Number(cells.has(key(i + a, j + b, k + c))), 0);
         if (near > (roll() < 0.4 ? 3 : 2)) continue;
         // dark inside the crown, light outside and on top
-        const out = Math.min(1, Math.hypot(((i - axis[0]) * v) / half, ((j + 0.5) * v - mid) / (crown / 2), ((k - axis[2]) * v) / half)), high = ((j + 0.5) * v - low) / crown;
+        const out = Math.min(1, Math.hypot(((i - axis[0]) * v) / half, ((j + 0.5) * v - mean) / (crown / 2), ((k - axis[2]) * v) / half)), high = down ? Math.min(1, Math.max(0, down.above([(i + 0.5) * v, (j + 0.5) * v, (k + 0.5) * v]) / tall)) : ((j + 0.5) * v - low) / crown;
         const dark = t.type === 'sakura' ? 0.74 : 0.5; // light comes through blossoms
         put(i, j, k, leaf(tint + 0.3 * out * high, dark + (0.95 - dark) * out * out + (t.type === 'sakura' ? 0.12 : 0.2) * high, i, j, k));
         grown.push([i, j, k, far + 1]);
@@ -113,7 +140,7 @@ export function treeShape(t: TreeLook): TreeShape {
   };
 
   // the trunk, a curve
-  const spin = (t.turn * Math.PI) / 180, round = (a: number, r: number): [number, number] => [Math.cos(a - spin) * r, Math.sin(a - spin) * r];
+  const spin = down ? 0 : (t.turn * Math.PI) / 180, round = (a: number, r: number): [number, number] => [Math.cos(a - spin) * r, Math.sin(a - spin) * r];
   const [bx, bz] = round(rnd(1) * 6.28, t.bend * t.h);
   const stem = (y: number): P3 => {
     const s = Math.max(0, y / t.h), a = t.type === 'palm' ? 0.38 * s * s : 0.16 * Math.sin(s * 4.4) * (1 - 0.4 * s), b = t.type === 'palm' ? 0.1 * Math.sin(s * 3.1) : 0.09 * Math.sin(s * 6.5) * s;
@@ -124,6 +151,23 @@ export function treeShape(t: TreeLook): TreeShape {
     const thick = (y: number) => r * (1 + (thin - 1) * Math.max(0, y / top)) * (1 + (t.type === 'palm' ? 0.35 : 0.55) * Math.exp(-Math.max(0, y) / (r * 1.6)));
     wood(stem(-ROOT), stem(0), thick(0), thick(0), false);
     for (let i = 0; i < n; i++) wood(stem((i / n) * top), stem(((i + 1) / n) * top), thick((i / n) * top), thick(((i + 1) / n) * top), false);
+    if (down) torn();
+  };
+  /** The roots of a fallen tree stand up out of the ground, with the soil between them. */
+  const torn = () => {
+    const r = t.trunk / 2, far = 0.15 + 2.4 * r;
+    for (let q = 0; q < 13; q++) {
+      const a = q * 2.4 + 0.5 * rnd(q, 40), long = far * (0.75 + 0.6 * rnd(q, 41)), [x, z] = round(a, long * 0.6), [X, Z] = round(a + 0.5 * (rnd(q, 42) - 0.5), long);
+      const mid: P3 = [x, -0.08 - 0.2 * r * rnd(q, 43), z];
+      wood([0, 0.5 * r, 0], mid, 0.42 * r, 0.24 * r, false, true);
+      wood(mid, [X, mid[1] + (rnd(q, 44) - 0.6) * 0.5 * far, Z], 0.24 * r, 0.07 * r, false, true);
+    }
+    const c = down!.lay([0, -0.1, 0], true), R = far * 1.1;
+    fill([c[0] - R, c[1] - R, c[2] - R], [c[0] + R, c[1] + R, c[2] + R], (x, y, z, i, j, k) => {
+      const p: P3 = [x, y, z], out = Math.hypot(down!.above(p) - down!.above(c), down!.beside(p)) / (far * (0.55 + 0.5 * noise(x * 4 + 9, y * 4 + 9, z * 4 + 9, t.seed))), deep = down!.along(p) + 0.1;
+      if (out > 1 || Math.abs(deep) > (0.06 + 0.3 * r + v / 2) * (1.15 - out * 0.6) || down!.above(p) < -DEEP || cells.has(key(i, j, k))) return null;
+      return mix('#3a2a1c', '#6b4f34', hash3(i, j, k, 12), 0.85 + 0.25 * hash3(i >> 1, j >> 1, k >> 1, 13));
+    });
   };
 
   const UP = new THREE.Vector3(0, 1, 0), rise = (t.rise * Math.PI) / 180;
@@ -151,10 +195,10 @@ export function treeShape(t: TreeLook): TreeShape {
     }
     stand(top + v, 0.62);
     if (t.leaves) for (let q = 0; q < 5; q++) { // coconuts
-      const [x, z] = round(q * 1.3 + rnd(3), t.trunk * 0.4 + 0.8 * v), r = Math.max(0.1, 1.1 * v), p: P3 = [c[0] + x, top - r, c[2] + z];
+      const [x, z] = round(q * 1.3 + rnd(3), t.trunk * 0.4 + 0.8 * v), r = Math.max(0.1, 1.1 * v), p = lay([c[0] + x, top - r, c[2] + z]);
       fill([p[0] - r, p[1] - r, p[2] - r], [p[0] + r, p[1] + r, p[2] + r], (a, b, d, i, j, k) => (Math.hypot(a - p[0], b - p[1], d - p[2]) > r ? null : mix('#3d2a1c', '#5c422c', hash3(i, j, k, 4), 1) | SOFT));
     }
-    return dense(cells, v);
+    return shape();
   }
 
   if (t.type === 'silvergrass') {
@@ -245,7 +289,7 @@ export function treeShape(t: TreeLook): TreeShape {
       const bare = level < t.forks && s < 0.55;
       line(a, b, (_u, x, y, z) => {
         if (!bare && (level > 1 || s > 0.3) && (!umbrella || (y + 0.5) * v > low)) own.push([x, y, z]);
-        return ra > 0.7 * v ? bark((x + 0.5) * v, (y + 0.5) * v, (z + 0.5) * v, a, x, y, z) : twigWood(x, y, z);
+        return ra > 0.7 * v ? bark((x + 0.5) * v, (y + 0.5) * v, (z + 0.5) * v, lay(a), x, y, z) : twigWood(x, y, z);
       });
       pts.push(b);
       ways.push(d.clone());
@@ -280,22 +324,28 @@ export function treeShape(t: TreeLook): TreeShape {
   }
   const top = low + crown * g.top;
   stand(top, g.thin);
-  if (kind === 'pine') twigs.push(Array.from({ length: 6 }, (_, i) => cell(stem(top - i * v))));
-  if (broad) for (let q = 0; q < 6; q++) { // its roots
+  if (kind === 'pine') twigs.push(Array.from({ length: 6 }, (_, i) => cell(lay(stem(top - i * v)))));
+  if (broad && !down) for (let q = 0; q < 6; q++) { // its roots
     const a = q * 1.05 + 0.6 * roll(), r = t.trunk / 2, [x, z] = round(a, r * (2 + 0.9 * roll()));
     wood([0, r * 0.9, 0], [x, -0.05, z], r * 0.5, r * 0.18, false);
   }
   if (t.leaves) foliage(twigs, Math.min(17000, (g.leaves * 1.5 * t.leaves ** 1.2 * Math.PI * half * crown) / (v * v)), g.reach, broad ? 0.4 : kind === 'birch' ? 0.62 : 0.3);
-  return dense(cells, v);
+  return shape();
+
+  function shape(): TreeShape {
+    const s = dense(cells, v, !!down);
+    if (down) s.lying = { way: down.way, up: down.up, r: down.r };
+    return s;
+  }
 }
 
-/** Only what holds together with the foot of the trunk. */
-function dense(cells: Map<number, number>, v: number): TreeShape {
-  const at = (k: number): P3 => [(k % 1024) - OFF, Math.floor(k / 1048576) - 64, (Math.floor(k / 1024) % 1024) - OFF];
+/** Only what holds together with the foot of the trunk, or with all of it if it is `lying`. */
+function dense(cells: Map<number, number>, v: number, lying = false): TreeShape {
+  const at = (k: number): P3 => [(k % 1024) - OFF, Math.floor(k / 1048576) - OFF, (Math.floor(k / 1024) % 1024) - OFF];
   let foot = Infinity;
   for (const k of cells.keys()) foot = Math.min(foot, at(k)[1]);
-  const seen = new Set<number>(), queue: number[] = [], lo: P3 = [Infinity, foot, Infinity], hi: P3 = [-Infinity, -Infinity, -Infinity];
-  for (const k of cells.keys()) if (at(k)[1] === foot) {
+  const seen = new Set<number>(), queue: number[] = [], lo: P3 = [Infinity, lying ? Infinity : foot, Infinity], hi: P3 = [-Infinity, -Infinity, -Infinity];
+  for (const [k, c] of cells) if (lying ? !(c & SOFT) : at(k)[1] === foot) {
     seen.add(k);
     queue.push(k);
   }
@@ -346,6 +396,16 @@ export function addSway(geo: THREE.BufferGeometry, s: TreeShape, sway: number): 
   let m = bends.get(s);
   if (!m) bends.set(s, (m = { high: new Float64Array((s.ny + 1) * 2).fill(NaN), wide: new Float64Array(w * (s.nz + 1)).fill(NaN) }));
   const { high, wide } = m;
+  if (s.lying) { // only what is far from its trunk moves, and not much
+    const { way, r } = s.lying, still = THREE.DataUtils.toHalfFloat(0);
+    for (let i = 0; i < n; i++) {
+      const x = p[3 * i] - s.x, y = p[3 * i + 1] - s.y - r, z = p[3 * i + 2] - s.z, l = x * way[0] + y * way[1] + z * way[2], off = Math.hypot(x - l * way[0], y - l * way[1], z - l * way[2]) - r - 0.25;
+      out[i * 2] = still;
+      out[i * 2 + 1] = THREE.DataUtils.toHalfFloat(sway * 0.35 * Math.min(1, Math.max(0, off / 2.5)) ** 1.3);
+    }
+    geo.setAttribute('aSway', new THREE.Float16BufferAttribute(out, 2));
+    return geo;
+  }
   for (let i = 0; i < n; i++) {
     // all corners are on the grid, so each height and distance is worked out only once
     const x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2], h = 2 * Math.round(y / v), k = Math.round(x / v) + w * Math.round(z / v);

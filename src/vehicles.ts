@@ -1,5 +1,6 @@
 import { Blocks, FULL, GLASS, blend, crop, rgbOf, tone, type Model } from './model';
 import { lumps } from './piece';
+import { weather } from './ruin';
 import { hash3 } from './voxel';
 
 export const VEHICLE_TYPES = ['sedan', 'limousine', 'coupe', 'pickup', 'suv', 'motorcycle', 'tractor'] as const;
@@ -23,6 +24,8 @@ export interface VehicleLook {
   color3: string; // rims, bumpers and trim
   voxel: number; // metres
   turn: number; // degrees; at 0 it looks towards +z
+  ruin?: number; // it was left to rust, and so much of it is broken, 0–1
+  ruinSeed?: number; // what of it
 }
 /** (x, z) is its middle. */
 export interface VehicleDef extends VehicleLook {
@@ -390,16 +393,49 @@ function tie({ cells, nx, ny, nz }: Blocks) {
   }
 }
 
+/** The same vehicle after years of rust: on flat tyres, with parts of it gone. */
+function ruined(l: VehicleLook, whole: Sample, k: number): Sample {
+  const seed = (l.ruinSeed ?? 1) * 13 + VEHICLE_TYPES.indexOf(l.type), rnd = (n: number) => hash3(n, 3, 29, seed), c = l.type === 'motorcycle' || l.type === 'tractor' ? null : CARS[l.type];
+  const W = c ? c.wide / 2 : 0, H = c ? c.long / 2 : 0, sides = [-1, 1];
+  // one wheel may be gone, and it leans to that corner
+  const wheel = c && rnd(1) < 0.25 + 0.6 * k ? { x: sides[Math.floor(rnd(2) * 2)], z: rnd(3) < 0.5 ? c.wheel.back : c.wheel.front } : null;
+  const roll = wheel ? 0.03 * wheel.x : c ? 0.03 * (rnd(4) - 0.5) : 0, pitch = wheel ? 0.016 * Math.sign(wheel.z) : c ? 0.012 * (rnd(5) - 0.5) : 0, sink = 0.05 + 0.03 * rnd(6) + Math.abs(roll) * W + Math.abs(pitch) * (c ? c.wheel.front : 0);
+  // doors, the bonnet, and lights
+  const doors = c ? sides.flatMap((x, a) => c.doors.slice(1).flatMap((to, i) => (rnd(10 + 4 * a + i) < 0.1 + 0.45 * k ? [{ x, from: c.doors[i] + 0.03, to: to - 0.03 }] : []))) : [];
+  const front = c ? c.roof[c.roof.length - 1][0] : 0, bonnet = c && rnd(20) < 0.15 + 0.5 * k, lamps = sides.map((_, i) => rnd(22 + i) < 0.3 + 0.6 * k), lit = tone(LAMP) & 0xffffff;
+  return (x, y0, z, v) => {
+    const y = y0 + sink + roll * x + pitch * z, ax = Math.abs(x);
+    if (c) {
+      if (wheel && x * wheel.x > W - 0.3 && Math.hypot(y - c.wheel.r, z - wheel.z) < c.wheel.r + 0.02) return 0;
+      const belt = along(c.belt, z);
+      if (ax > W - 0.24 && y > c.sill + 0.13 && y < belt + 0.02 && doors.some((d) => d.x * x > 0 && z > d.from && z < d.to)) return 0;
+      if (bonnet && z > front + 0.14 && z < H - 0.24 && ax < W - 0.24 && y < belt + 0.03) {
+        const deep = belt - y, block = hash3(Math.floor(x / 0.17) + 9, 1, Math.floor(z / 0.21) + 9, seed);
+        if (deep < 0.1 + 0.16 * block) return 0;
+        if (deep < 0.34) return weather(tone(blend(0x34373a, 0x6a6e70, hash3(Math.floor(x / 0.17) + 9, 2, Math.floor(z / 0.21) + 9, seed)), 0.8), x, y, z, k, seed, 0, false);
+      }
+    }
+    let now = whole(x, y, z, v);
+    if (!now) return 0;
+    if ((now & 0xffffff) === lit && lamps[x > 0 ? 1 : 0]) now = tone(DARK);
+    return weather(now, x, y, z, k, seed, Math.max(0, 1 - y0 / 0.5), y0 > 0.5 && !whole(x, y + v, z, v));
+  };
+}
+
 /** Builds a vehicle, turned to any side. */
 export function vehicleModel(l: VehicleLook): Model {
   const v = l.voxel, [rx, ry, rz] = vehicleReach(l.type), a = (l.turn * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const hx = Math.ceil((Math.abs(cos) * rx + Math.abs(sin) * rz) / v), hz = Math.ceil((Math.abs(sin) * rx + Math.abs(cos) * rz) / v), ny = Math.ceil(ry / v), b = new Blocks(2 * hx, ny, 2 * hz);
-  const at = l.type === 'motorcycle' ? bikeSample(l) : l.type === 'tractor' ? tractorSample(l) : carSample(l.type, l);
+  const whole = l.type === 'motorcycle' ? bikeSample(l) : l.type === 'tractor' ? tractorSample(l) : carSample(l.type, l), at = l.ruin ? ruined(l, whole, l.ruin) : whole;
   for (let y = 0; y < ny; y++) for (let z = 0; z < 2 * hz; z++) for (let x = 0; x < 2 * hx; x++) {
     const X = (x + 0.5 - hx) * v, Z = (z + 0.5 - hz) * v, lx = X * cos - Z * sin, lz = X * sin + Z * cos;
     if (Math.abs(lx) > rx || Math.abs(lz) > rz) continue;
     const c = at(lx, (y + 0.5) * v, lz, v);
     if (c) b.set(x, y, z, c | FULL);
+  }
+  if (l.ruin) { // crumbs of what broke
+    const { of, sizes } = lumps(b.cells, b.nx, ny, b.nz), least = 0.006 / v ** 2;
+    for (let i = 0; i < of.length; i++) if (b.cells[i] && sizes[of[i]] < least) b.cells[i] = 0;
   }
   tie(b);
   return crop({ cells: b.cells, nx: b.nx, ny, nz: b.nz, voxel: v, x: hx * v, y: 0, z: hz * v });

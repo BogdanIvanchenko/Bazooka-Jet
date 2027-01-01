@@ -10,7 +10,7 @@ import { fireAir } from './fire';
  */
 const PUFFS = 600, NODES = 1600;
 const EVERY = 1 / 40; // s between two nodes of a veil
-const LIFE = 2.3; // s a node lives
+const LIFE = 1.45; // s a node lives: it makes the smoke about 0.8 m long without wind
 const PAUSE = 0.13; // s without a shot until it rises
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);

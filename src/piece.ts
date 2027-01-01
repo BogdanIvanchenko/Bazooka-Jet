@@ -73,7 +73,8 @@ export class VoxelPiece extends VoxelGrid {
   through = false; // characters walk through it
   wait = 0; // seconds of performance.now(): it isn't worked out again before then
   rush = false; // its mesh can't wait until there is time for it
-  protected rooted = 1; // so many of the lowest layers hold up what is on them
+  protected rooted = 1; // so many of the lowest layers hold up what is on them, or
+  protected lies: ((i: number) => boolean) | null = null; // … all voxels that it says yes to
   protected whole = false; // it is always made again as one mesh
   /** Voxels with this mark break along with the ones next to them. */
   protected brittle = 0;
@@ -356,7 +357,8 @@ export class VoxelPiece extends VoxelGrid {
     if (!this.dirty) return;
     const { nx, ny, nz, cells } = this, area = nx * nz, top = area * (ny - 1), seen = new Uint8Array(cells.length), queue = scratch(cells.length);
     let n = 0;
-    for (let i = 0; i < Math.min(ny, this.rooted) * area; i++) if (cells[i]) seen[(queue[n++] = i)] = 1;
+    const { lies } = this;
+    for (let i = 0; i < (lies ? ny : Math.min(ny, this.rooted)) * area; i++) if (cells[i] && (!lies || lies(i))) seen[(queue[n++] = i)] = 1;
     while (n) {
       const i = queue[--n], x = i % nx, z = ((i / nx) | 0) % nz;
       if (x && cells[i - 1] && !seen[i - 1]) seen[(queue[n++] = i - 1)] = 1;

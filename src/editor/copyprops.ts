@@ -7,7 +7,7 @@ interface Clip {
 
 /** What each kind keeps besides its place. Sizes that are set by numbers go along; those that are drawn or dragged don't. */
 const OWN: Record<string, readonly string[]> = {
-  wall: ['sx', 'sz'], target: ['type', 'rot'], tree: ['turn', 'seed'], house: ['rot', 'seed'], vehicle: ['turn'], craft: ['model', 'turn', 'up'],
+  wall: ['sx', 'sz'], target: ['type', 'rot'], tree: ['turn', 'seed'], house: ['rot', 'seed'], vehicle: ['turn', 'ruinSeed'], craft: ['model', 'turn', 'up'],
   light: ['turn'], fire: [], spring: ['sx', 'sz', 'up'], zone: ['name', 'points'], ladder: ['up', 'h', 'lean', 'turn', 'leaning'], area: ['points'],
   path: ['points'], road: ['points', 'res'], pole: ['points', 'left'], line: ['points', 'from'], // all roads of a level have the same voxels
   'patch rock': ['loops', 'strokes', 'cuts', 'r', 'seed', 'kind'], 'patch grass': ['loops', 'strokes', 'cuts', 'r', 'seed', 'kind'],

@@ -5,9 +5,9 @@ import { KINDS, RATE, ROOMS, type Room, type SoundKind, type Wave } from './synt
 
 export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
-const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
+const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'road', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, cases, magazines, shotgun shells and gas cylinders that land, cases and gas cylinders that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol, the shotgun and the PKM, buildings that collapse, the flamethrower and its tank, reloading the PKM, falling trees, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on sand, on roads, on hard ground and in water, cases, magazines, shotgun shells and gas cylinders that land, cases and gas cylinders that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol, the shotgun and the PKM, buildings that collapse, the flamethrower and its tank, reloading the PKM, falling trees, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   night: { file: new URL('./sounds/night.webm', import.meta.url).href, level: 1.8 }, // in any weather that is silent itself, but not while it snows
@@ -34,6 +34,16 @@ const SNOW = {
 const WATER = {
   file: new URL('./sounds/watersteps.webm', import.meta.url).href, long: 0.59, fade: 0.08, level: 5.9, // as loud as the other steps
   cuts: [[0.854, 1.28], [2.055, 1.25], [2.638, 1.88], [3.254, 1.51], [3.889, 0.94], [4.535, 1.33], [5.165, 1.04], [5.806, 1.50], [6.466, 1.05], [7.115, 1.24], [8.410, 1.18], [9.030, 0.93]],
+};
+/** Someone walks on sand: sixteen steps. In each the heel sinks in, then the foot rolls over to the toes. */
+const SAND = {
+  file: new URL('./sounds/sandsteps.wav', import.meta.url).href, long: 0.44, fade: 0.14, level: 7.9, // it is recorded quietly
+  cuts: [[0, 0.79], [0.44, 1.06], [0.88, 1.29], [1.32, 1.16], [1.76, 0.96], [2.2, 1.03], [2.64, 0.98], [3.08, 0.88], [3.52, 1.01], [3.96, 0.95], [4.4, 1.09], [4.84, 0.96], [5.28, 1.05], [5.72, 1.09], [6.16, 0.96], [6.6, 1.07]],
+};
+/** Someone walks on a road: sixteen steps. */
+const ROAD = {
+  file: new URL('./sounds/roadsteps.wav', import.meta.url).href, long: 0.3, fade: 0.1, level: 2,
+  cuts: [[0, 0.76], [0.3, 0.90], [0.6, 1.05], [0.9, 0.85], [1.2, 1.14], [1.5, 0.87], [1.8, 1.13], [2.1, 1.39], [2.4, 0.95], [2.7, 0.70], [3, 0.81], [3.3, 1.50], [3.6, 1.60], [3.9, 1.82], [4.2, 1.10], [4.5, 0.90]],
 };
 /** Someone walks on concrete: ten steps, one after the other. */
 const HARD = {
@@ -184,6 +194,8 @@ export class Sound {
       this.snowSteps().then((w) => (this.waves.snow = w)),
       this.steps(WATER).then((w) => (this.waves.water = w)),
       this.steps(DRIPS).then((w) => (this.waves.drip = w)),
+      this.steps(SAND).then((w) => (this.waves.sand = w)),
+      this.steps(ROAD).then((w) => (this.waves.road = w)),
       this.steps(HARD).then((w) => (this.waves.hard = w)),
       this.steps(FLOOR).then((w) => (this.waves.floor = w)),
       this.magazines().then((w) => (this.waves.mag = w)),

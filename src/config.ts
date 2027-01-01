@@ -36,7 +36,7 @@ export interface Config {
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
   enemies: { body: { hp: number; walk: number; speed: number; head: number }; fight: { sight: number; hears: number; react: number; accuracy: number; damage: number; holes: number }; back: { time: number } };
-  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; ragdoll: { limp: number; stay: number; power: number }; plants: { power: number; reach: number; time: number; leaves: number }; smoke: { firing: number; after: number; time: number; ball: number; breath: number; breathFar: number } };
+  effects: { wave: { power: number; color: string; reach: number; speed: number; life: number; soft: number; glow: number }; push: { power: number; reach: number; sway: number; near: number; thrown: number; lie: number }; ragdoll: { limp: number; stay: number; power: number }; plants: { power: number; reach: number; time: number; leaves: number }; wildfire: { across: number; speed: number; rough: number; flames: number; smoke: number }; smoke: { firing: number; after: number; time: number; ball: number; breath: number; breathFar: number } };
   picture: { quality: { quality: QualityKey; fps: number; sharp: number }; motion: MotionConfig; film: FilmConfig };
   sound: { loud: { volume: number; steps: number } };
 }
@@ -304,6 +304,13 @@ export const SECTIONS: SectionDef[] = [
       num('reach', 'Reach', 14, 1, 40, 0.5, 'm', 'Plants further away than this don’t move. It gets less with the distance'),
       num('time', 'Swinging', 2.2, 0.3, 8, 0.1, 's', 'Until they are calm again'),
       num('leaves', 'Leaves shaken off', 100, 0, 400, 10, '%', 'How many leaves fall from the trees around. At 0 none do'),
+    ] },
+    { key: 'wildfire', label: 'Burning grass', note: 'Grass that the flamethrower, a Molotov cocktail or an incendiary grenade touches burns down in a circle.', fields: [
+      num('across', 'Burned area', 20, 0, 60, 1, 'm across', 'How wide the burned circle gets. At 0 grass doesn’t burn'),
+      num('speed', 'Speed', 1.6, 0.3, 8, 0.1, 'm/s', 'How fast the fire spreads. With the wind it is faster'),
+      num('rough', 'Uneven edge', 100, 0, 200, 5, '%', 'At 0 it is a clean circle, with a soft edge'),
+      num('flames', 'Flames', 100, 0, 200, 5, '%', 'How many flames and sparks there are'),
+      num('smoke', 'Smoke', 100, 0, 300, 5, '%'),
     ] },
     { key: 'smoke', label: 'Weapon smoke and fire', note: 'Of all guns. The flamethrower has its own under Weapons.', fields: [
       num('firing', 'While firing', 100, 0, 200, 5, '%', 'How much smoke each shot blows out of the barrel. At 0 there is none'),

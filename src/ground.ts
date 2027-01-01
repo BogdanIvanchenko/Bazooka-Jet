@@ -104,7 +104,7 @@ export function layGround(d: GroundDef, half: number, res: number, n: number): G
     for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) v[x + n * z] = paintNoise(d, (x + 0.5) * c - half, 0, (z + 0.5) * c - half, cell);
     lastNoise = { key: noiseKey, v };
   }
-  const rise = new Float32Array(n * n), paint = new Uint8Array(n * n * 4), bare = new Uint8Array(n * n), a = Math.round(d.blend * 255), s = d.seed;
+  const rise = new Float32Array(n * n), paint = new Uint8Array(n * n * 4), bare = new Uint8Array(n * n), s = d.seed;
   const turn = hash3(1, 2, 3, s) * Math.PI, tx = Math.cos(turn) / d.duneSize, tz = Math.sin(turn) / d.duneSize;
   const pool = new THREE.Color(d.poolColor).getHex(), stone = new THREE.Color(d.stoneColor).getHex();
   const shade = (rgb: number, k: number) => {
@@ -163,11 +163,15 @@ export function layGround(d: GroundDef, half: number, res: number, n: number): G
       // level at the edge, where the floor goes on or a wall stands
       rise[i] = h * Math.min(1, Math.max(0, (half - Math.max(Math.abs(x), Math.abs(z))) / 1.5));
       bare[i] = Number(rgb >= 0);
-      if (rgb < 0) rgb = paintColor(d, Math.min(0.9999, Math.max(0, v)));
+      if (rgb < 0) {
+        // low spots, where grass often ends, would be one flat dark colour. Around the arena there is grass, so the shader needs nothing like it
+        if (d.turf && v < 0.3) v += (1 - Math.max(0, v) / 0.3) * 0.75 * (0.6 * noise(x / 0.45, 13, z / 0.45, s) + 0.4 * hash3(ix, 14, iz, s));
+        rgb = paintColor(d, Math.min(0.9999, Math.max(0, v)));
+      }
       paint[4 * i] = rgb >> 16;
       paint[4 * i + 1] = (rgb >> 8) & 255;
       paint[4 * i + 2] = rgb & 255;
-      paint[4 * i + 3] = a;
+      paint[4 * i + 3] = 255; // whatever its `blend`: there is nothing below but the metal floor, which must not show
     }
   last = { key, layer: { rise, paint, bare } };
   return last.layer;

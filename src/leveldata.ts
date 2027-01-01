@@ -13,6 +13,7 @@ import { ROAD, ROAD_RES, defaultRoad, type RoadDef } from './roads';
 import { POLE, defaultPole, type PoleDef } from './poles';
 import { HOUSE, HOUSE_TYPES, type HouseDef, type HouseType } from './houses';
 import { CRAFT, parseCraft, type CraftDef, type CraftSpot } from './craft';
+import { RUIN } from './ruin';
 import { VEHICLE, VEHICLE_TYPES, type VehicleDef, type VehicleType } from './vehicles';
 import { DESIGN, GRASS_LOOKS, GRASS_SORTS, MAP, PATCH, REACT, SCENERY, defaultDesigns, defaultPatch, grassOf, type DesignDef, type GrassLook, type GrassSort, type LineDef, type PatchDef } from './scatter';
 import { TARGET_TYPES, type TargetType } from './shapes';
@@ -605,7 +606,7 @@ export function parseLevel(raw: unknown): LevelData {
       return {
         type: t.type as TreeType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), h: num(t.h, `${at}.h`, ...TREE.h), w: num(t.w, `${at}.w`, ...TREE.w), trunk: num(t.trunk, `${at}.trunk`, ...TREE.trunk), bare: num(t.bare, `${at}.bare`, ...TREE.bare),
         leaves: share('leaves'), branches: num(t.branches ?? 0.5, `${at}.branches`, 0, 1), forks: Math.round(num(t.forks ?? own.forks, `${at}.forks`, ...TREE.forks)), rise: num(t.rise ?? own.rise, `${at}.rise`, ...TREE.rise), bend: share('bend'), sway: share('sway'), voxel: num(t.voxel, `${at}.voxel`, TREE.voxels[0], TREE.voxels[TREE.voxels.length - 1]),
-        leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), falls: t.falls === true, fallRate: num(t.fallRate ?? own.fallRate, `${at}.fallRate`, ...TREE.fallRate), fallSize: num(t.fallSize ?? own.fallSize, `${at}.fallSize`, ...TREE.fallSize), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...height(t.y, at),
+        leaf: hex(t.leaf, `${at}.leaf`), leaf2: hex(t.leaf2, `${at}.leaf2`), bark: hex(t.bark, `${at}.bark`), bark2: hex(t.bark2, `${at}.bark2`), falls: t.falls === true, fallRate: num(t.fallRate ?? own.fallRate, `${at}.fallRate`, ...TREE.fallRate), fallSize: num(t.fallSize ?? own.fallSize, `${at}.fallSize`, ...TREE.fallSize), seed: Math.round(num(t.seed, `${at}.seed`, 0, TREE.seeds)), turn: num(t.turn, `${at}.turn`, 0, 360), ...(t.fallen === true && { fallen: true as const }), ...(t.bald === true && { bald: true as const }), ...height(t.y, at),
       };
     }),
     houses: list(l.houses ?? [], 'houses', (h, at): HouseDef => {
@@ -613,14 +614,14 @@ export function parseLevel(raw: unknown): LevelData {
       return {
         type: h.type as HouseType, x: num(h.x, `${at}.x`, -C, C), z: num(h.z, `${at}.z`, -C, C), w: num(h.w, `${at}.w`, ...HOUSE.w), d: num(h.d, `${at}.d`, ...HOUSE.d), h: num(h.h, `${at}.h`, ...HOUSE.h), rooms: Math.round(num(h.rooms, `${at}.rooms`, ...HOUSE.rooms)),
         color: hex(h.color, `${at}.color`), color2: hex(h.color2, `${at}.color2`), color3: hex(h.color3, `${at}.color3`), voxel: num(h.voxel, `${at}.voxel`, HOUSE.voxels[0], HOUSE.voxels[HOUSE.voxels.length - 1]),
-        seed: Math.round(num(h.seed, `${at}.seed`, 0, HOUSE.seeds)), rot: Math.round(num(h.rot, `${at}.rot`, 0, 3)), hp: num(h.hp, `${at}.hp`, ...HOUSE.hp), ...height(h.y, at),
+        seed: Math.round(num(h.seed, `${at}.seed`, 0, HOUSE.seeds)), rot: Math.round(num(h.rot, `${at}.rot`, 0, 3)), hp: num(h.hp, `${at}.hp`, ...HOUSE.hp), ...(h.ruin !== undefined && { ruin: num(h.ruin, `${at}.ruin`, RUIN[0], RUIN[1]) }), ...height(h.y, at),
       };
     }),
     vehicles: list(l.vehicles ?? [], 'vehicles', (t, at): VehicleDef => {
       if (!VEHICLE_TYPES.includes(t.type as VehicleType)) throw new Error(`${at}.type “${String(t.type)}” is unknown`);
       return {
         type: t.type as VehicleType, x: num(t.x, `${at}.x`, -C, C), z: num(t.z, `${at}.z`, -C, C), color: hex(t.color, `${at}.color`), color2: hex(t.color2, `${at}.color2`), color3: hex(t.color3, `${at}.color3`),
-        voxel: num(t.voxel, `${at}.voxel`, VEHICLE.voxels[0], VEHICLE.voxels[VEHICLE.voxels.length - 1]), turn: num(t.turn, `${at}.turn`, 0, 360), hp: num(t.hp, `${at}.hp`, ...VEHICLE.hp), boom: t.boom !== false, ...height(t.y, at),
+        voxel: num(t.voxel, `${at}.voxel`, VEHICLE.voxels[0], VEHICLE.voxels[VEHICLE.voxels.length - 1]), turn: num(t.turn, `${at}.turn`, 0, 360), hp: num(t.hp, `${at}.hp`, ...VEHICLE.hp), boom: t.boom !== false, ...(t.ruin !== undefined && { ruin: num(t.ruin, `${at}.ruin`, RUIN[0], RUIN[1]), ruinSeed: Math.round(num(t.ruinSeed ?? 1, `${at}.ruinSeed`, 0, 999)) }), ...height(t.y, at),
       };
     }),
     models,

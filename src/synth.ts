@@ -150,7 +150,7 @@ function explosion(): Wave[] {
   }), 2.3, 0.6);
 }
 
-export type Footing = 'grass' | 'sand' | 'snow' | 'rock' | 'hard' | 'water';
+export type Footing = 'grass' | 'sand' | 'snow' | 'rock' | 'road' | 'hard' | 'water';
 /** Something heavy and soft comes down on something that doesn't ring: only dull noise, no tone. */
 function thud(out: Wave, level: number, high: number, fade: number, from = 0) {
   noise(out, (t) => level * min(1, t / 0.0015) * exp(-t / fade), (t) => high * exp(-t / (fade * 1.5)) + 90, 45, from, fade * 8);
@@ -357,7 +357,7 @@ function sandStep(): Wave[] {
   return finish([out], 1.4);
 }
 
-const STEP: Record<Footing, () => Wave[]> = { grass: grassStep, sand: sandStep, snow: sandStep, rock: gravelStep, hard: floorStep, water: waterStep };
+const STEP: Record<Footing, () => Wave[]> = { grass: grassStep, sand: sandStep, snow: sandStep, rock: gravelStep, road: floorStep, hard: floorStep, water: waterStep };
 
 /**
  * The tones of a small brass tube: how high, how loud, how long, and how loud and long what stays of it afterwards. The knock below is short,
@@ -867,11 +867,12 @@ export const KINDS = {
   lit: { n: 3, make: flameLit, level: 0.34, near: 9, out: 0.1, in: 0.4 },
   unlit: { n: 1, make: flameOut, level: 1.05, near: 8, out: 0.12, in: 0.4 }, // likewise
   grass: { n: 8, make: STEP.grass, level: 0.17, near: 5, out: 0.03, in: 0.3 },
-  sand: { n: 5, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 },
+  sand: { n: 1, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
   snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
   click: { n: 0, make: () => [], level: 0.35, near: 3, out: 0.02, in: 0.25 }, // the switch of a flashlight: a recording, see sound.ts
   rock: { n: 8, make: STEP.rock, level: 0.2, near: 6, out: 0.07, in: 0.45 },
   hard: { n: 1, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.5 }, // only until its recording is there, see sound.ts
+  road: { n: 1, make: STEP.road, level: 0.36, near: 6, out: 0.07, in: 0.5 }, // the same on a road
   floor: { n: 1, make: STEP.hard, level: 0.36, near: 6, out: 0.07, in: 0.3 }, // the same inside a building
   water: { n: 1, make: STEP.water, level: 0.22, near: 6, out: 0.05, in: 0.4 }, // only until its recording is there, see sound.ts
   stroke: { n: 8, make: swimStroke, level: 0.22, near: 7, out: 0.05, in: 0.4 },

@@ -33,8 +33,8 @@ export function houseSpot(h: HouseDef, t: Terrain): { base: number; deep: number
   if (h.y !== undefined && floor < t.at(h.x, h.z)) return { base: floor, deep: 0, rough: 0 };
   return { base: high, deep: Math.min(HOUSE.deep, Math.ceil((high - low) / 0.25 - 0.01) * 0.25), rough: high - low };
 }
-const houseKey = (h: HouseDef, deep: number) => [h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, deep].join('/');
-const vehicleKey = (l: VehicleDef) => [l.type, l.color, l.color2, l.color3, l.voxel, l.turn].join('/');
+const houseKey = (h: HouseDef, deep: number) => [h.type, h.w, h.d, h.h, h.rooms, h.color, h.color2, h.color3, houseVoxel(h), h.seed, h.rot, h.ruin ?? 0, deep].join('/');
+const vehicleKey = (l: VehicleDef) => [l.type, l.color, l.color2, l.color3, l.voxel, l.turn, l.ruin ?? 0, l.ruin ? l.ruinSeed : 0].join('/');
 export const madeHouse = (h: HouseDef, deep: number): Made => houses.get(houseKey(h, deep), () => {
   const shape = houseModel(h, deep);
   return { shape, geo: meshOf(shape, hiddenIn(shape)) };
@@ -223,7 +223,7 @@ export class HousePiece extends VoxelPiece {
   private cuts() {
     const { walls } = (this.bears ??= bearing(this.def, this.model));
     const cuts = walls.map((w) => w.map((column) => column.findIndex((layer) => layer.every((i) => !this.has(i)))));
-    const cut = cuts.map((w) => w.filter((k) => k >= 0).length >= w.length * CUT), down = cut.map((c, s) => c && (cut[(s + 1) % 4] || cut[(s + 3) % 4]));
+    const cut = cuts.map((w) => w.length > 0 && w.filter((k) => k >= 0).length >= w.length * CUT), down = cut.map((c, s) => c && (cut[(s + 1) % 4] || cut[(s + 3) % 4]));
     return { cuts, down };
   }
 

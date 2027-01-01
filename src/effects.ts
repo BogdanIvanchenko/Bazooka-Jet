@@ -554,7 +554,19 @@ export class Effects {
     this.scene.add(mesh);
     mesh.userData.underWater = true; // it is on the ground, not on the surface
     this.scorches.push({ mesh, x: pos.x, y: pos.y, z: pos.z, size, lift: 0.015 + (this.scorchCount++ % 40) * 0.0005, dirty: true });
-    if (this.scorches.length > 40) this.dropScorch(this.scorches.shift()!.mesh);
+    const own = this.scorches.filter((s) => s.mesh.material === this.scorchMat);
+    if (own.length > 40) {
+      this.dropScorch(own[0].mesh);
+      this.scorches.splice(this.scorches.indexOf(own[0]), 1);
+    }
+  }
+  /** Ground below burned grass, see wildfire.ts. It stays. */
+  burnt(pos: THREE.Vector3, size: number, mat: THREE.Material) {
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+    mesh.renderOrder = 1;
+    this.scene.add(mesh);
+    mesh.userData.underWater = true;
+    this.scorches.push({ mesh, x: pos.x, y: pos.y, z: pos.z, size, lift: 0.012, dirty: true });
   }
 
   /** Removes every particle, flash and scorch mark at once. */

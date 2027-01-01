@@ -60,7 +60,7 @@ export class Leaves {
 
   /** Call every frame. `floor` tells what is under a point: ground, walls, or the surface of water. */
   update(dt: number, trees: Iterable<Shedding>, floor: (x: number, z: number, y: number) => number) {
-    const all = [...trees].filter((t) => t.look.falls && t.look.leaves > 0);
+    const all = [...trees].filter((t) => t.look.falls && !t.look.fallen && !t.look.bald && t.look.leaves > 0);
     // with very many trees each one gets fewer, so that none goes without
     const wanted = all.reduce((s, t) => s + t.look.fallRate * (LIE + t.look.h * 0.7), 0), share = Math.min(1, (MOST * 0.9) / (wanted || 1));
     for (const t of all) {
@@ -86,7 +86,7 @@ export class Leaves {
   /** An explosion shakes leaves off the trees around it, soon after. */
   shake(at: THREE.Vector3, trees: Iterable<Shedding>) {
     for (const t of trees) {
-      const { origin: o, voxel: v } = t, d = at.distanceTo(q3.set(o.x + (t.nx * v) / 2, o.y + t.ny * v * 0.65, o.z + (t.nz * v) / 2)) - (Math.max(t.nx, t.nz) * v) / 2, n = t.look.leaves > 0 ? shaken(Math.max(0, d)) : 0;
+      const { origin: o, voxel: v } = t, d = at.distanceTo(q3.set(o.x + (t.nx * v) / 2, o.y + t.ny * v * 0.65, o.z + (t.nz * v) / 2)) - (Math.max(t.nx, t.nz) * v) / 2, n = t.look.leaves > 0 && !t.look.bald ? shaken(Math.max(0, d)) : 0;
       if (n) this.shaking.push({ t, n, wait: Math.max(0, d) / 30 + 0.05 });
     }
   }

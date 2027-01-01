@@ -19,7 +19,7 @@ import { VoxelGeometry } from './voxel';
 
 /** Makes a model with its mesh. */
 export type ModelJob =
-  | { do: 'tree'; look: TreeLook }
+  | { do: 'tree'; look: TreeLook; slope: number }
   | { do: 'house'; def: HouseDef; deep: number }
   | { do: 'vehicle'; def: VehicleDef }
   | { do: 'pole'; def: PoleDef; turn: number };
@@ -77,7 +77,7 @@ const plain = (shape: Model, far: boolean, hidden: Uint8Array | null = null): Ma
 export function work(j: Job): Made {
   switch (j.do) {
     case 'tree': {
-      const shape = treeShape(j.look), dress = (g: THREE.BufferGeometry) => pack(addSway(g, shape, j.look.sway));
+      const shape = treeShape(j.look, j.slope), dress = (g: THREE.BufferGeometry) => pack(addSway(g, shape, j.look.sway));
       return { shape, mesh: dress(meshOf(shape)), simple: simpler(fineOf(shape, true)).map(dress), trunk: trunkOf(shape) };
     }
     case 'house': {

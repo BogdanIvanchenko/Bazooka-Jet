@@ -65,7 +65,7 @@ export interface PlayerState {
 }
 
 /**
- * k: 'b' bullet, 'g' grenade, 'x' target blast (local only), 'f' flame: r is how much wood it burns away, 'm' burning liquid bursts out, see firebomb.ts.
+ * k: 'b' bullet, 'g' grenade, 'x' target blast (local only), 'f' flame: r is how much wood it burns away, 'm' burning liquid bursts out, see firebomb.ts, 'w' grass catches fire, see wildfire.ts.
  * m tells where the doors around it were for the one who shot.
  * w is when that was, on the clock of all players, for models with moving parts.
  * gid links the impact of a grenade, or of an explosive arrow, to its flight.
@@ -76,11 +76,11 @@ export interface ImpactMsg {
   p: Vec3;
   r: number;
   s: number;
-  k: 'b' | 'g' | 'x' | 'f' | 'm' | 'p'; // 'p': something thrown goes through glass
+  k: 'b' | 'g' | 'x' | 'f' | 'm' | 'p' | 'w'; // 'p': something thrown goes through glass
   i?: 1 | 2; // of 'm': Molotov cocktail or incendiary grenade
   u?: Vec3; // of 'm': which way the surface faces that it hit
-  at?: number; // of 'm': when that was, on the clock of all players
-  v?: Vec3; // of 'm' and 'p': how fast it was
+  at?: number; // of 'm' and 'w': when that was, on the clock of all players
+  v?: Vec3; // of 'm' and 'p': how fast it was; of 'w': the wind
   o?: 1; // of a flame: it only burns on where it has been
   y?: number; // of 'b': it was struck with this slot, not shot
   gid?: string;

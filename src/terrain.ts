@@ -713,7 +713,9 @@ export class Terrain {
     const [R, G, B] = [c >> 16, (c >> 8) & 255, c & 255], most = Math.max(R, G, B);
     if (G > R * 1.04 && G > B * 1.15) return 'grass';
     if (most - Math.min(R, G, B) < 0.17 * most && most < 175) return 'rock';
-    return 0.3 * R + 0.59 * G + 0.11 * B > 138 ? (B >= R ? 'snow' : 'sand') : 'grass';
+    const light = 0.3 * R + 0.59 * G + 0.11 * B;
+    if (light > 138) return B >= R ? 'snow' : 'sand';
+    return light > 115 && G > 0.72 * R && B < 0.85 * G ? 'sand' : 'grass'; // wet or dark sand: soil is darker, and that of Mars is redder
   }
 
   /** Loose voxels for the parts of a column that `gone` picks. */

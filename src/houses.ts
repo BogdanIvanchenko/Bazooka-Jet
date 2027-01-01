@@ -1,5 +1,6 @@
 import { Blocks, GLASS, blend, quarter, rgbOf, tone, type Model } from './model';
 import type { Inside } from './rubble';
+import { ruinHouse } from './ruin';
 import { hash3 } from './voxel';
 
 export const HOUSE_TYPES = ['bungalow', 'spanish', 'homestead', 'factory'] as const;
@@ -19,6 +20,7 @@ export interface HouseLook {
   voxel: number; // size of the voxels, metres
   seed: number; // other rooms
   rot: number; // quarter turns; at 0 the front looks towards +z
+  ruin?: number; // it is abandoned, and so much of it is broken, 0–1; see ruin.ts
 }
 /** (x, z) is its middle. */
 export interface HouseDef extends HouseLook {
@@ -324,10 +326,10 @@ export function houseModel(l: HouseLook, deep = 0): Model {
   const leaf = da - home.x0 >= home.x1 - db ? -1 : 1;
   for (let k = 0; k < dw - 1; k++) for (let y = F; y < doorTop - 1; y++) if ((leaf < 0 ? da - 1 - k : db + k) >= home.x0 && db + k < (leaf < 0 ? Infinity : home.x1)) b.set(leaf < 0 ? da - 1 - k : db + k, y, zb - T - 1, tone(type === 'factory' ? 0xd9772b : type === 'bungalow' ? 0x7c3b2c : type === 'spanish' ? DARK_WOOD : trim, k === dw - 3 && y === F + U(1) ? 1.6 : k % 3 === 0 ? 0.85 : 1));
 
-  const panes: { s: Side; a: number; b: number }[] = [];
+  const panes: { s: Side; a: number; b: number; low: number; top: number }[] = [];
   const window = (s: Side, a: number, e: number, sill: number, head: number) => {
     const deepIn = T - 1 > 0 ? 1 : 0, top = Math.min(H - 2, F + head), low = F + sill;
-    panes.push({ s, a, b: e });
+    panes.push({ s, a, b: e, low, top });
     const across = type === 'factory' ? U(0.75) : Math.max(3, Math.round((e - a) / (e - a > U(1.3) ? 3 : 2))), rows = type === 'factory' ? U(0.8) : (top - low) >> 1;
     for (let u = a - 1; u <= e; u++) for (let y = low - 1; y <= top; y++) {
       const gap = u >= a && u < e && y >= low && y < top && (!arched || round(u, a, e, y, top));
@@ -605,6 +607,8 @@ export function houseModel(l: HouseLook, deep = 0): Model {
   // steps down to lower ground
   const sw = U(type === 'factory' ? 0.75 : 0.9);
   for (let k = 1; k <= Math.max(steps, 0); k++) b.box(doorC - sw, 0, z1 + (k - 1) * tread, doorC + sw, Math.max(1, F - k * riser), z1 + k * tread, (x, y, z) => base(x, y, z));
+
+  if (l.ruin) ruinHouse(b, { ruin: l.ruin, seed, v, U, type, wall, roof: roofC, g, F, H, T, x0, x1, z0, z1, zb, doorC, rooms, panes, spot });
 
   return quarter({ cells: b.cells, nx: b.nx, ny: b.ny, nz: b.nz, voxel: v, x: ((x0 + x1) / 2) * v, y: g * v, z: ((z0 + z1) / 2) * v }, l.rot);
 }

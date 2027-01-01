@@ -35,7 +35,9 @@ export interface TreeLook {
   fallRate: number; // how many, per second
   fallSize: number; // how long they are, metres
   seed: number; // which of the trees with these settings
-  turn: number; // degrees
+  turn: number; // degrees; a fallen one lies that way, at 0 towards +z
+  fallen?: true; // it lies on the ground, with its roots torn out
+  bald?: true; // without its leaves, however many `leaves` says
 }
 /** (x, z) is where the trunk stands. */
 export interface TreeDef extends TreeLook {

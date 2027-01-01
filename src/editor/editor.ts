@@ -38,7 +38,7 @@ import { DOOR_SECS, DOOR_WAYS, defaultDoor, doorMove } from '../door';
 import { ZoneBody, zoneSpan } from '../zones';
 import type { Shedding } from '../leaves';
 import { BUSH_TYPES, PLANT_TYPES, TREE, TREE_NAMES, TREE_TYPES, defaultTree, isBush } from '../tree';
-import { TreePiece, treeFoot, treeModel } from '../scenery';
+import { TreePiece, lay, treeFoot, treeModel } from '../scenery';
 import { VoxelPiece } from '../piece';
 import { craftFloor, houseSpot } from '../placed';
 import { CRAFT, CRAFT_BREAKS, newCraft, type CraftDef } from '../craft';
@@ -333,6 +333,7 @@ export class Editor {
   private brushSize = 6; // diameter, metres
   private brushSoftness = 1;
   private flatPlate = false; // the flat brush is a flat circle, not a sphere
+  private gridShown = false; // lines of the grid on the ground
   private smoothing = 1; // lasso tolerance, metres
   private softness = 1; // of new lasso areas: 0 = cliff, 1 = falls off all the way from the middle
   /** Loops as drawn, to redo the smoothing of a lasso area until it is moved or turned. */
@@ -399,6 +400,7 @@ export class Editor {
   private readonly nameInput = el('input', { type: 'text', maxLength: 60, title: 'Level name' });
   private readonly undoBtn = this.button('Undo', () => this.undo(), 'Ctrl+Z');
   private readonly redoBtn = this.button('Redo', () => this.redo(), 'Ctrl+Y');
+  private readonly gridBtn = this.button('Grid lines', () => this.toggleGrid(), 'Draws the lines of the grid on the ground. Things snap to it either way');
   private readonly topBtn = this.button('Top view', () => this.toggleTop(), 'T');
   private readonly openBtn = this.button('Open tunnels', () => this.setOpen(!this.openTunnels), 'X: look into the tunnels, and put objects in them');
   private readonly snapSelect = el('select', { title: 'Grid size (hold Alt to place freely)' });
@@ -495,8 +497,19 @@ export class Editor {
     this.keys.clear();
     this.drag = null;
     this.groundKey = ''; // the game may have loaded something else
-    this.host.level.grid = this.snapStep;
+    this.drawGrid();
     this.refresh();
+  }
+
+  private drawGrid() {
+    this.host.level.grid = this.gridShown ? this.snapStep : 0;
+    this.gridBtn.classList.toggle('active', this.gridShown);
+    this.gridBtn.ariaPressed = String(this.gridShown);
+  }
+  private toggleGrid() {
+    this.gridShown = !this.gridShown;
+    this.drawGrid();
+    this.saveUi();
   }
 
   close() {
@@ -2483,6 +2496,8 @@ export class Editor {
   private houseFields(p: HTMLElement, houses: HouseItem[]) {
     const h = houses[0], all = (v: Partial<HouseItem>) => houses.forEach((q) => Object.assign(q, v));
     this.choiceField(p, 'Kind', 'Another kind starts with its own settings', HOUSE_TYPES.map((k) => HOUSE_NAMES[k]), HOUSE_TYPES.indexOf(h.type), (i) => houses.forEach((q) => Object.assign(q, defaultHouse(HOUSE_TYPES[i], q.seed), { rot: q.rot })));
+    this.toggleField(p, 'Abandoned', ['Off', 'On'], Number(!!h.ruin), (on) => all({ ruin: on ? h.ruin ?? 0.5 : undefined }));
+    if (h.ruin) this.percentField(p, 'Broken', 'How much of it is: holes in roof and walls, windows, furniture, and how far plants have taken over. New layout breaks other places', h.ruin, (ruin) => houses.forEach((q) => q.ruin && (q.ruin = ruin)), 100, 10);
     this.rangeField(p, 'Width', 'Of its front', h.w, HOUSE.w[1], 0.5, 'm', (w) => all({ w }), true, HOUSE.w[0]);
     this.rangeField(p, 'Depth', 'From front to back, with its porch', h.d, HOUSE.d[1], 0.5, 'm', (d) => all({ d }), true, HOUSE.d[0]);
     this.rangeField(p, 'Height', 'Of its walls, without the roof', h.h, HOUSE.h[1], 0.1, 'm', (v) => all({ h: v }), true, HOUSE.h[0]);
@@ -2502,6 +2517,14 @@ export class Editor {
   private vehicleFields(p: HTMLElement, cars: VehicleItem[]) {
     const c = cars[0], all = (v: Partial<VehicleItem>) => cars.forEach((q) => Object.assign(q, v));
     this.choiceField(p, 'Kind', 'Another kind starts with its own settings', VEHICLE_TYPES.map((k) => VEHICLE_NAMES[k]), VEHICLE_TYPES.indexOf(c.type), (i) => cars.forEach((q) => Object.assign(q, defaultVehicle(VEHICLE_TYPES[i]), { turn: q.turn })));
+    this.toggleField(p, 'Abandoned', ['Off', 'On'], Number(!!c.ruin), (on) => cars.forEach((q) => Object.assign(q, on ? { ruin: q.ruin ?? 0.5, ruinSeed: q.ruinSeed ?? 1 + Math.floor(Math.random() * 999) } : { ruin: undefined, ruinSeed: undefined })));
+    if (c.ruin) {
+      this.percentField(p, 'Broken', 'How much of it is: rust, windows, doors, a wheel', c.ruin, (ruin) => cars.forEach((q) => q.ruin && (q.ruin = ruin)), 100, 10);
+      p.append(el('div', { className: 'ed-row' }, this.button('Other damage', () => {
+        for (const q of cars) if (q.ruin) q.ruinSeed = Math.floor(Math.random() * 999) + 1;
+        this.commit();
+      }, 'Other parts of it are missing or rusty')));
+    }
     this.colorField(p, 'Paint', '', c.color, (color) => all({ color }));
     this.colorField(p, 'Seats', 'And what else is inside', c.color2, (color2) => all({ color2 }));
     this.colorField(p, c.type === 'tractor' ? 'Rims' : 'Rims and trim', '', c.color3, (color3) => all({ color3 }));
@@ -2721,7 +2744,7 @@ export class Editor {
     // while something is dragged it follows as often as the computer can take
     if (this.drag && performance.now() - this.sceneryAt < Math.max(this.drag.mode === 'sculpt' ? 150 : 0, 4 * this.sceneryTook)) return;
     const walls = this.items.filter((i): i is WallItem => i.kind === 'wall').map(({ x, z, sx, sz }) => ({ x, z, sx, sz })), at = (kind: Item['kind']) => this.items.filter((i) => i.kind === kind).map(({ x, z }) => ({ x, z }));
-    const trees = this.items.filter((i): i is TreeItem => i.kind === 'tree').map(({ x, z, trunk }) => ({ x, z, trunk }));
+    const trees = this.items.filter((i): i is TreeItem => i.kind === 'tree').map(({ x, z, trunk, h, turn, fallen }) => ({ x, z, trunk, h, turn, fallen }));
     const houses = this.items.filter((i): i is HouseItem => i.kind === 'house'), vehicles = this.items.filter((i): i is VehicleItem => i.kind === 'vehicle');
     const crafts = this.items.filter((i): i is CraftItem => i.kind === 'craft'), models = craftsIn(crafts).map((id) => library.get(id)!);
     const def = { trees, houses, vehicles, crafts, models, drawTrees: false as const, patches: this.patches.map((p) => (p.kind === 'bar' ? NO_PATCH : p)), lines: this.lines, designs: this.designs, poles: this.poles, objectRes: this.set.objectRes, water: this.set.water, walls, targets: at('target'), spawns: at('spawn') };
@@ -3348,7 +3371,7 @@ export class Editor {
 
     const w = this.handleItem;
     for (const [h, m] of this.handles) {
-      m.visible = !!w && !(h === 'h' && this.pitch > 80) && (w.kind === 'ladder' && (w.leaning || w.look === 'rope') ? h === 'top' || h === 'foot' : h === 'top' || h === 'foot' ? false : w.kind === 'light' || w.kind === 'fire' || w.kind === 'tree' || w.kind === 'ladder' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
+      m.visible = !!w && !(h === 'h' && (this.pitch > 80 || (w.kind === 'tree' && w.fallen))) && (w.kind === 'ladder' && (w.leaning || w.look === 'rope') ? h === 'top' || h === 'foot' : h === 'top' || h === 'foot' ? false : w.kind === 'light' || w.kind === 'fire' || w.kind === 'tree' || w.kind === 'ladder' ? h === 'h' : w.kind === 'area' ? h === 'h' || h === 'm' : h !== 'm');
       if (!w || !m.visible) continue;
       m.position.copy(this.handlePos(w, h));
       m.scale.setScalar(this.host.camera.position.distanceTo(m.position) * (h === handle ? 0.015 : 0.011));
@@ -3390,6 +3413,7 @@ export class Editor {
     for (const i of this.items) {
       if (i.kind === 'area' || i.kind === 'zone') continue;
       alive.add(i.id);
+      if (i.kind === 'tree') lay(i, this.host.level.terrain);
       let g = this.objects.get(i.id);
       if (!g) {
         this.objects.set(i.id, (g = makeObject(i, this.set.objectRes)));
@@ -3545,7 +3569,7 @@ export class Editor {
 
   private saveUi() {
     try {
-      localStorage.setItem(UI_STORE, JSON.stringify({ unfolded: [...this.unfolded], filter: this.filter, flatPlate: this.flatPlate }));
+      localStorage.setItem(UI_STORE, JSON.stringify({ unfolded: [...this.unfolded], filter: this.filter, flatPlate: this.flatPlate, gridShown: this.gridShown }));
     } catch { /* it only won't be remembered */ }
   }
 
@@ -3555,6 +3579,7 @@ export class Editor {
       for (const [k, v] of d.unfolded ?? []) this.unfolded.set(String(k), !!v);
       if (FILTERS.includes(d.filter)) this.filter = d.filter;
       this.flatPlate = !!d.flatPlate;
+      this.gridShown = !!d.gridShown;
     } catch { /* start with the defaults */ }
   }
 
@@ -4069,22 +4094,26 @@ export class Editor {
     const t = trees[0], all = (v: Partial<TreeItem>) => trees.forEach((q) => Object.assign(q, v)), palm = trees.every((q) => q.type === 'palm');
     if (isBush(t.type)) return this.bushFields(p, trees, t.type as (typeof BUSH_TYPES)[number]);
     this.choiceField(p, 'Kind', 'Another kind starts with its own settings', TREE_TYPES.map((k) => TREE_NAMES[k]), TREE_TYPES.findIndex((k) => k === t.type), (i) => trees.forEach((q) => Object.assign(q, defaultTree(TREE_TYPES[i], q.seed), { turn: q.turn })));
-    this.rangeField(p, 'Height', '', t.h, TREE.h[1], 0.1, 'm', (h) => all({ h }), true, TREE.h[0]);
+    this.toggleField(p, 'Tree', ['Standing', 'Fallen'], Number(!!t.fallen), (on) => all({ fallen: on ? true : undefined }));
+    this.toggleField(p, 'With leaves', ['Off', 'On'], Number(!t.bald), (on) => all({ bald: on ? undefined : true }));
+    if (t.fallen) this.rangeField(p, 'Direction', 'Where it points. R turns it by 90°', t.turn, 355, 5, '°', (turn) => all({ turn }), true);
+    this.rangeField(p, t.fallen ? 'Length' : 'Height', '', t.h, TREE.h[1], 0.1, 'm', (h) => all({ h }), true, TREE.h[0]);
     this.rangeField(p, 'Crown width', '', t.w, TREE.w[1], 0.1, 'm', (w) => all({ w }), true, TREE.w[0]);
     this.rangeField(p, 'Trunk', 'Its thickness near the ground. Only the trunk stops players', t.trunk, TREE.trunk[1], 0.05, 'm', (trunk) => all({ trunk }), true, TREE.trunk[0]);
     if (!palm) this.percentField(p, 'Bare trunk', 'How much of the height has no leaves', t.bare, (bare) => all({ bare }), TREE.bare[1] * 100);
-    this.percentField(p, palm ? 'Fronds' : 'Leaves', '0 is a dead tree', t.leaves, (leaves) => all({ leaves }));
+    if (!t.bald) this.percentField(p, palm ? 'Fronds' : 'Leaves', '0 is a dead tree', t.leaves, (leaves) => all({ leaves }));
     this.percentField(p, palm ? 'Number of fronds' : 'Branches', palm ? '' : 'How many there are', t.branches, (branches) => all({ branches }));
     this.rangeField(p, palm ? 'Rings' : 'Cascades', palm ? 'Of fronds, one above the other. With three or more, the lowest is dry' : 'How often branches fork: 1 is only the big ones, each step grows smaller ones on those before', t.forks, TREE.forks[1], 1, '', (forks) => all({ forks }), true, TREE.forks[0]);
     this.rangeField(p, palm ? 'Frond direction' : 'Branch direction', 'Below 0° they hang, 0° is level, above they grow upwards', t.rise, TREE.rise[1], 5, '°', (rise) => all({ rise }), true, TREE.rise[0]);
     this.percentField(p, 'Bend', 'How crooked the trunk and branches are', t.bend, (bend) => all({ bend }));
     this.percentField(p, 'Sway', 'How much it moves in the wind', t.sway, (sway) => all({ sway }));
-    this.toggleField(p, 'Falling leaves', ['Off', 'On'], Number(t.falls), (on) => all({ falls: !!on }));
-    if (t.falls) {
+    const sheds = !t.fallen && !t.bald;
+    if (sheds) this.toggleField(p, 'Falling leaves', ['Off', 'On'], Number(t.falls), (on) => all({ falls: !!on }));
+    if (sheds && t.falls) {
       this.rangeField(p, 'Leaf size', 'Of the falling ones', Math.round(t.fallSize * 100), TREE.fallSize[1] * 100, 1, 'cm', (v) => all({ fallSize: v / 100 }), true, TREE.fallSize[0] * 100);
       this.rangeField(p, 'Frequency', 'Falling leaves per second, of each tree', t.fallRate, TREE.fallRate[1], 0.5, '/s', (fallRate) => all({ fallRate }), true, TREE.fallRate[0]);
     }
-    this.rangeField(p, 'Turned', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
+    if (!t.fallen) this.rangeField(p, 'Turned', '', t.turn, 345, 15, '°', (turn) => all({ turn }), true);
     this.choiceField(p, 'Voxels', 'Large trees get bigger ones by themselves', TREE.voxels.map((v) => `${+(v * 100).toFixed(1)} cm`), Math.max(0, TREE.voxels.findIndex((v) => v === t.voxel)), (i) => all({ voxel: TREE.voxels[i] }));
     this.colorField(p, 'Leaves, dark', '', t.leaf, (leaf) => all({ leaf }));
     this.colorField(p, 'Leaves, light', '', t.leaf2, (leaf2) => all({ leaf2 }));
@@ -4260,7 +4289,7 @@ export class Editor {
   private groundFields(p: HTMLElement) {
     const { set } = this;
     const all = { get tex() { return set.ground ?? undefined; }, set tex(t: TextureDef | undefined) { set.ground = (t as GroundDef) ?? null; } };
-    this.textureFields(p, [all], { label: 'Material', none: 'Metal floor', from: GROUNDS, custom: () => ({ ...GROUNDS.Soil, seed: 1 }), clear: () => (set.ground = null) });
+    this.textureFields(p, [all], { label: 'Material', none: 'Metal floor', from: GROUNDS, custom: () => ({ ...GROUNDS.Soil, seed: 1 }), clear: () => (set.ground = null), alone: true });
     const g = set.ground;
     if (!g) return;
     // the other settings may have replaced it meanwhile
@@ -4308,7 +4337,7 @@ export class Editor {
   }
 
   /** Texture of the selected objects and ground, or of all the ground. They share the values of the first one that has any. */
-  private textureFields(p: HTMLElement, items: { tex?: TextureDef }[], o: { label: string; none: string; from: Record<string, Omit<TextureDef, 'seed'>>; custom: () => TextureDef; clear: () => void; flat?: boolean }) {
+  private textureFields(p: HTMLElement, items: { tex?: TextureDef }[], o: { label: string; none: string; from: Record<string, Omit<TextureDef, 'seed'>>; custom: () => TextureDef; clear: () => void; flat?: boolean; alone?: boolean }) {
     const t = items.find((i) => i.tex)?.tex, names = Object.keys(o.from);
     const has = (n: string) => t && Object.entries(o.from[n]).every(([k, v]) => JSON.stringify(t[k as keyof TextureDef]) === JSON.stringify(v));
     const now = t ? names.find(has) ?? 'Custom' : o.none;
@@ -4357,7 +4386,7 @@ export class Editor {
     this.rangeField(p, 'Patch size', 'Width of the patches of colour', t.size, TEXTURE.size[1], 0.1, 'm', (v) => change({ size: v }), true, TEXTURE.size[0]);
     this.percentField(p, 'Grain', '0 is smooth patches, 100 gives every voxel a colour of its own', t.grain, (v) => change({ grain: v }));
     this.percentField(p, 'Colour blur', 'How softly the colours run into each other', t.soft, (v) => change({ soft: v }));
-    this.percentField(p, 'Blend', 'How strongly it covers what was there before', t.blend, (v) => change({ blend: v }));
+    if (!o.alone) this.percentField(p, 'Blend', 'How strongly it covers what was there before', t.blend, (v) => change({ blend: v }));
     if (!o.flat) this.rangeField(p, 'Displacement', 'The noise also shapes the surface, by whole voxels: up and down on the ground, into the surface on objects', t.relief, TEXTURE.relief[1], 0.05, 'm', (v) => change({ relief: v }), true);
     p.append(el('div', { className: 'ed-row' }, this.button('New pattern', () => {
       change({ seed: Math.floor(Math.random() * TEXTURE.seeds) });
@@ -4682,7 +4711,7 @@ export class Editor {
     this.snapSelect.addEventListener('change', () => {
       this.snapStep = Number(this.snapSelect.value);
       this.snapSelect.blur();
-      this.host.level.grid = this.snapStep;
+      this.drawGrid();
       this.refresh();
     });
     this.loadUi();
@@ -4736,7 +4765,7 @@ export class Editor {
         ]), this.nameInput,
         this.button('Levels', () => this.host.onLevels(), 'All your levels, and those that come with the game'),
         gap(), this.undoBtn, this.redoBtn, gap(),
-        el('label', {}, 'Grid', this.snapSelect), this.topBtn, this.openBtn,
+        el('label', {}, 'Grid', this.snapSelect), this.gridBtn, this.topBtn, this.openBtn,
         el('span', { className: 'ed-fill' }), this.status,
         this.saveBtn, play, this.button('Play co-op', () => {
           this.setPreset(null);

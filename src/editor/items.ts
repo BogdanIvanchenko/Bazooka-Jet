@@ -214,7 +214,7 @@ export function itemFoot(i: Item, out = new THREE.Box3(), y = 0): THREE.Box3 {
   if (i.kind !== 'tree') return itemBox(i, out, y);
   const r = i.trunk / 2;
   out.min.set(i.x - r, y, i.z - r);
-  out.max.set(i.x + r, y + i.h * 0.8, i.z + r);
+  out.max.set(i.x + r, y + (i.fallen ? i.trunk + 0.2 : i.h * 0.8), i.z + r);
   return out;
 }
 

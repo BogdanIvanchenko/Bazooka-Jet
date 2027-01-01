@@ -53,7 +53,7 @@ class Crowd {
 
 /** What the scenery is made from, and what it keeps clear of. */
 export type SceneryDef = Pick<LevelData, 'patches' | 'lines' | 'designs' | 'poles' | 'houses' | 'vehicles' | 'models' | 'crafts' | 'objectRes' | 'water'> & {
-  trees: { x: number; z: number; trunk: number }[]; // with all their settings, unless
+  trees: Pick<TreeDef, 'x' | 'z' | 'trunk' | 'h' | 'turn' | 'fallen'>[]; // with all their settings, unless
   drawTrees?: false; // … the editor draws them itself, like houses and vehicles
   walls: { x: number; z: number; sx: number; sz: number }[];
   targets: { x: number; z: number }[];
@@ -85,6 +85,13 @@ export class TreePiece extends VoxelPiece {
 
   constructor(private readonly shape: TreeShape, private readonly sway: number, at: THREE.Vector3, tree: number) {
     super(shape.cells, shape, at, shape.voxel, { tree }, null);
+    const down = shape.lying;
+    if (down) this.lies = (i) => this.above(i, down.up) < 0.15;
+  }
+  /** How high a voxel of a fallen tree is above the ground that it lies on. */
+  private above(i: number, up: number[]): number {
+    const { nx, nz, shape: s } = this, v = s.voxel;
+    return ((i % nx) * v - s.x) * up[0] + (Math.floor(i / (nx * nz)) * v - s.y) * up[1] + ((Math.floor(i / nx) % nz) * v - s.z) * up[2];
   }
   filled(x: number, y: number, z: number): boolean {
     const c = this.cells[x + this.nx * (z + this.nz * y)];
@@ -121,6 +128,10 @@ export class TreePiece extends VoxelPiece {
       }
     }
     near = Math.sqrt(near);
+    if (this.shape.lying) { // it can't fall any more, so its trunk breaks bit by bit as well
+      this.carve(c, hole, seed, out);
+      return near <= reach;
+    }
     this.spare = 1;
     this.carve(c, hole, seed, out);
     this.spare = 0;
@@ -241,7 +252,23 @@ export class TreePiece extends VoxelPiece {
     this.wait = Infinity;
   }
 
+  /** A fallen tree needs ground below its trunk, wherever that is. */
+  protected held(t: Terrain): boolean {
+    if (!this.shape.lying) return super.held(t);
+    const { nx, ny, nz, cells, origin: o } = this, v = this.cell.x, p = new THREE.Vector3();
+    for (let z = 0; z < nz; z += 2) for (let x = 0; x < nx; x += 2) for (let y = 0; y < ny; y++) {
+      const c = cells[x + nx * (z + nz * y)];
+      if (!c || c & SOFT) continue;
+      if (t.solid(p.set(o.x + (x + 0.5) * v, o.y + y * v - 0.05, o.z + (z + 0.5) * v)) || t.solid(p.setY(p.y - 0.25))) return true;
+      break;
+    }
+    return false;
+  }
   settle(terrain: Terrain, out: RemovedVoxel[]) {
+    if (this.shape.lying) {
+      super.settle(terrain, out);
+      return;
+    }
     // the ground below is gone: it falls as a whole
     if (this.shaken && !this.held(terrain)) this.fell(() => true, Math.ceil(this.shape.y / this.cell.x), 1);
     this.shaken = false;
@@ -272,19 +299,32 @@ export class TreePiece extends VoxelPiece {
 }
 
 const trees = new Shelf<{ shape: TreeShape; geo: THREE.BufferGeometry }>(170);
-const treeKey = ({ type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn }: TreeLook) =>
-  [type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn].join('/');
+const treeKey = ({ type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn, fallen, bald }: TreeLook, slope: number) =>
+  [type, h, w, trunk, bare, leaves, branches, forks, rise, bend, sway, voxel, leaf, leaf2, bark, bark2, seed, turn, fallen ? `f${slope}` : '', bald ? 'b' : ''].join('/');
+/** How steep the ground is where fallen trees lie, degrees: found by `lay`, as that is no setting of theirs. */
+const slopes = new WeakMap<TreeLook, number>();
+/** Has to be called before the model of a tree is made where it stands. */
+export function lay(t: TreeDef, terrain: Terrain): TreeDef {
+  if (!t.fallen) return t;
+  const a = THREE.MathUtils.degToRad(t.turn), foot = terrain.floorOf(t);
+  let steep = -Infinity;
+  // it lies on what is highest below it
+  if (foot < terrain.at(t.x, t.z)) steep = 0; // in a tunnel
+  else for (const k of [0.2, 0.35, 0.5, 0.65, 0.8]) steep = Math.max(steep, Math.atan2(terrain.at(t.x + Math.sin(a) * k * t.h, t.z + Math.cos(a) * k * t.h) - foot, k * t.h));
+  slopes.set(t, 2 * Math.round(THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(steep), -40, 40) / 2));
+  return t;
+}
 /** The model of a tree, made once. */
 export function treeModel(t: TreeLook) {
-  const key = treeKey(t);
+  const slope = slopes.get(t) ?? 0, key = treeKey(t, slope);
   return { key, ...trees.get(key, () => {
-    const shape = treeShape(t);
+    const shape = treeShape(t, slope);
     return { shape, geo: new TreePiece(shape, t.sway, new THREE.Vector3(), 0).geometry() };
   }) };
 }
 /** The same ahead of time by another processor core, see ahead.ts. */
-export const treeSoon = (t: TreeLook) => trees.soon(treeKey(t), async () => {
-  const { shape, mesh, simple, trunk } = await crew.run({ do: 'tree', look: t });
+export const treeSoon = (t: TreeLook) => trees.soon(treeKey(t, slopes.get(t) ?? 0), async () => {
+  const { shape, mesh, simple, trunk } = await crew.run({ do: 'tree', look: t, slope: slopes.get(t) ?? 0 });
   knowSimple(shape.cells, simple.map(unpack));
   knowTrunk(shape, trunk!);
   return { shape, geo: unpack(mesh) };
@@ -420,7 +460,7 @@ export class Scenery {
       }
     });
     if (d.drawTrees !== false) (d.trees as TreeDef[]).forEach((t, i) => {
-      const { shape, geo } = treeModel(t), floor = terrain.floorOf(t), r = t.trunk / 2;
+      const { shape, geo } = treeModel(lay(t, terrain)), floor = terrain.floorOf(t), r = t.trunk / 2;
       const y = floor < terrain.at(t.x, t.z) ? floor : treeFoot(floor, terrain.range(t.x - r, t.x + r, t.z - r, t.z + r)[0]);
       const p = new TreePiece(shape, t.sway, new THREE.Vector3(t.x - shape.x, y - shape.y, t.z - shape.z), i);
       p.look = t;
@@ -509,7 +549,7 @@ export class Scenery {
     const round = (x: number, z: number, wide: number) => crowd.add(x, z, wide, wide, (a, b, r) => Math.hypot(a - x, b - z) < wide + r);
     for (const w of d.walls) crowd.add(w.x, w.z, w.sx / 2, w.sz / 2, (x, z, r) => Math.abs(x - w.x) < w.sx / 2 + r && Math.abs(z - w.z) < w.sz / 2 + r);
     for (const t of d.targets) round(t.x, t.z, 0.7);
-    for (const t of d.trees) round(t.x, t.z, t.trunk * 0.7);
+    for (const t of d.trees) for (let s = 0; s === 0 || (t.fallen && s < 0.8 * t.h); s += Math.max(0.3, t.trunk)) round(t.x + Math.sin(THREE.MathUtils.degToRad(t.turn)) * s, t.z + Math.cos(THREE.MathUtils.degToRad(t.turn)) * s, t.trunk * 0.7);
     for (const h of d.houses) crowd.add(h.x, h.z, Math.max(h.w, h.d) / 2 + 0.2, Math.max(h.w, h.d) / 2 + 0.2, (x, z, r) => !clearOfHouse(h, x, z, r));
     for (const c of d.vehicles) {
       const clear = clearOfVehicle(c), [a, , b] = vehicleReach(c.type), wide = Math.hypot(a, b);
@@ -908,6 +948,11 @@ export class Scenery {
   private *tuftsNear(x: number, z: number, r: number): Generator<Tuft> {
     for (let b = Math.floor((z - r) / TILE); b <= Math.floor((z + r) / TILE); b++)
       for (let a = Math.floor((x - r) / TILE); a <= Math.floor((x + r) / TILE); a++) yield* this.tufts.get(a + 512 + 1024 * (b + 512)) ?? [];
+  }
+
+  /** The tufts within r metres that weren't blown away. */
+  *grassNear(x: number, z: number, r: number): Generator<Tuft> {
+    for (const t of this.tuftsNear(x, z, r)) if (Math.hypot(t.x - x, t.z - z) <= r && t.mesh.instanceMatrix.array[16 * t.i + 5]) yield t;
   }
 
   /** Number of the patch whose grass is at a place on the ground, or −1. */
