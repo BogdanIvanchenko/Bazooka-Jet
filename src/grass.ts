@@ -4,6 +4,7 @@ import { JOLT, JOLTS } from './jolt';
 import { needed, sunWay, type Beam } from './light';
 import type { LightingDef } from './leveldata';
 import type { GrassLook, PatchDef } from './scatter';
+import { HEAT, HEATMAP, updateHeat } from './windmap';
 import { lookOf, MOST, type Look } from './tufts';
 
 /** One tuft: where it stands, and its number in its mesh. */
@@ -104,8 +105,8 @@ export class GrassMotion {
     const look = lookOf(kind), mat = new THREE.MeshLambertMaterial({ vertexColors: true, shadowSide: THREE.DoubleSide }), depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     const turn = (k: number) => `fract(aKind.z * 61.8${look.cubes ? '' : ' + float(blade) * 0.25'}) * ${(2 * MIX).toFixed(2)} + ${k.toFixed(2)}`;
     const compile = (s: THREE.WebGLProgramParametersWithUniforms, colour: string) => {
-      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...SEEN, ...JOLTS, ...needed });
-      s.vertexShader = `${JOLT}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart; attribute vec4 aFoot, aKind; // sway, width, rank, density\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
+      Object.assign(s.uniforms, { uBreeze: AIR.wind, uGust: AIR.phase, ...HEAT, ...SEEN, ...JOLTS, ...needed });
+      s.vertexShader = `${JOLT}${HEATMAP}uniform vec4 uBreeze, uSeen, uBack; uniform float uGust; attribute float aBlade; attribute vec2 aPush, aWide; attribute vec3 aPart, aMap; attribute vec4 aFoot, aKind; // sway, width, rank, density; aMap: see MAP in scatter.ts\n${s.vertexShader}`.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>${look.normal}`).replace('#include <begin_vertex>', `#include <begin_vertex>
         int blade = int(mod(aBlade + 0.5, 4.0)), form = int(aBlade + 0.5) / 4;
         float away = max(distance(instanceMatrix[3].xyz, uSeen.xyz), 0.01), k = uSeen.w / away, tall = length(instanceMatrix[1].xyz);
         float grown = 1.0, covers = 1.0;
@@ -118,8 +119,12 @@ export class GrassMotion {
         int shown = 1${look.steps.map((v) => ` + int(small * ${v.toFixed(3)} < 1.0)`).join('')};
         vec2 root = instanceMatrix[3].xz, base = mat2(instanceMatrix[0].xz, instanceMatrix[2].xz) * position.xz, dir = uBreeze.xy, push = vec2(0.0);
         float down = dot(root, dir), side = dot(root, vec2(-dir.y, dir.x)); // gusts run with the wind
-        float wave = sin(down * 0.6 + side * 0.15 - uGust) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
+        vec2 heat = aMap.x > 0.0 ? aMap.x * heatAt(root, aMap.y, aMap.z) : vec2(0.0);
+        float wave = sin(down * 0.6 + side * 0.15 - uGust + 2.0 * heat.y) + 0.5 * sin(down * 1.9 + side * 1.3 - uGust * 2.4);
         vec2 lean = aPush + aKind.x * (dir * (uBreeze.z + uBreeze.w * wave) + vec2(-dir.y, dir.x) * uBreeze.w * 0.35 * sin(side * 2.1 + down * 0.7 - uGust * 1.8));
+        // hot and cold spots of the wind map turn the wind, and make it stronger and weaker
+        float turned = heat.x * uHeatAir.y, c = cos(turned), s = sin(turned);
+        lean = aPush + mat2(c, s, -s, c) * (lean - aPush) * exp(1.3 * heat.y) * (1.0 + 0.45 * aMap.x * uHeatAir.y);
         if (uJoltN > 0.0) lean += 1.9 * jolts(instanceMatrix[3].xyz, 1.5 + 0.7 * fract(aKind.z * 53.0)).xz;
         float foot = aFoot[blade] / tall; // every blade stands on the ground right below it
         ${look.bend}${colour}
@@ -144,6 +149,7 @@ export class GrassMotion {
     const n = of.length, style = this.style(of[0].look ?? 'blades'), { look } = style, m = new THREE.InstancedMesh(look.geo.clone(), style.mat, n), wides = of.map(look.wide);
     m.userData.grass = { n, up: n, kinds: [...new Set(of)], look, wide: [Math.min(...wides), Math.max(...wides)], first: 0, last: look.steps.length } satisfies Field;
     m.geometry.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
+    m.geometry.setAttribute('aMap', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
     m.geometry.setAttribute('aPush', new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(THREE.DynamicDrawUsage));
     m.geometry.setAttribute('aFoot', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     m.receiveShadow = true;
@@ -247,6 +253,7 @@ export class GrassMotion {
     this.air.y += ((wind?.z ?? CALM.y) - this.air.y) * k;
     const s = this.air.length(), u = AIR.wind.value;
     if (s > 0.01) Object.assign(u, { x: this.air.x / s, y: this.air.y / s });
+    updateHeat(dt, s);
     u.z = (1.6 * s) / (s + 6);
     u.w = 0.1 + (0.5 * s) / (s + 4);
     AIR.phase.value = (AIR.phase.value + dt * (1.2 + 0.35 * s)) % (Math.PI * 10);

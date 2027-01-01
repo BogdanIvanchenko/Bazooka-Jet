@@ -3,6 +3,7 @@ import { Areas } from './areas';
 import { hideIndoors } from './indoors';
 import { join, leave } from './joined';
 import { AIR, BARE, GrassMotion, type Tuft, type Walker } from './grass';
+import { SPOTS } from './windmap';
 import { BLADES, lookOf } from './tufts';
 import { CONFIG } from './config';
 import { CRAFT } from './craft';
@@ -530,12 +531,13 @@ export class Scenery {
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), at = new THREE.Vector3(), size = new THREE.Vector3(), a = new THREE.Color(), b = new THREE.Color();
     for (const list of fields.values()) {
       list.sort((a, b) => hash3(a.s.id, 2, 2) - hash3(b.s.id, 2, 2)); // mixed up, see field()
-      const mesh = this.motion.field(list.map(({ p }) => p)), kind = mesh.geometry.getAttribute('aKind');
+      const mesh = this.motion.field(list.map(({ p }) => p)), kind = mesh.geometry.getAttribute('aKind'), map = mesh.geometry.getAttribute('aMap');
       list.forEach(({ p, s, y, patch }, i) => {
         const wide = 0.6 + 0.8 * Math.min(1.5, s.size);
         mesh.setMatrixAt(i, M.compose(at.set(s.x, y - 0.02, s.z), q.setFromAxisAngle(up, (s.id % 628) / 100), size.set(wide, s.size, wide)));
         mesh.setColorAt(i, a.set(p.color).lerp(b.set(p.color2), hash3(s.id, 1, 1)));
         kind.setXYZW(i, p.sway, lookOf(p.look ?? 'blades').wide(p) / wide, i / list.length, p.density);
+        map.setXYZ(i, p.swirl, 1 / (SPOTS * p.spot), p.shift);
         this.reach = Math.max(this.reach, p.reach);
         const k = Scenery.tile(s.x, s.z), t = { x: s.x, y, z: s.z, size: s.size, def: p, mesh, i, patch }, near = this.tufts.get(k);
         if (near) near.push(t);

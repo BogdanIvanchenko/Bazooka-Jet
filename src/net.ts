@@ -28,7 +28,7 @@ export type NetMsg =
   /** For the lead: a player hit an enemy, from which side, and for how many seconds it burns. */
   | { t: 'foehurt'; from: number; f: number; d: number; w: [number, number]; b?: number }
   /** A player pegged a rope at p and threw it that way (x, z), so many metres long; or took it back. */
-  | { t: 'rope'; from: number; i: number; p?: Vec3; w?: [number, number]; l?: number; off?: 1 }
+  | { t: 'rope'; from: number; i: number; p?: Vec3; w?: [number, number]; l?: number; o?: Vec3; v?: Vec3; off?: 1 }
   | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number; i?: 1 | 2 } // i: a Molotov cocktail or an incendiary grenade; then e is how fast it flies which way
   | ImpactMsg;
 
@@ -60,6 +60,7 @@ export interface PlayerState {
   j?: Vec3; // its flamethrower burns, and this is what it aims at
   d?: number; // how far it draws the string of its bow, 0–1; or 1 while it is about to throw what it holds
   q?: 1; // with explosive arrows
+  e?: 1 | 2; // it holds a rope to peg, or is about to throw it
   f?: number; // flashlight: degrees up from straight down, if it is on
 }
 

@@ -25,6 +25,9 @@ export interface PatchDef {
   color2: string;
   // how grass moves, see grass.ts
   sway: number; // in the wind, 0–1
+  swirl: number; // how far the wind map turns the wind here, 0–1, see windmap.ts
+  spot: number; // size of its spots, metres
+  shift: number; // how fast they change, 1 is normal
   push: number; // how far characters push it aside, 0–1
   reach: number; // from how far away, metres
   wobble: number; // how long it swings afterwards, 0–1
@@ -51,17 +54,19 @@ export interface DesignDef {
   wear: number; // 0–1
 }
 
-export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 80], rockSize: [0.2, 3], grassSize: [0.1, 1.5], wide: [0.01, 0.2], reach: [0.3, 2], pace: [0.5, 6] } as const;
+export const PATCH = { r: [0.25, 10], rockDensity: [0.05, 3], grassDensity: [2, 80], rockSize: [0.2, 3], grassSize: [0.1, 1.5], wide: [0.01, 0.2], reach: [0.3, 2], pace: [0.5, 6], spot: [2, 60], shift: [0, 4] } as const;
 /** How grass reacts to characters, unless it is set otherwise. */
 export const REACT = { push: 0.7, reach: 0.8, wobble: 0.6, pace: 2.5 };
+/** How the wind map moves grass, unless it is set otherwise. */
+export const MAP = { swirl: 0.6, spot: 8, shift: 1 };
 export const DESIGN = { h: [0.4, 6], t: [0.2, 2], size: [0.2, 2] } as const;
 export const SCENERY = { patches: 100, strokes: 200, strokePoints: 400, loops: 300, loopPoints: 400, cuts: 1000, lines: 200, linePoints: 80, rocks: 800, grass: 80000, wall: 1500 } as const;
 
 export const defaultPatch = (kind: PatchDef['kind']): Omit<PatchDef, 'strokes' | 'cuts' | 'seed'> => (kind === 'bar'
-  ? { kind, r: 2, soft: 0, density: 1, size: 1, wide: 0.07, vary: 0, color: '#ff2d95', color2: '#ff2d95', sway: 0, ...REACT }
+  ? { kind, r: 2, soft: 0, density: 1, size: 1, wide: 0.07, vary: 0, color: '#ff2d95', color2: '#ff2d95', sway: 0, ...MAP, ...REACT }
   : kind === 'rock'
-  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...REACT }
-  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, wide: 0.07, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...REACT });
+  ? { kind, r: 2, soft: 0.5, density: 0.4, size: 0.8, wide: 0.07, vary: 0.6, color: '#4c4e54', color2: '#8a8d93', sway: 0, ...MAP, ...REACT }
+  : { kind, r: 2, soft: 0.5, density: 8, size: 0.45, wide: 0.07, vary: 0.5, color: '#3f6128', color2: '#86a548', sway: 0.4, ...MAP, ...REACT });
 export const defaultDesigns = (): DesignDef[] => [
   { kind: 'brick', name: 'Brick', h: 2.4, t: 0.5, size: 0.6, color: '#8a4632', color2: '#a9603f', joint: '#6e675e', wear: 0.2 },
   { kind: 'stone', name: 'Stone', h: 1.6, t: 0.7, size: 0.7, color: '#5d6067', color2: '#8d9096', joint: '#3c3a38', wear: 0.35 },

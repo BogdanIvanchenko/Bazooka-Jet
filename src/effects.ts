@@ -109,7 +109,7 @@ class CubeParticles {
   onLand: ((x: number, y: number, z: number, size: number) => void) | null = null;
 
   /** Called when one falls through the surface of water. */
-  onWater: ((x: number, y: number, z: number) => void) | null = null;
+  onWater: ((x: number, y: number, z: number, size: number) => void) | null = null;
 
   /** `water`: height of its surface above a point, -Infinity if there is none. */
   update(dt: number, ground: Ground, water?: (x: number, z: number, y: number) => number) {
@@ -174,7 +174,7 @@ class CubeParticles {
       }
       if (falls && water && this.onWater) {
         const top = water(p[i * 3], p[i * 3 + 2], p[i * 3 + 1]);
-        if (top > p[i * 3 + 1] && top <= from) this.onWater(p[i * 3], top, p[i * 3 + 2]);
+        if (top > p[i * 3 + 1] && top <= from) this.onWater(p[i * 3], top, p[i * 3 + 2], size);
       }
       r[i * 4] += r[i * 4 + 2] * dt;
       r[i * 4 + 1] += r[i * 4 + 3] * dt;
@@ -617,7 +617,7 @@ export class Effects {
     this.foam.update(dt, g);
     const { surface } = this, on: Ground = surface ? { under: surface, ceiling: (x, z, r, y) => g.ceiling(x, z, r, y), hollow: g.hollow, drape: (...a) => g.drape(...a) } : g;
     this.cases.update(dt, on, this.water);
-    this.mags.update(dt, on);
+    this.mags.update(dt, on, this.water);
     for (const f of this.flashes) f.update(dt);
     this.trauma = Math.max(0, this.trauma - dt * 1.4);
   }

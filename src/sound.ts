@@ -7,7 +7,7 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, cases, magazines, shotgun shells and gas cylinders that land, cases that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, reloading the PKM, falling trees, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, cases, magazines, shotgun shells and gas cylinders that land, cases and gas cylinders that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol, the shotgun and the PKM, buildings that collapse, the flamethrower and its tank, reloading the PKM, falling trees, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   night: { file: new URL('./sounds/night.webm', import.meta.url).href, level: 1.8 }, // in any weather that is silent itself, but not while it snows
@@ -74,15 +74,23 @@ const STRING = { file: new URL('./sounds/bowstring.wav', import.meta.url).href, 
 export const stringFrom = (secs: number) => max(0, STRING.last - secs);
 /** A rope creaks under someone who climbs it. `join`: seconds in which its end fades into its beginning, as it is repeated. */
 const ROPE = { file: new URL('./sounds/rope.wav', import.meta.url).href, join: 0.5 };
+/**
+ * A burst of three shots of the PKM. `shots`: when each begins, in seconds; only after the last one the echo is heard. In the game every shot is one of the
+ * three, `long` seconds of it, and goes over into that echo, in `blend` seconds. The next shot covers it, so that only the end of a burst rings out.
+ */
+const BURST = { file: new URL('./sounds/pkmshots.wav', import.meta.url).href, shots: [0, 0.117, 0.2205], long: 0.095, blend: 0.012 };
 /** The PKM is reloaded: from when to when each part lasts, in seconds. */
 const PKM = { file: new URL('./sounds/pkmreload.wav', import.meta.url).href, cuts: { boxLoose: [0, 0.54], boxIn: [0.54, 0.8], boltPull: [0.8, 1.4] } };
 /** The trunk of a tree breaks and tears on as it tips over, and then the tree hits the ground. */
 const TREE = { breaks: new URL('./sounds/treebreaks.wav', import.meta.url).href, falls: new URL('./sounds/treefalls.wav', import.meta.url).href };
+/** A flamethrower burns. `end`: from then on it goes out, in seconds; before that it is repeated, and `join` seconds of its end fade into its beginning. */
+const FLAME = { file: new URL('./sounds/flamethrower.wav', import.meta.url).href, end: 4.2, join: 0.5 };
 const PISTOL = new URL('./sounds/pistol.wav', import.meta.url).href;
 const SHOTGUN = new URL('./sounds/shotgun.wav', import.meta.url).href;
 const COLLAPSE = { file: new URL('./sounds/collapse.webm', import.meta.url).href, from: 0.06 }; // without the silence before it
 const TANK = new URL('./sounds/tank.wav', import.meta.url).href;
 const CYLINDER = new URL('./sounds/cylinder.wav', import.meta.url).href;
+const CYLINDER_WET = new URL('./sounds/cylinderwater.wav', import.meta.url).href;
 const CLICK = new URL('./sounds/flashlight.wav', import.meta.url).href;
 /** Lightning that strikes nearby. `from`: the seconds before the crack are left out, so that it comes with the flash. */
 const THUNDER = [
@@ -181,12 +189,18 @@ export class Sound {
       this.magazines().then((w) => (this.waves.mag = w)),
       Promise.all(HULLS.map(async ({ file, louder }) => (await this.whole(file)).map((s) => s.map((v) => v * louder)))).then((w) => (this.waves.hull = w)),
       this.whole(ROPE.file).then((w) => (this.waves.rope = [w.map((s) => joined(s, ROPE.join * RATE))])),
+      this.burst().then((w) => (this.waves.machineGun = w)),
       this.whole(PKM.file).then((w) => {
         for (const k of ['boxLoose', 'boxIn', 'boltPull'] as const) this.waves[k] = [w.map((s) => s.slice(Math.round(PKM.cuts[k][0] * RATE), Math.round(PKM.cuts[k][1] * RATE)))];
       }),
       this.cases().then((w) => (this.waves.brass = w)),
       this.whole(TREE.breaks).then((w) => (this.waves.crack = [w])),
       this.whole(TREE.falls).then((w) => (this.waves.crash = [w])),
+      this.whole(FLAME.file).then((w) => {
+        const end = Math.round(FLAME.end * RATE), edge = 0.03 * RATE;
+        this.waves.jet = [w.map((s) => joined(s.slice(0, end), FLAME.join * RATE))];
+        this.waves.unlit = [w.map((s) => s.slice(end).map((v, i, { length }) => v * min(1, i / edge, (length - i) / edge)))];
+      }),
       this.whole(STRING.file).then((w) => (this.waves.string = [w])),
       this.whole(PISTOL).then((w) => (this.waves.pistol = [w])),
       this.whole(SHOTGUN).then((w) => (this.waves.shotgun = [w])),
@@ -194,6 +208,7 @@ export class Sound {
       this.whole(GRENADE).then((w) => (this.waves.grenade = [w])),
       this.whole(COLLAPSE.file).then((w) => (this.waves.collapse = [w.map((s) => s.slice(COLLAPSE.from * RATE))])),
       this.whole(CYLINDER).then((w) => (this.waves.cylinder = [w])),
+      this.whole(CYLINDER_WET).then((w) => (this.waves.cylinderWet = [w])),
       this.whole(TANK).then((w) => (this.waves.tank = [w])),
       this.recording(CLICK).then((w) => this.waves.click.push([w])),
     ]);
@@ -210,6 +225,19 @@ export class Sound {
   /** The left side of a recording. */
   private async recording(file: string): Promise<Wave> {
     return (await this.decoded(file)).getChannelData(0);
+  }
+  /** Single shots out of a burst, each with the echo after the last one. */
+  private async burst(): Promise<Wave[][]> {
+    const sides = await this.whole(BURST.file), last = Math.round(BURST.shots[BURST.shots.length - 1] * RATE), long = BURST.long * RATE, blend = BURST.blend * RATE;
+    return BURST.shots.map((at) => sides.map((s) => {
+      const from = Math.round(at * RATE), out = s.slice(last);
+      for (let i = 0; i < long; i++) {
+        const k = min(1, (long - i) / blend) * (Math.PI / 2); // how much of it is this shot, and not the echo
+        if (from !== last) out[i] = s[from + i] * Math.sin(k) + out[i] * Math.cos(k);
+        out[i] *= min(1, i / (0.0005 * RATE));
+      }
+      return out;
+    }));
   }
   /** The falls of an empty case. */
   private async cases(): Promise<Wave[][]> {

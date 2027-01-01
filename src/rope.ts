@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Ladder, ROPE, ROPE_OFF, type LadderDef } from './ladders';
 
 /**
@@ -10,18 +11,20 @@ import { Ladder, ROPE, ROPE_OFF, type LadderDef } from './ladders';
 const PIECE = 0.15; // m
 const THICK = 0.05; // m it keeps from walls and ground: about its radius, and a little
 const LOOSE = { g: 14, air: 1.4, ground: 14, wall: 4, stiff: 12 } as const; // m/s², and per second how much speed is lost in the air, on the ground and along a wall, and evens out along the rope
-const HANG = { g: 9.8, loss: 0.5, wall: 5, most: 7, gap: 0.09 } as const; // the same for someone on it; m/s at most; m from his hold to a wall
+const HANG = { g: 9.8, loss: 0.5, wall: 5, most: 7, gap: 0.09, body: 0.3, off: 1, back: 2.5 } as const; // the same for someone on it; m/s at most; m from his hold to a wall, and from the middle of his body; m/s that this pushes him off, and that a rope pulls him back by when it is too long
 const ROUNDS = 3; // how often a step looks at the length of all pieces
 const CALM = 0.05; // m: what moves less than that in REST seconds stays where it is
 const REST = 0.7;
-/** What a pegged rope needs: how far away its edge may be, how deep it has to go down there, how high things in between may be, all metres. */
-export const PEG = { reach: 4.5, drop: 1.2, over: 1.25, behind: 0.65, ahead: 0.6, slack: 1 } as const;
+/** How long a pegged rope is, all metres: it goes on to where the ground is so much lower, over things up to this high, and a little more; where nothing goes down, so much of it lies on the ground. */
+const PEG = { drop: 1.2, over: 1.25, slack: 1, flat: 6 } as const;
 /** Metres from the feet of someone on it up to where he hangs from it. */
 export const HOLD = 0.9;
-const TILT = 1.25; // radians he leans with it at most
+const TILT = 1.25; // radians he leans with it at most, with his feet on something, and without
+const HANGS = 0.55;
 const BLAST = 0.7; // m: explosions of this size tear it
 const GONE = 7; // s until torn pieces disappear
-const THROW = 0.45; // s until it is thrown out
+const STEP = 1 / 60; // s: a throw is worked out in such steps
+const LOB = { g: 22, up: [3.5, 5.5, 7.5, 9.5], near: 0.6, longest: 4 } as const; // m/s²; how high it goes over the higher end, as the speed upwards for that, m/s: as much as it takes to come so close to where it is aimed at; s
 const COLOR = '#b39a68';
 
 interface World {
@@ -46,8 +49,8 @@ function clear(w: World, a: V, b: V): boolean {
   return far < 0.01 || ray(w, a, look.divideScalar(far), far) >= far - 0.005;
 }
 const at = new THREE.Vector3();
-/** Moves something small from `p` by `d`, along whatever is in the way; it keeps `gap` from it. Tells what it touched: 1 a wall, 2 the ground, 4 it was inside something. */
-function slide(w: World, p: V, d: V, gap: number): number {
+/** Moves something small from `p` by `d`, along whatever is in the way; it keeps `gap` from it (`soft`: what is closer already isn't pushed back). Tells what it touched: 1 a wall, 2 the ground, 4 it was inside something. */
+function slide(w: World, p: V, d: V, gap: number, soft = false): number {
   let hit = 0;
   for (const a of [1, 0, 2] as const) {
     const k = 'xyz'[a] as 'x' | 'y' | 'z', go = d[k], far = Math.abs(go);
@@ -55,45 +58,33 @@ function slide(w: World, p: V, d: V, gap: number): number {
     const t = ray(w, at.copy(p), (go > 0 ? AXES : BACK)[a], far + gap);
     if (t < 1e-6) hit |= 4; // inside something
     else if (t < far + gap) {
-      p[k] += Math.sign(go) * Math.max(-gap, t - gap);
+      p[k] += Math.sign(go) * Math.max(soft ? 0 : -gap, t - gap);
       hit |= a === 1 && go < 0 ? 2 : 1;
     } else p[k] += go;
   }
   return hit;
 }
 
-/** Where a rope lies that is thrown from a place: its course, and how far along it the edge is that it falls over. */
-export interface Course { peg: V; line: V[]; edge: number; long: number }
+/** Where a rope lies that is thrown from a place. */
+export interface Course { peg: V; line: V[]; long: number }
 
-/** The place for a rope for someone who stands at `pos` and looks along `dir`, or null if it doesn't go down there. */
+/** The place for a rope for someone who stands at `pos` and looks along `dir`: right there. Null if nothing below holds a stake. */
 export function findPeg(w: World, pos: V, dir: THREE.Vector2, most: number): Course | null {
-  const way = dir.clone().normalize(), floor = (t: number, from: number) => from - ray(w, at.set(pos.x + way.x * t, from, pos.z + way.y * t), DOWN, 200);
-  // to the edge
-  let y = pos.y, edge = Infinity;
-  for (let t = 0.1; t < PEG.reach; t += 0.1) {
-    const now = floor(t, y + PEG.over);
-    if (now > y + PEG.over - 0.05) return null; // a wall
-    if (now < y - 0.5) {
-      edge = t;
-      break;
-    }
-    if (now > pos.y + PEG.over) break; // uphill
-    y = now;
-  }
-  // the stake: some way behind the edge, on firm ground next to the player
-  for (const t of edge < Infinity ? [edge - PEG.behind, edge - 0.45, edge - 0.25] : [PEG.ahead, 0.35, 0.1, -0.2]) {
-    const s = Math.min(PEG.ahead, t), h = floor(s, pos.y + 0.5), firm = [-0.08, 0.08].every((q) => Math.abs(floor(s + q, pos.y + 0.5) - h) < 0.4);
-    if (Math.abs(h - pos.y) > 0.45 || !firm) continue;
-    const peg = new THREE.Vector3(pos.x + way.x * s, h, pos.z + way.y * s), c = course(w, peg, way, most);
-    if (c) return c;
+  const way = dir.clone().normalize(), x = (t: number, q: number) => pos.x + way.x * t - way.y * q, z = (t: number, q: number) => pos.z + way.y * t + way.x * q;
+  const floor = (t: number, q: number) => pos.y + 0.5 - ray(w, at.set(x(t, q), pos.y + 0.5, z(t, q)), DOWN, 200);
+  // at the tips of his feet, else under him, beside him or behind him; on firm ground if there is some. On jagged ground he may stand on no more than the corner of a block
+  for (const rough of [false, true]) for (const t of [0.25, 0.1, 0, -0.1, -0.2, -0.3, -0.4]) for (const q of [0, 0.15, -0.15, 0.3, -0.3]) {
+    const h = floor(t, q);
+    if (Math.abs(h - pos.y) > 0.45 || (!rough && [-0.08, 0.08].some((d) => Math.abs(floor(t + d, q) - h) > 0.4))) continue;
+    return course(w, new THREE.Vector3(x(t, q), h, z(t, q)), way, most);
   }
   return null;
 }
 
 /** How a rope lies that is pegged at `peg` and thrown along `way`. All players get the same. `long`: its length is known already. */
-export function course(w: World, peg: V, way: THREE.Vector2, most: number, long?: number): Course | null {
+export function course(w: World, peg: V, way: THREE.Vector2, most: number, long?: number): Course {
   const line = [peg.clone().setY(peg.y + 0.07)], floor = (t: number, from: number) => from - ray(w, at.set(peg.x + way.x * t, from, peg.z + way.y * t), DOWN, 200);
-  let y = peg.y, arc = 0, edge = Infinity, top = y, level = 0;
+  let y = peg.y, arc = 0, top = y, level = 0, flat = 0;
   const add = (t: number, h: number) => {
     const p = new THREE.Vector3(peg.x + way.x * t, h + 0.07, peg.z + way.y * t);
     arc += p.distanceTo(line[line.length - 1]);
@@ -103,20 +94,62 @@ export function course(w: World, peg: V, way: THREE.Vector2, most: number, long?
     const now = floor(t, y + PEG.over);
     if (!Number.isFinite(now) || now > y + PEG.over - 0.05) break; // a wall, or the end of the world
     const falls = y - now;
-    if (falls > 0.5) {
-      if (edge === Infinity) edge = arc;
-      add(t, y); // out over the edge, and down in front of it
-    } else if (falls < -0.3) add(t - 0.1, now);
+    if (falls > 0.5) add(t, y); // out over the edge, and down in front of it
+    else if (falls < -0.3) add(t - 0.1, now);
     add(t, now);
     level = Math.abs(falls) < 0.06 ? level + 0.1 : falls < -0.06 ? level + 0.1 : 0;
     y = now;
     top = Math.max(top, y);
     if (top - y < PEG.drop) {
-      if (arc > PEG.reach + 2) break; // it only lies there
+      if (!flat && arc > PEG.flat) flat = line.length;
     } else if (level > 1.5 && !long) break;
   }
-  if (long === undefined && top - y < PEG.drop) return null;
-  return { peg, line, edge, long: long ?? Math.max(1.5, Math.min(most, arc - Math.max(0, level - PEG.slack))) };
+  if (line.length < 2) add(0, y + 0.1); // a wall right there: it stays a coil
+  if (long === undefined && top - y < PEG.drop) { // it only lies there
+    if (flat) line.length = flat;
+    return { peg, line, long: Math.max(1.5, Math.min(most, arc, PEG.flat)) };
+  }
+  return { peg, line, long: long ?? Math.max(1.5, Math.min(most, arc - Math.max(0, level - PEG.slack))) };
+}
+
+/** The way of a coil that is thrown from `from` as fast as `v`, until it hits something or the rope is used up. It begins at the stake. `far`: metres of rope up to each place. */
+export interface Flight { path: V[]; far: number[]; v: V; hit: boolean }
+export function flight(w: World, peg: V, from: V, v: V, most: number): Flight {
+  const path = [peg.clone().setY(peg.y + 0.07), from.clone()], far = [0, path[0].distanceTo(from)], now = v.clone(), way = new THREE.Vector3();
+  let hit = false;
+  for (let t = STEP; t < LOB.longest && !hit && far[far.length - 1] < most - 0.5; t += STEP) {
+    const last = path[path.length - 1], next = new THREE.Vector3(from.x + v.x * t, from.y + v.y * t - 0.5 * LOB.g * t * t, from.z + v.z * t), long = way.subVectors(next, last).length();
+    now.set(v.x, v.y - LOB.g * t, v.z);
+    const free = long > 1e-6 ? ray(w, at.copy(last), way.divideScalar(long), long + THICK * 2) : Infinity;
+    if (free < long + THICK * 2) {
+      hit = true;
+      next.copy(last).addScaledVector(way, Math.max(0, free - THICK * 2));
+    }
+    path.push(next);
+    far.push(far[far.length - 1] + next.distanceTo(last));
+  }
+  if (path.length < 3) {
+    path.push(from.clone());
+    far.push(far[1]);
+  }
+  return { path, far, v: now, hit };
+}
+/** How fast a coil has to leave the hand at `from` to land at `to`: in a low arc, or a higher one if something is in the way of that. */
+export function lob(w: World, peg: V, from: V, to: V, most: number): { v: V; air: Flight } {
+  let best: { v: V; air: Flight } | null = null, good = Infinity;
+  const flat = Math.hypot(to.x - from.x, to.z - from.z);
+  for (const up of LOB.up) {
+    const rise = to.y - from.y, least = (Math.sqrt(up * up + 2 * LOB.g * Math.max(0, rise)) + Math.sqrt(up * up + 2 * LOB.g * Math.max(0, -rise))) / LOB.g, T = Math.max(0.45 + flat * 0.035, least);
+    const v = to.clone().sub(from).divideScalar(T);
+    v.y += 0.5 * LOB.g * T;
+    const air = flight(w, peg, from, v, most), off = air.path[air.path.length - 1].distanceTo(to);
+    if (off < good - 0.3) {
+      best = { v, air };
+      good = off;
+    }
+    if (off < LOB.near) break;
+  }
+  return best!;
 }
 
 /** Someone who holds on to a rope. */
@@ -131,6 +164,8 @@ export interface Rider {
   mine: boolean; // moved here, not by another computer
   wants: number; // u, as the other computer said
   touches: boolean; // a wall
+  seenAt: V; // where his hold was when the rope last went straight to it
+  stands: number; // s that his feet have been on something
 }
 
 /** One rope. To those who climb it is a ladder whose foot is its lower end. */
@@ -139,21 +174,19 @@ export class PeggedRope extends Ladder {
   private readonly old: V[] = [];
   private readonly speed: V[] = [];
   private readonly riders = new Map<V, Rider>(); // by their feet
-  edge: number; // metres of it that lie on top
   private calm = 0; // s since it came to rest, and where it was then
   private was: V[] = [];
   private left = 0; // s not worked out yet
-  private thrown = THROW; // s until it is out
+  private flown = 0; // s since it was thrown
   private readonly laid: Course;
   /** Torn: seconds until it disappears. */
   gone = Infinity;
   fresh = true; // has to be drawn
 
-  constructor(readonly id: number, readonly owner: number, course: Course, throwWay: THREE.Vector2, private readonly land: World, atOnce: boolean) {
+  constructor(readonly id: number, readonly owner: number, course: Course, throwWay: THREE.Vector2, private readonly land: World, private air: Flight | null = null) {
     const turn = (Math.atan2(-throwWay.x, -throwWay.y) * 180) / Math.PI;
     super({ x: course.peg.x, z: course.peg.z, up: 0, h: course.long, lean: 0, turn, w: 0.35, leaning: false, look: 'rope', over: 0, color: COLOR } satisfies LadderDef, course.peg.clone(), land, true);
     this.laid = course;
-    this.edge = course.edge;
     const n = Math.max(4, Math.round(course.long / PIECE));
     for (let i = 0; i <= n; i++) {
       this.points.push(new THREE.Vector3());
@@ -161,8 +194,8 @@ export class PeggedRope extends Ladder {
       this.speed.push(new THREE.Vector3());
     }
     this.one = course.long / n;
-    if (atOnce) this.thrown = 0;
-    this.pay(atOnce ? 1 : 0);
+    if (air) this.fly(0);
+    else this.lay();
   }
   private readonly one: number; // metres from one point to the next
   /** Its length now. */
@@ -170,30 +203,43 @@ export class PeggedRope extends Ladder {
     return (this.points.length - 1) * this.one;
   }
 
-  /** It is thrown out: a share `k` of it lies there, the rest still flies as a coil. */
-  private pay(k: number) {
-    const { line } = this.laid, { points } = this, over = this.edge < Infinity && k < 1, whole = over ? Math.min(this.edge + 0.35, this.length) : this.length;
-    const far = Math.min(line.reduce((s, p, i) => s + (i ? p.distanceTo(line[i - 1]) : 0), 0), whole * Math.min(1, k));
+  /** It lies along its course, as if it was thrown long ago. */
+  private lay() {
+    const { line } = this.laid;
     let j = 1, before = 0;
-    points.forEach((p, i) => {
-      const s = Math.min(i * this.one, far);
+    this.points.forEach((p, i) => {
       for (;;) {
         const step = line[j].distanceTo(line[j - 1]);
-        if (before + step >= s || j === line.length - 1) {
-          p.lerpVectors(line[j - 1], line[j], step ? clamp((s - before) / step, 0, 1) : 0);
+        if (before + step >= i * this.one || j === line.length - 1) {
+          p.lerpVectors(line[j - 1], line[j], step ? clamp((i * this.one - before) / step, 0, 1) : 0);
           break;
         }
         before += step;
         j++;
       }
-      const rest = i * this.one - far;
-      if (rest > 0) { // the coil
-        const a = rest * 7 + this.id, r = 0.13 + 0.03 * Math.sin(rest * 3);
-        p.x += Math.cos(a) * r;
-        p.z += Math.sin(a) * r;
-        p.y += 0.12 + 0.25 * Math.sin(Math.PI * k) + Math.min(0.3, rest * 0.012);
-      }
     });
+    this.fresh = true;
+  }
+  /** It was thrown `t` seconds ago: the coil flies ahead, and what it left behind sinks already. */
+  private fly(t: number) {
+    const { path, far, v, hit } = this.air!, last = path.length - 1, done = t >= (last - 1) * STEP, k = Math.min(last, 1 + t / STEP), a = Math.min(last - 1, Math.floor(k));
+    const head = new THREE.Vector3().lerpVectors(path[a], path[a + 1], k - a), out = far[a] + (far[a + 1] - far[a]) * (k - a);
+    let j = 1;
+    this.points.forEach((p, i) => {
+      const s = i * this.one, rest = s - out;
+      if (rest > 0) { // the coil
+        const turn = rest * 7 + this.id, r = 0.13 + 0.03 * Math.sin(rest * 3);
+        p.set(head.x + Math.cos(turn) * r, head.y + 0.05 * Math.sin(rest * 5), head.z + Math.sin(turn) * r);
+        if (done) this.speed[i].copy(v).multiplyScalar(hit ? 0.2 : 0.6);
+        return;
+      }
+      while (j < last && far[j] < s) j++;
+      const q = far[j] > far[j - 1] ? (s - far[j - 1]) / (far[j] - far[j - 1]) : 0, age = Math.max(0, t - Math.max(0, j - 2 + q) * STEP), sinks = i ? 4 * age * age : 0;
+      p.lerpVectors(path[j - 1], path[j], q);
+      if (sinks > 0) p.y -= Math.max(0, Math.min(sinks, ray(this.land, at.copy(p), DOWN, sinks + THICK) - THICK));
+      if (done) this.speed[i].set(0, -Math.min(4, 8 * age), 0);
+    });
+    if (done) this.air = null;
     this.fresh = true;
   }
 
@@ -201,7 +247,7 @@ export class PeggedRope extends Ladder {
 
   /** Where to get hold of it for someone at `pos` who goes or looks along `dir`: metres of rope from the stake, or null. */
   reach(pos: V, dir: THREE.Vector2): { u: number; far: number; above: boolean } | null {
-    if (this.thrown > 0 || this.gone < Infinity) return null;
+    if (this.air || this.gone < Infinity) return null;
     const { points, one } = this, d = dir.length() || 1, ahead = (p: V) => ((p.x - pos.x) * dir.x + (p.z - pos.z) * dir.y) / d;
     let best: { u: number; far: number; above: boolean } | null = null, good = Infinity;
     for (let i = 3; i < points.length; i++) {
@@ -235,19 +281,12 @@ export class PeggedRope extends Ladder {
     }
     return -1;
   }
-  /** Does someone at `pos` step over the edge right where it hangs? */
-  steps(pos: V, move: THREE.Vector2): number | null {
-    if (this.way.dot(move) > -0.6 * move.length()) return null;
-    const g = this.reach(pos, move);
-    if (!g?.above) return null;
-    const p = this.points[Math.round((g.u - 0.5) / this.one)], dx = p.x - pos.x, dz = p.z - pos.z;
-    return Math.abs(dx * this.way.y - dz * this.way.x) < 0.45 && -(dx * this.way.x + dz * this.way.y) < 0.4 && p.y - pos.y < 0.4 ? g.u : null;
-  }
-
   /** Someone gets hold of it. `feet` stays the same object as long as he is on it. */
   grab(feet: V, u: number, mine = true): Rider {
-    const r: Rider = { u, at: this.along(u, new THREE.Vector3()), v: new THREE.Vector3(), bends: [], lean: new THREE.Vector2(), up: new THREE.Vector3(0, 1, 0), seen: 3, mine, wants: u, touches: false };
+    const r: Rider = { u, at: this.along(u, new THREE.Vector3()), v: new THREE.Vector3(), bends: [], lean: new THREE.Vector2(), up: new THREE.Vector3(0, 1, 0), seen: 3, mine, wants: u, touches: false, seenAt: new THREE.Vector3(), stands: 0 };
+    r.seenAt.copy(r.at);
     this.thread(r);
+    if (mine) this.haul(r);
     this.riders.set(feet, r);
     this.calm = 0;
     return r;
@@ -293,18 +332,32 @@ export class PeggedRope extends Ladder {
   }
   /** His hold moved from `was`: the rope may now go around something more. */
   private wrap(r: Rider, was: V) {
+    const { bends, seenAt } = r, d = new THREE.Vector3();
     for (let n = 0; n < 4; n++) {
-      const a = r.bends[r.bends.length - 1];
-      if (clear(this.land, a, r.at) || !clear(this.land, a, was)) return;
+      const a = bends[bends.length - 1];
+      if (clear(this.land, a, r.at)) return void seenAt.copy(r.at);
+      const old = clear(this.land, a, was) ? was : clear(this.land, a, seenAt) ? seenAt : null;
+      if (!old) return this.thread(r);
       let lo = 0, hi = 1;
       for (let i = 0; i < 7; i++) {
         const mid = (lo + hi) / 2;
-        if (clear(this.land, a, this.t.lerpVectors(was, r.at, mid))) lo = mid;
+        if (clear(this.land, a, this.t.lerpVectors(old, r.at, mid))) lo = mid;
         else hi = mid;
       }
-      const d = this.b.lerpVectors(was, r.at, hi).sub(a), far = d.length(), hit = ray(this.land, a, d.divideScalar(far), far);
-      if (hit < 0.02 || !(hit < far)) return;
-      r.bends.push(this.t.lerpVectors(was, r.at, lo).sub(a).setLength(hit + 0.01).add(a).clone());
+      // it goes just past the edge, to the first place from where it gets on to him
+      let far = d.lerpVectors(old, r.at, hi).sub(a).length();
+      const hit = ray(this.land, a, d.divideScalar(far), far), least = Math.min(hit, far) + 0.01, p = new THREE.Vector3();
+      far = d.lerpVectors(old, r.at, lo).sub(a).length();
+      if (far < 0.02) return;
+      d.divideScalar(far);
+      let t = Math.min(far, least);
+      for (let k = t; k <= far; k += 0.03) if (clear(this.land, p.copy(a).addScaledVector(d, k), r.at)) {
+        t = k;
+        break;
+      }
+      if (t < 0.02) return;
+      bends.push(p.copy(a).addScaledVector(d, t).clone());
+      was = bends[bends.length - 1];
     }
   }
   /** Metres of rope to the last place it goes around. */
@@ -312,6 +365,22 @@ export class PeggedRope extends Ladder {
     let s = 0;
     for (let i = 1; i < r.bends.length; i++) s += r.bends[i].distanceTo(r.bends[i - 1]);
     return s;
+  }
+  /** How long it is up to his hold when it is tight. */
+  private need(r: Rider): number {
+    return this.taken(r) + r.at.distanceTo(r.bends[r.bends.length - 1]);
+  }
+  /** He pulls in what lies loose above him, and has it below him then. Else it would run out as soon as he hangs from it, and he would drop by as much. */
+  private haul(r: Rider) {
+    const loose = r.u - Math.max(0.3, this.need(r));
+    if (loose < 0.02) return;
+    const { points, one } = this, was = r.u, old = points.map((p) => p.clone()), last = old.length - 1;
+    r.u -= loose;
+    for (const o of this.riders.values()) if (o !== r && o.u > was) o.u -= loose;
+    for (let i = Math.ceil(r.u / one); i <= last; i++) {
+      const k = Math.min(last, i + loose / one), a = Math.min(last - 1, Math.floor(k));
+      points[i].lerpVectors(old[a], old[a + 1], k - a);
+    }
   }
   /** Metres from his hold to where the rope goes around something next. */
   free(r: Rider): number {
@@ -324,44 +393,78 @@ export class PeggedRope extends Ladder {
     if (!r) return;
     r.seen = 3;
     this.calm = 0;
-    r.u = clamp(r.u - up, 0.3, this.length - 0.05);
-    const steps = Math.max(1, Math.ceil(dt * 60 - 0.01)), h = dt / steps, d = new THREE.Vector3(), to = new THREE.Vector3(), was = new THREE.Vector3();
+    const steps = Math.max(1, Math.ceil(dt * 60 - 0.01)), h = dt / steps, d = new THREE.Vector3(), to = new THREE.Vector3(), was = new THREE.Vector3(), foot = new THREE.Vector3();
     for (let n = 0; n < steps && h > 0; n++) {
+      // the rope slips, and gets around an edge or off it: that doesn't move him, he only holds it a little further up or down then
+      let long = this.need(r);
       this.tighten(r);
-      // around the edge he gets to the next part of it
-      while (r.bends.length > 1 && this.free(r) < 0.12) r.bends.pop();
-      const from = r.bends[r.bends.length - 1], l = this.free(r);
+      while (r.bends.length > 1 && r.at.distanceTo(r.bends[r.bends.length - 1]) < 0.12) r.seenAt.copy(r.bends.pop()!);
+      r.u += this.need(r) - long;
+      const from = r.bends[r.bends.length - 1];
       was.copy(r.at);
+      // along the rope. That isn't a throw: it doesn't count for how fast he is
+      const go = clamp(r.u - up / steps, 0.3, this.length - 0.05) - r.u;
+      if (go) {
+        r.u += go;
+        const far = d.subVectors(r.at, from).length();
+        if (far > 1e-3) slide(this.land, r.at, d.multiplyScalar(Math.max(go, 0.02 - far) / far), HANG.gap, true);
+      }
+      const at0 = to.copy(r.at).clone();
       r.v.y -= HANG.g * h;
       r.v.multiplyScalar(Math.exp(-(r.touches ? HANG.wall : HANG.loss) * h)).clampLength(0, HANG.most);
-      to.copy(r.at).addScaledVector(r.v, h);
-      if (up < 0) to.addScaledVector(d.subVectors(r.at, from).normalize(), -up / steps);
-      d.subVectors(to, from);
-      if (d.length() > l) to.copy(from).addScaledVector(d.normalize(), l);
-      const hit = slide(this.land, r.at, d.subVectors(to, r.at), HANG.gap);
+      to.addScaledVector(r.v, h);
+      const l = this.free(r), far = d.subVectors(to, from).length();
+      if (far > l) {
+        d.divideScalar(far);
+        r.v.addScaledVector(d, -Math.max(0, d.dot(r.v))); // the rope only takes the speed away from it, and where he is put right isn't speed
+        to.copy(from).addScaledVector(d, Math.max(l, at0.distanceTo(from) - HANG.back * h));
+      }
+      const hit = slide(this.land, r.at, d.subVectors(to, r.at), HANG.gap, true);
       r.touches = hit > 0;
-      if (hit & 4) r.at.lerp(from, 0.2);
-      // walls around him, also while he doesn't move towards them
+      for (const k of ['x', 'y', 'z'] as const) if (Math.abs(to[k] - r.at[k]) > 1e-4) r.v[k] = 0; // something is there
+      if (hit & 4) r.at.addScaledVector(d.subVectors(from, r.at).clampLength(0, 1), Math.min(1, 6 * h));
+      // walls around him, also while he doesn't move towards them: gently, as at a corner they are there all of a sudden
+      this.feet(r, foot);
       for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const t = ray(this.land, r.at, d.set(x, 0, z), HANG.gap);
-        if (t < HANG.gap && t > 0) {
-          r.at.x -= x * (HANG.gap - t);
-          r.at.z -= z * (HANG.gap - t);
+        let near = HANG.gap - ray(this.land, r.at, d.set(x, 0, z), HANG.gap);
+        for (const k of [0.3, 0.65]) { // his body, if it isn't in there already
+          const t = ray(this.land, to.lerpVectors(r.at, foot, k), d, HANG.body);
+          if (t > 0) near = Math.max(near, HANG.body - t);
+        }
+        if (near > 0) {
+          const off = Math.min(near, HANG.off * h);
+          r.at.x -= x * off;
+          r.at.z -= z * off;
+          if (r.v.x * x + r.v.z * z > 0) r.v.set(x ? 0 : r.v.x, r.v.y, z ? 0 : r.v.z);
           r.touches = true;
         }
       }
-      r.v.subVectors(r.at, was).divideScalar(h);
-      // climbing isn't a throw
-      const pull = d.subVectors(from, r.at).normalize().dot(r.v);
-      if (pull > 0) r.v.addScaledVector(d, -pull);
-      if (up < 0) r.v.y = Math.max(r.v.y, -2.5);
+      if (r.touches) r.u = Math.max(r.u, Math.min(this.need(r), r.u + HANG.off * h)); // rope and wall would take turns with him: he lets a little of it through his hands
+      // and what is under his feet: not a ledge that is further up his legs already, past that he slips
+      this.feet(r, foot);
+      const high = r.at.y - foot.y, floor = high > 0.2 ? ray(this.land, d.set(foot.x, r.at.y, foot.z), DOWN, high + 0.08) : Infinity;
+      const ledge = floor < high - 0.3 && ray(this.land, d.set(foot.x - this.way.x * 0.3, r.at.y, foot.z - this.way.y * 0.3), DOWN, high + 0.6) > high + 0.6;
+      if (floor > 0 && floor < high + 0.08 && !ledge) {
+        slide(this.land, r.at, d.set(0, clamp((high - floor) * Math.min(1, 12 * h), 0, 2.5 * h), 0), HANG.gap, true);
+        r.stands += h;
+        r.touches = true;
+      } else r.stands = 0;
+      if (r.stands) r.v.multiplyScalar(Math.exp(-LOOSE.ground * h)).setY(Math.min(0, r.v.y));
+      long = this.need(r);
       this.wrap(r, was);
+      r.u = Math.min(this.length - 0.05, r.u + this.need(r) - long);
+      if (r.touches && r.u - this.need(r) > 0.04) this.haul(r); // something carries him
     }
     this.lean(r, dt);
   }
   private lean(r: Rider, dt: number) {
     const d = this.t.subVectors(r.bends[r.bends.length - 1], r.at);
-    if (d.length() > 0.25) r.up.lerp(d.normalize(), 1 - Math.exp(-9 * dt)).normalize();
+    if (d.length() > 0.25) {
+      // with nothing under his feet he hangs down, also where the rope comes over a flat roof
+      const flat = Math.hypot(d.x, d.z), most = r.stands ? TILT : HANGS;
+      if (Math.atan2(flat, d.y) > most) d.set((d.x / flat) * Math.sin(most), Math.cos(most), (d.z / flat) * Math.sin(most));
+      r.up.lerp(d.normalize(), 1 - Math.exp(-7 * dt)).normalize();
+    }
     const flat = Math.hypot(r.up.x, r.up.z), a = Math.min(TILT, Math.atan2(flat, r.up.y));
     if (flat > 1e-4) r.lean.set((-r.up.x / flat) * a, (-r.up.z / flat) * a);
     else r.lean.set(0, 0);
@@ -385,7 +488,7 @@ export class PeggedRope extends Ladder {
   tell(feet: V, u: number) {
     const r = this.riders.get(feet);
     if (r) r.wants = clamp(u, 0.3, this.length);
-    else if (this.thrown <= 0) this.grab(feet, clamp(u, 0.3, this.length - 0.05), false);
+    else if (!this.air) this.grab(feet, clamp(u, 0.3, this.length - 0.05), false);
   }
 
   // ---------- as a ladder ----------
@@ -433,17 +536,7 @@ export class PeggedRope extends Ladder {
   /** One frame. */
   move(dt: number) {
     if (this.gone < Infinity) this.gone -= dt;
-    if (this.thrown > 0) {
-      this.thrown -= dt;
-      this.pay(clamp(1 - this.thrown / THROW, 0, 0.999));
-      if (this.thrown <= 0) {
-        const k = this.edge + 0.35;
-        if (this.edge < Infinity) this.points.forEach((_, i) => { // the coil goes on over the edge
-          if (i * this.one >= k - 0.1) this.speed[i].set(-this.way.x * 1.6, 0.4, -this.way.y * 1.6);
-        });
-      }
-      return;
-    }
+    if (this.air) return this.fly((this.flown += dt));
     for (const [key, r] of this.riders) if (--r.seen < 0) this.riders.delete(key);
     if (this.calm > REST && !this.riders.size) return;
     this.fresh = true;
@@ -546,6 +639,10 @@ export class PeggedRope extends Ladder {
       p.copy(o);
       const hit = slide(this.land, p, d, THICK);
       if (hit & 4 && i) p.copy(points[i - 1]); // something closed around it
+      else if (i) { // around an edge the lengths can't come out right, as that would go through it: there the lower part is drawn up
+        const far = d.subVectors(points[i - 1], p).length();
+        if (far > one * 1.05) slide(this.land, p, d.multiplyScalar(1 - one / far), THICK);
+      }
       v.subVectors(p, o).divideScalar(h).clampLength(0, 14);
       if (hit & 2) {
         const drag = Math.exp(-LOOSE.ground * h);
@@ -578,7 +675,7 @@ export class PeggedRope extends Ladder {
   }
   /** Someone walks through it. */
   brush(p: V, v: THREE.Vector2) {
-    if (this.thrown > 0 || v.lengthSq() < 0.1) return;
+    if (this.air || v.lengthSq() < 0.1) return;
     for (let i = 1; i < this.points.length; i++) {
       const q = this.points[i], x = q.x - p.x, z = q.z - p.z;
       if (q.y < p.y + 0.25 || q.y > p.y + 1.8 || x * x + z * z > 0.1) continue;
@@ -616,7 +713,7 @@ export class PeggedRope extends Ladder {
     const n = this.points.length - i, { laid } = this;
     let rest: PeggedRope | null = null;
     if (n > 4) {
-      rest = new PeggedRope(-1, this.owner, { ...laid, long: (n - 1) * this.one }, new THREE.Vector2(-this.way.x, -this.way.y), this.land, true);
+      rest = new PeggedRope(-1, this.owner, { ...laid, long: (n - 1) * this.one }, new THREE.Vector2(-this.way.x, -this.way.y), this.land);
       rest.points.length = rest.speed.length = rest.old.length = 0;
       rest.points.push(...this.points.slice(i));
       rest.speed.push(...this.speed.slice(i));
@@ -633,6 +730,22 @@ export class PeggedRope extends Ladder {
 
 const BOX = [0, 1, 2].flatMap((a) => [-1, 1].map((s) => ({ a, s })));
 /** Draws one rope: short thick pieces, a little different each, as those of the level have. */
+/** A rope that somebody holds in front of him: loops that hang down. */
+export function coilGeometry(): THREE.BufferGeometry {
+  const color = new THREE.Color(COLOR), parts: THREE.BufferGeometry[] = [], n = 18;
+  for (let loop = 0; loop < 5; loop++) {
+    const wide = 0.13 + 0.008 * (loop % 2), high = 0.2 + 0.014 * (loop % 3);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, tall = Math.PI * Math.hypot(wide * Math.sin(a), high * Math.cos(a)) * 2 / n + 0.008;
+      const g = new THREE.BoxGeometry(0.03, tall, 0.03).rotateZ(Math.atan2(wide * Math.sin(a), high * Math.cos(a))).translate(wide * Math.cos(a), high * Math.sin(a) - 0.14, (loop - 2) * 0.03);
+      const shade = color.clone().multiplyScalar(0.8 + 0.25 * ((i * 7 + loop * 3) % 5) / 4), c = new Float32Array(g.attributes.position.count * 3);
+      for (let k = 0; k < c.length; k += 3) shade.toArray(c, k);
+      parts.push(g.setAttribute('color', new THREE.BufferAttribute(c, 3)));
+    }
+  }
+  return mergeGeometries(parts);
+}
+
 class Look {
   readonly mesh: THREE.Mesh;
   private count = -1;
@@ -733,12 +846,11 @@ export class PeggedRopes {
   of(owner: number): PeggedRope[] {
     return this.up.filter((r) => r.owner === owner);
   }
-  /** `atOnce`: it was thrown long ago. */
-  add(id: number, owner: number, peg: V, way: THREE.Vector2, long: number, atOnce = false): PeggedRope | null {
+  /** `toss`: it is thrown just now, from this place and as fast as this. Else it lies there already. */
+  add(id: number, owner: number, peg: V, way: THREE.Vector2, long: number, toss?: { from: V; v: V }): PeggedRope | null {
     if (this.find(id)) return null;
     const c = course(this.world, peg, way.clone().normalize(), long, long);
-    if (!c) return null;
-    const r = new PeggedRope(id, owner, c, way.clone().normalize(), this.world, atOnce);
+    const r = new PeggedRope(id, owner, c, way.clone().normalize(), this.world, toss && flight(this.world, peg, toss.from, toss.v, long));
     this.put(r);
     return r;
   }

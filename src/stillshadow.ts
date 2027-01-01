@@ -42,6 +42,12 @@ interface Kept {
 }
 
 const NONE: THREE.Object3D[] = [];
+const WARM = 3; // drawings: in the first ones three.js doesn't know yet how many lights there are, and that is part of a shader
+/** Things of one kind share the shader that draws them into the map of a lantern. */
+const kindOf = (o: Caster): string => {
+  const m = o.material as THREE.MeshLambertMaterial, g = o.geometry.attributes;
+  return [o.customDistanceMaterial?.id ?? '', !!o.isInstancedMesh, !!(o as unknown as THREE.InstancedMesh).instanceColor, !!o.isSkinnedMesh, m.shadowSide ?? m.side, !!m.map, !!m.alphaMap, m.alphaTest > 0, g.color?.itemSize ?? 0, !!g.uv1, !!g.tangent].join();
+};
 const UP = new THREE.Vector3(0, 1, 0);
 const shapeOf = (o: Caster): number[] => {
   const g = o.geometry, p = g.getAttribute('position') as THREE.BufferAttribute;
@@ -68,6 +74,10 @@ export class StillShadows {
   private readonly lights = new Map<Lamp, Kept>();
   private round = 0;
   private joinedAt = 0;
+  private cold: Caster[] = []; // not yet looked at by `warm`
+  private readonly warmed = new Map<string, number>(); // how many times each kind was drawn for that
+  private count = ''; // of the lights
+  private readonly scrap = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   private readonly sheet = new THREE.WebGLRenderTarget(BOX_SHEET.size * BOX_SHEET.across, BOX_SHEET.size * BOX_SHEET.down, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
   private readonly draw: THREE.WebGLShadowMap['render'];
   private readonly root = Object.assign(new THREE.Object3D(), { layers: { test: () => false } }) as unknown as THREE.Scene;
@@ -88,6 +98,7 @@ export class StillShadows {
   /** Everything is drawn anew. */
   forget() {
     for (const k of this.lights.values()) Object.assign(k, { good: false, trees: 0, key: [] });
+    this.count = '';
   }
 
   private update(lights: Lamp[], camera: THREE.Camera) {
@@ -99,8 +110,38 @@ export class StillShadows {
       this.lights.delete(l);
     }
     const target = this.renderer.getRenderTarget(), face = this.renderer.getActiveCubeFace(), level = this.renderer.getActiveMipmapLevel();
+    this.warm(lights, camera);
     for (const l of lights) if ((l.shadow.autoUpdate || l.shadow.needsUpdate) && this.light(l, now, camera) && l instanceof THREE.SpotLight) this.gather(l);
     this.renderer.setRenderTarget(target, face, level);
+  }
+
+  /**
+   * The graphics card gets the shaders for the light of lanterns and fires as soon as there is one in the level. Otherwise
+   * the game would stop for a moment when a player comes near it for the first time.
+   */
+  private warm(lights: Lamp[], camera: THREE.Camera) {
+    const lamp = lights.find((l) => l instanceof THREE.PointLight), count = lights.map((l) => l.type).join();
+    if (count !== this.count) {
+      this.count = count;
+      this.warmed.clear();
+      this.cold = [...this.seen.keys()];
+    }
+    if (!lamp || !this.cold.length) return;
+    const one = new Map<string, Caster>();
+    this.cold = this.cold.filter((o) => {
+      if (!this.seen.has(o)) return false;
+      const kind = kindOf(o);
+      if ((this.warmed.get(kind) ?? 0) >= WARM) return false;
+      if (!one.has(kind)) one.set(kind, o);
+      return true;
+    });
+    if (!one.size) return;
+    const list = [...one.values()], culled = list.map((o) => o.frustumCulled), due = lamp.shadow.needsUpdate;
+    for (const o of list) o.frustumCulled = false; // those far away too
+    this.put(lamp, list.map((o) => this.seen.get(o)!), this.scrap, true, camera);
+    list.forEach((o, i) => (o.frustumCulled = culled[i]));
+    lamp.shadow.needsUpdate = due;
+    for (const kind of one.keys()) this.warmed.set(kind, (this.warmed.get(kind) ?? 0) + 1);
   }
 
   // ---------- what moves ----------
@@ -132,6 +173,7 @@ export class StillShadows {
     if (!o.geometry.getAttribute('position') || (o.isInstancedMesh && !o.count)) return;
     const place = o.matrixWorld.elements;
     let s = this.seen.get(o);
+    if (!s) this.cold.push(o);
     if (!s) this.seen.set(o, (s = { o, place: new Float32Array(place), shape: shapeOf(o), since: now, settled: false, sways: !!o.customDepthMaterial, round, mid: new THREE.Vector3(), r: 0 }));
     else {
       s.round = round;

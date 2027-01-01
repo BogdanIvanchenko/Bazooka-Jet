@@ -849,6 +849,7 @@ function arrowIn(): Wave[] {
 /** Of each sound: how many versions, so that it never repeats exactly; how it is made; its loudness; metres until it is half as loud; and how much of it comes back outdoors and indoors. */
 export const KINDS = {
   rifle: { n: 6, make: rifle, level: 0.55, near: 14, out: 0.27, in: 0.7 },
+  machineGun: { n: 1, make: rifle, level: 0.85, near: 16, out: 0.1, in: 0.3 }, // the PKM: only until its recording is there, see sound.ts; that has an echo of its own
   pistol: { n: 1, make: pistol, level: 0.62, near: 13, out: 0.1, in: 0.3 }, // only until its recording is there, see sound.ts; that has an echo of its own
   blast: { n: 3, make: explosion, level: 1, near: 22, out: 0.26, in: 0.55 },
   depthCharge: { n: 0, make: () => [], level: 1.3, near: 22, out: 0.1, in: 0.35 }, // a grenade explodes under water: a recording, see sound.ts
@@ -862,9 +863,9 @@ export const KINDS = {
   clang: { n: 6, make: clang, level: 0.4, near: 9, out: 0.09, in: 0.5 },
   chop: { n: 6, make: chop, level: 0.3, near: 6, out: 0.06, in: 0.4 },
   arrow: { n: 6, make: arrowIn, level: 0.26, near: 8, out: 0.08, in: 0.4 },
-  jet: { n: 1, make: flameRoar, level: 0.42, near: 9, out: 0, in: 0 }, // it goes on as long as the flame, see Sound.jets
+  jet: { n: 1, make: flameRoar, level: 1.05, near: 9, out: 0, in: 0 }, // it goes on as long as the flame, see Sound.jets. Only until its recording is there, see sound.ts
   lit: { n: 3, make: flameLit, level: 0.34, near: 9, out: 0.1, in: 0.4 },
-  unlit: { n: 3, make: flameOut, level: 0.26, near: 8, out: 0.12, in: 0.4 },
+  unlit: { n: 1, make: flameOut, level: 1.05, near: 8, out: 0.12, in: 0.4 }, // likewise
   grass: { n: 8, make: STEP.grass, level: 0.17, near: 5, out: 0.03, in: 0.3 },
   sand: { n: 5, make: STEP.sand, level: 0.15, near: 5, out: 0.03, in: 0.3 },
   snow: { n: 1, make: STEP.snow, level: 0.19, near: 5, out: 0.03, in: 0.3 }, // only until its recording is there, see sound.ts
@@ -895,6 +896,7 @@ export const KINDS = {
   shut: { n: 4, make: boltHome, level: 0.28, near: 6, out: 0.06, in: 0.45 },
   collapse: { n: 0, make: () => [], level: 1.1, near: 28, out: 0.16, in: 0.35 }, // a building comes down: a recording, see sound.ts
   cylinder: { n: 0, make: () => [], level: 0.34, near: 6, out: 0.05, in: 0.45 }, // an empty one of the flamethrower on something hard: a recording, see sound.ts
+  cylinderWet: { n: 0, make: () => [], level: 0.28, near: 6, out: 0.05, in: 0.45 }, // the same one falls into water: a recording too
   tank: { n: 0, make: () => [], level: 0.36, near: 6, out: 0.05, in: 0.4 }, // a full one clicks into the flamethrower: a recording, see sound.ts
   clipLoose: { n: 4, make: clipLoose, level: 0.19, near: 4, out: 0.04, in: 0.4 },
   clipTouch: { n: 4, make: clipTouch, level: 0.1, near: 4, out: 0.03, in: 0.4 },

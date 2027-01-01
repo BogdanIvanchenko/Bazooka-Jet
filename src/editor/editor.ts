@@ -2554,6 +2554,9 @@ export class Editor {
     if (!rock) {
       p.append(el('h3', {}, 'Movement'));
       this.percentField(p, 'Wind', 'How much it bends and sways in the wind. The weather sets how strong the wind is and where it blows; without weather there is a light breeze', now.sway, (v) => set({ sway: v }));
+      this.percentField(p, 'Wind map', 'Hot and cold spots, as on a map of temperatures, wander over the grass: in each the wind blows another way and is stronger or weaker. At 0 all of the grass bends the same way. In a storm the wind turns less', now.swirl, (v) => set({ swirl: v }));
+      this.rangeField(p, 'Spot size', 'How large the spots of the wind map are', now.spot, PATCH.spot[1], 1, 'm', (v) => set({ spot: v }), true, PATCH.spot[0]);
+      this.percentField(p, 'Spot speed', 'How fast the spots wander and change. At 0 they stay where they are', now.shift, (v) => set({ shift: v }), PATCH.shift[1] * 100);
       this.percentField(p, 'Bending', 'How far characters push it aside. At 0 it doesn’t react to them', now.push, (v) => set({ push: v }));
       this.rangeField(p, 'Reach', 'From how far away characters push it', now.reach, PATCH.reach[1], 0.1, 'm', (v) => set({ reach: v }), true, PATCH.reach[0]);
       this.percentField(p, 'Wiggling', 'How long it swings after someone went through. 0 stops at once', now.wobble, (v) => set({ wobble: v }));

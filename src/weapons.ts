@@ -76,7 +76,7 @@ const rifleSpec = (key: RifleKey) => {
 };
 /** The machine gun and the newer rifles. The flash suppressor of the AUG leaves little of its flash. */
 const ARMS: Record<RifleKey, GunSpec> = {
-  pkm: { name: 'PKM', tag: 'PKM', ...rifleSpec('pkm'), ...TRACER, tracer: 0x9dff8a, tracerWidth: 0.045, size: 1.45, flash: 1.5 },
+  pkm: { name: 'PKM', tag: 'PKM', ...rifleSpec('pkm'), ...TRACER, tracer: 0x9dff8a, tracerWidth: 0.045, size: 1, flash: 1.5 },
   ak74m: { name: 'AK-74M', tag: 'AK-74M', ...rifleSpec('ak74m'), ...TRACER, tracer: 0x9dff8a, size: 1.15, flash: 1.15 },
   ar15: { name: 'AR-15', tag: 'AR-15', ...rifleSpec('ar15'), ...TRACER, size: 0.9, flash: 0.8 },
   aug: { name: 'AUG A4', tag: 'AUG', ...rifleSpec('aug'), ...TRACER, size: 0.8, flash: 0.2 },

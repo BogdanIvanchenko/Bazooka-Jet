@@ -3,7 +3,7 @@ import { BODY, CLIMB, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
 import { climbAt, findClimb, type Climb } from './climb';
 import { RUNG, type Ladder } from './ladders';
-import { HOLD, PeggedRope, type Rider } from './rope';
+import { PeggedRope, type Rider } from './rope';
 import { findPlunge, type Plunge } from './plunge';
 import type { Dip, Swim, Thrown } from './stunts';
 import { CONFIG, type ClimbKey } from './config';
@@ -48,6 +48,8 @@ export class Motor {
   speed = MOVE.speed;
   /** Shift is held: it runs. */
   run = false;
+  /** It goes backwards: then it only walks. */
+  back = false;
   private tapped = 0; // s in which Shift counts as pressed again
   /** Metres it fell before it landed in the last update, else 0. */
   fell = 0;
@@ -66,10 +68,10 @@ export class Motor {
   /** On the way over or up something: how far that is, 0–1. */
   climbing: { climb: Climb; k: number } | null = null;
   /** On a ladder or rope: how many metres up it the feet are, and how far it has got onto it from where it was, 0–1. `ahead`: the way that means up, if it isn't the ladder's own. */
-  ladder: { on: Ladder; s: number; k: number; from: THREE.Vector3; time: number; ahead?: THREE.Vector2; first?: Motor['keys']; rider?: Rider } | null = null;
+  ladder: { on: Ladder; s: number; k: number; from: THREE.Vector3; time: number; ahead?: THREE.Vector2; first?: Motor['keys']; rider?: Rider; pace?: number; lands?: boolean; high?: number } | null = null;
   /** What the player presses: to the right, and forward (W) or back (S). Null for others, who climb by the way they move. */
   keys: { aside: number; ahead: number } | null = null;
-  /** It came up a rope with these keys: if they lead back over the edge, it waits there until they change. */
+  /** It came up a rope or ladder with these keys: if they lead back over the edge, it waits there until they change. */
   private topped: { way: THREE.Vector2; aside: number; ahead: number } | null = null;
   /** How tired it is from climbing ropes, 0–1. */
   tired = 0;
@@ -174,10 +176,14 @@ export class Motor {
   }
 
   get sprinting() {
-    return this.sprintLeft > 0;
+    return this.sprintLeft > 0 && !this.back;
   }
   get running() {
-    return !this.sprinting && !this.swimming && !this.low && (this.run || this.tapped > MOVE.again - MOVE.runsOn);
+    return !this.back && !this.sprinting && !this.swimming && !this.low && (this.run || this.tapped > MOVE.again - MOVE.runsOn);
+  }
+  /** Is the way it goes behind it? To the side doesn't count. In a jump that stays as it was. */
+  face(move: THREE.Vector2, facing: THREE.Vector2) {
+    if (this.grounded) this.back = move.dot(facing) < (this.back ? -0.3 : -0.45) * move.length(); // not back and forth right at the limit
   }
   /** Degrees the ground rises in direction `dir`, 0 if it falls. What is too high to walk up doesn't count: walls and cliffs are no hills. */
   private riseAt(pos: THREE.Vector3, dir: THREE.Vector2): number {
@@ -386,7 +392,7 @@ export class Motor {
 
   /** Space: climbs what is right there in direction `dir`, or jumps into water that is close, else jumps. Under water it comes up. */
   jump(pos: THREE.Vector3, dir: THREE.Vector2) {
-    if (this.ladder) return this.letGo(true);
+    if (this.ladder) return this.letGo(true, pos);
     if (!this.grounded || this.gathering || this.climbing || this.helpless) return;
     if (this.swimming && this.swimming.under > 0.1) {
       this.rising = true;
@@ -394,12 +400,25 @@ export class Motor {
       return;
     }
     const lay = this.low === 2; // then this only gets it up
-    if (!this.standUp(pos) || lay || this.mount(pos, dir)) return;
+    if (!this.standUp(pos) || lay || (!this.keys && this.mount(pos, dir))) return;
     if ((this.climbs.start !== 'off' && this.grab(pos, dir, MOVE.climbReach))) return;
     if (this.swims(pos)) return;
     this.next = findPlunge(this.level, pos, dir, this.water);
     if (!this.next && !this.height(pos)) return;
     this.gather = MOVE.gather * (this.next ? 1.6 : 1);
+  }
+
+  /** E: gets hold of a ladder or a rope that is right there, or lets go of it. False if there is none. */
+  board(pos: THREE.Vector3, dir: THREE.Vector2): boolean {
+    if (this.ladder) {
+      this.letGo(true, pos);
+      return true;
+    }
+    if (!this.grounded || this.gathering || this.climbing || this.helpless || (this.swimming && this.swimming.under > 0.1) || this.lowest(pos)) return false;
+    if (!this.mount(pos, dir)) return false;
+    this.low = 0;
+    this.crawl = false;
+    return true;
   }
 
   /** Begins to climb what is there, if one can. */
@@ -474,9 +493,9 @@ export class Motor {
   private fromTop(on: Ladder, to: THREE.Vector3, pos: THREE.Vector3) {
     return { on, s: Math.min(on.long - 0.2, Math.max(0, (to.y - MOVE.ladder.step - 0.3 - on.foot.y) / on.rise)), k: 0, from: pos.clone(), time: 0.75 };
   }
-  /** Walks over the edge where a ladder is: gets onto it instead of falling down. */
+  /** Enemies get onto a ladder by themselves where they walk over its edge. Players press E. */
   private descend(pos: THREE.Vector3, move: THREE.Vector2): boolean {
-    if (!this.grounded || this.gathering || this.helpless || this.swimming || !move.lengthSq()) return false;
+    if (this.keys || !this.grounded || this.gathering || this.helpless || this.swimming || !move.lengthSq()) return false;
     const { near, aside } = MOVE.ladder;
     for (const l of this.level.ladders.all) {
       if (!l.alive || l.way.dot(move) > -0.6 * move.length()) continue;
@@ -485,12 +504,6 @@ export class Motor {
       const to = l.landing();
       if (!to || Math.abs(to.y - pos.y) > 0.8 || !this.standUp(pos)) continue;
       this.ladder = this.fromTop(l, to, pos);
-      return this.hold();
-    }
-    for (const l of this.keys ? this.level.ropes.up : []) {
-      const u = l.steps(pos, move);
-      if (u === null || !this.standUp(pos)) continue;
-      this.takeRope(l, u, pos, 0.75);
       return this.hold();
     }
     return false;
@@ -510,8 +523,9 @@ export class Motor {
     return true;
   }
   /** Off the ladder, in the air: pushed away from it, or just falling. */
-  private letGo(push: boolean) {
+  private letGo(push: boolean, pos?: THREE.Vector3) {
     const { on, rider } = this.ladder!;
+    if (rider && pos) this.room(pos, rider.at, false);
     this.ladder = null;
     this.grounded = false;
     this.vy = push ? 2.5 : 0;
@@ -541,7 +555,12 @@ export class Motor {
       }
     }
     const was = q.s;
-    on.carry(pos, dt, (this.run ? fast : up) * (go > 0 ? this.pull(q.s) : down) * go * dt);
+    // who climbed down almost to the ground gets all the way there, also without the key
+    if (go) q.lands = go < 0;
+    else if (q.lands && q.high! < 0.5) go = -0.7;
+    q.pace = THREE.MathUtils.damp(q.pace ?? 0, go, 12, dt);
+    if (Math.abs(q.pace) < 0.02) q.pace = 0;
+    on.carry(pos, dt, (this.run ? fast : up) * (q.pace > 0 ? this.pull(q.s) : down) * q.pace * dt);
     q.s = on.length - rider.u;
     const more = q.s - was;
     if (more > 0) this.tired = Math.min(1, this.tired + (more * (this.run ? hard : 1)) / tire);
@@ -551,7 +570,7 @@ export class Motor {
       const side = (pull % 2 ? 1 : -1) * (kick[0] + kick[1] * this.tired) * (0.7 + 0.6 * Math.random());
       on.push(rider, on.way.y * side, -on.way.x * side);
     }
-    const to = on.feet(rider, new THREE.Vector3()), ground = this.level.groundAt(to.x, to.z, r, rider.at.y - HOLD * 0.5);
+    const to = on.feet(rider, new THREE.Vector3()), ground = this.level.groundAt(to.x, to.z, r * 0.5, to.y, 0.15, false, 0.15); // not the edge of a roof next to him
     if (q.k < 1) {
       q.k = Math.min(1, q.k + dt / q.time);
       const t = q.k * q.k * (3 - 2 * q.k), high = q.from.y > to.y + 0.3, side = high ? Math.min(1, t * 1.7) : t, fall = high ? Math.max(0, (t - 0.25) / 0.75) : t;
@@ -561,16 +580,27 @@ export class Motor {
       return;
     }
     pos.copy(to);
-    if (to.y > ground + 0.02) return;
-    pos.y = ground;
+    q.high = to.y - ground;
+    // once his feet are on something he lets go and stands, unless he is about to climb up
+    if (go > 0 || ground < to.y - 0.12 || (go === 0 && rider.stands < 0.1) || (go < 0 && to.y > ground + 0.02)) return;
     // on a slope his feet touch it all the way: he gets off where it is level enough to stand
-    if (go >= 0 || this.level.groundAt(to.x - on.way.x * 0.6, to.z - on.way.y * 0.6, r, ground) < ground - 0.35) return;
+    if (this.level.groundAt(to.x - on.way.x * 0.6, to.z - on.way.y * 0.6, r, ground) < ground - 0.35) return;
+    if (!this.room(pos, rider.at, true)) return;
     this.ladder = null;
     this.grounded = true;
-    for (let i = 0; i < 6 && this.level.blocked(pos.x, pos.z, PLAYER_RADIUS, pos.y, BODY, CLIMB); i++) {
-      pos.x -= on.way.x * 0.05;
-      pos.z -= on.way.y * 0.05;
+  }
+  /** Moves him to where he has room, close by: who stands in a wall would be lifted on top of it. False if there is none. `hold`: what he can get there from. */
+  private room(pos: THREE.Vector3, hold: THREE.Vector3, stands: boolean): boolean {
+    const { level } = this, d = new THREE.Vector3();
+    for (let i = 0; i < 70; i++) {
+      const a = i * 2.4, r = 0.1 * Math.sqrt(i), x = pos.x + Math.sin(a) * r, z = pos.z + Math.cos(a) * r, y = stands ? level.groundAt(x, z, PLAYER_RADIUS * 0.6, pos.y, 0.3, false, 0.3) : pos.y;
+      if (Math.abs(y - pos.y) > 0.4 || level.offLimits(x, z, pos) || level.blocked(x, z, PLAYER_RADIUS, y, BODY, stands ? CLIMB : 0)) continue;
+      const far = d.set(x - hold.x, 0, z - hold.z).length();
+      if (far > 0.01 && level.raycastStatic(hold, d.divideScalar(far), far) < far) continue;
+      pos.set(x, y, z);
+      return true;
     }
+    return false;
   }
   /** On a rope: it swings, and whoever is on it with it. */
   private rungs(dt: number, pos: THREE.Vector3, move: THREE.Vector2) {
@@ -629,7 +659,10 @@ export class Motor {
     if (!go) return;
     const to = go > 0 && q.s > on.long - 2.6 ? on.landing() : null, r = PLAYER_RADIUS * 0.5;
     const most = Math.max(0, to ? Math.min(on.long - 0.1, (to.y - step - on.foot.y) / on.rise) : on.long - 6 * RUNG);
-    if (go > 0 && to && q.s >= most - 0.02) return this.topOut(pos, to);
+    if (go > 0 && to && q.s >= most - 0.02) {
+      if (keys) this.topped = { way: on.way, ...keys };
+      return this.topOut(pos, to);
+    }
     const s = Math.max(0, go > 0 ? Math.max(q.s, Math.min(most, q.s + (this.run ? fast : up) * (on.rope ? this.pull(q.s) : 1) * go * dt)) : q.s + (this.run ? fast : up) * down * go * dt);
     on.stand(s, pos);
     if (go > 0 && this.level.blocked(pos.x, pos.z, r, pos.y, BODY) && !this.level.blocked(before.x, before.z, r, before.y, BODY)) {
@@ -685,7 +718,7 @@ export class Motor {
   /** Shift was pressed: sprint if it was let go only a moment ago, else it only runs. */
   shift(pos: THREE.Vector3) {
     if (!this.grounded || this.climbing || this.ladder || this.helpless || this.swimming || !this.standUp(pos)) return;
-    if (this.tapped > 0 && !this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
+    if (this.tapped > 0 && !this.back && !this.crouch && this.sprintLeft <= 0 && this.sprintCd <= 0) this.sprintLeft = this.sprint.time;
   }
 
   /** Brings the speed closer to what is wanted, as fast as legs can. */

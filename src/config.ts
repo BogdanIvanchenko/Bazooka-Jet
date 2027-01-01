@@ -31,7 +31,7 @@ export interface ShotgunConfig extends GunConfig { pellets: number }
 export type ObjectType = TargetType | 'wall' | 'door' | 'rock' | 'bridge' | 'tree' | 'road';
 export interface Config {
   weapons: Record<RifleKey, GunConfig> & Record<MeleeKey, MeleeConfig> & { rifle: GunConfig; pistol: GunConfig; flamethrower: FlameConfig; bow: BowConfig; spas: ShotgunConfig; molotov: FirebombConfig; incendiary: FirebombConfig; boomarrow: { damage: number; reach: number; radius: number; fuse: number; quiver: number; reload: number }; grenade: { damage: number; near: number; damage2: number; mid: number; damage3: number; far: number; radius: number; range: number; cooldown: number }; sights: { zoom: number; accuracy: number; low: number } };
-  inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number }; rope: { long: number; most: number } };
+  inventory: { flashlight: { power: number; range: number; angle: number; color: string; grass: number }; rope: { long: number; reach: number; most: number } };
   objects: Record<ObjectType, { hp: number }> & { tree: { wind: number; trunk: number } };
   characters: Record<RoleKey, RoleConfig>;
   harm: { fall: { from: number; damage: number; more: number }; fire: { damage: number; after: number; burn: number }; back: { time: number } };
@@ -220,8 +220,9 @@ export const SECTIONS: SectionDef[] = [
       { key: 'color', label: 'Colour', kind: 'color', start: '#fff1d6' },
       num('grass', 'Grass shadows', 50, 0, 100, 5, '%', 'How much of the grass in the beam casts a shadow. At 0 none does, which is the fastest. In co-op this setting stays your own'),
     ] },
-    { key: 'rope', label: 'Rope', note: 'E pegs a rope into the ground and throws it over the edge in front of the character. Space gets on it, W climbs up, S climbs down. E at its stake takes it back.', fields: [
+    { key: 'rope', label: 'Rope', note: 'E takes it in the hands. Hold the left mouse button to aim and let go: it is pegged where the character stands, and its end flies to where the mouse is. The right button takes it back at its stake. At a rope or ladder E gets on it and off again, W climbs up, S climbs down.', fields: [
       num('long', 'Length', 20, 3, 40, 1, 'm', 'At most so much is thrown out: where the ground is closer, it only reaches that'),
+      num('reach', 'Throwing range', 12, 3, 20, 1, 'm', 'How far away its end can be aimed'),
       num('most', 'Ropes for each player', 2, 0, 8, 1, '', 'When all hang somewhere, pegging another one brings back the oldest. At 0 there are none'),
     ] },
   ] },

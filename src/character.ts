@@ -8,6 +8,7 @@ import { climbPose, type Climb, type ClimbPose } from './climb';
 import { HIT, MOVES, swingAt, type Stance } from './melee';
 import type { Place, Ragdoll } from './ragdoll';
 import { RUNG, ladderPose, type Ladder, type LadderPose } from './ladders';
+import { coilGeometry } from './rope';
 import type { PlacedBox } from './light';
 import type { SoundKind } from './synth';
 import { dipPose, mixStunt, swimPose, thrownPose, type Dip, type Stunt, type Swim, type Thrown } from './stunts';
@@ -27,6 +28,8 @@ export interface Pose {
   down?: Thrown | null; // by an explosion
   dip?: Dip | null; // it jumps into water
   swim?: Swim | null; // its feet don't reach the bottom
+  coil?: boolean; // it holds a rope, and has the weapon on its back
+  wind?: boolean; // and is about to throw it
 }
 
 const { clamp, lerp: mix } = THREE.MathUtils;
@@ -258,6 +261,10 @@ export class Character {
   private climb: { at: ClimbPose; edge: number; top: number } | null = null; // edge and height of what it climbs, seen from the character
   private climbK = 0; // how much of that shows
   private rungs: LadderPose | null = null; // on a ladder …
+  private coilK = 0; // how far the weapon is on its back for the rope in its hands
+  private windK = 0; // how far that is drawn back over the shoulder
+  private hurled = 1; // s since it was thrown
+  private readonly coil: THREE.Mesh;
   private rungK = 0; // … and how much of that shows
   private rung = 0; // the last one it stepped on
   private stunt: Stunt | null = null; // thrown down, or into water …
@@ -345,6 +352,7 @@ export class Character {
     this.guns[2].add(this.embers);
     this.bipod = mesh(bipodGeometry(), painted, this.guns[3]);
     this.bipod.position.set(0, BIPOD.y, BIPOD.z);
+    this.coil = mesh(coilGeometry(), painted, this.body);
     const limbs = paint(0xffffff), hipQuiver = mesh(quiverGeometry(), painted, this.bones.hips);
     hipQuiver.position.copy(ARCHER.quiver);
     hipQuiver.rotation.set(0.3, 0, -0.16);
@@ -407,6 +415,10 @@ export class Character {
   bare = 0;
   private tossed = 1; // how far the arm is after a throw, 0–1
   /** It throws what it holds. The next one is there after so many seconds. */
+  /** It throws the rope it holds. */
+  hurl() {
+    this.hurled = 0;
+  }
   stoop() {
     this.landed = 1;
   }
@@ -519,6 +531,7 @@ export class Character {
   }
   /** Front end of the barrel as it is shown, seen from the character. */
   private lampAt(): THREE.Vector3 {
+    if (this.coilK > 0.5) return new THREE.Vector3(0.2, 0.12, 0.3).applyQuaternion(this.bones.chest.quaternion).add(this.bones.chest.position).applyQuaternion(this.body.quaternion).add(this.body.position); // not from its back
     if (this.striker) return this.lamp.position.clone().applyQuaternion(this.body.quaternion).add(this.body.position);
     return new THREE.Vector3(0, 0.05, HOLD[this.weapon].tip).applyQuaternion(this.gun.quaternion).add(this.gun.position).applyQuaternion(this.body.quaternion).add(this.body.position);
   }
@@ -622,6 +635,10 @@ export class Character {
     // (the first moments it only gets hold of it)
     if (dt > 0) this.hauls = on?.rope && this.rungK > 0.8 ? ease(this.hauls, Math.min(5, Math.abs(rose) / dt), 12) : 0;
     if (on) this.rungs = ladderPose(on, on.upAt(at), on.above(at));
+    this.hurled = Math.min(1, this.hurled + dt);
+    this.coilK = ease(this.coilK, p.coil || this.hurled < 0.35 ? 1 : 0, 11);
+    this.windK = ease(this.windK, p.coil && p.wind ? 1 : 0, this.hurled < 0.35 ? 16 : 10);
+    if (!p.coil && this.coilK < 0.01) this.coilK = 0;
     this.rungK = ease(this.rungK, on ? 1 : 0, on ? 14 : 11);
     if (!on && this.rungK < 0.01) this.rungK = 0;
     if (c) this.climb = { at: climbPose(c.climb, c.k), edge: c.climb.edge - Math.hypot(at.x - c.climb.from.x, at.z - c.climb.from.z), top: c.climb.top - at.y };
@@ -972,7 +989,7 @@ export class Character {
       this.gun.position.lerp(grip, k);
       this.gun.quaternion.slerp(turn, k);
     }
-    const holds = this.climb && this.climbK > 0 ? this.climb : null, slung = Math.max(this.rungK, holds ? holds.at.sling * this.climbK : 0, does ? does.sling * much : 0);
+    const holds = this.climb && this.climbK > 0 ? this.climb : null, slung = Math.max(this.rungK, this.coilK, holds ? holds.at.sling * this.climbK : 0, does ? does.sling * much : 0);
     if (slung > 0.001) {
       const s = SLUNG[this.weapon], bone = this.small ? b.hips : b.chest, arc = Math.sin(Math.PI * slung);
       this.gun.position.lerp(from(bone, s.at.x - 0.12 * arc, s.at.y + (this.small ? 0 : 0.18) * arc, s.at.z), slung); // over the shoulder
@@ -1057,6 +1074,10 @@ export class Character {
         m.position.copy(taken);
       }
     });
+    const wind = smooth(this.windK), fling = this.hurled < 0.5 ? smooth(this.hurled / 0.12) * (1 - smooth((this.hurled - 0.2) / 0.25)) : 0;
+    this.coil.visible = this.coilK > 0.6 && this.hurled > 0.5;
+    this.coil.position.copy(from(b.chest, -0.34 * wind, -0.02 + 0.42 * wind, 0.4 - 0.52 * wind));
+    this.coil.quaternion.copy(b.chest.quaternion);
     [b.armL, b.armR].forEach((arm, i) => {
       const fore = i ? b.foreR : b.foreL, [x, y, z] = REST[i ? 'armR' : 'armL'];
       arm.position.copy(from(b.chest, x, y - REST.chest[1], z));
@@ -1074,7 +1095,12 @@ export class Character {
       // the hand goes around the handle: its wrist is a little closer
       if (blow && (i || moves!.both)) hand.addScaledVector(hand.clone().sub(arm.position).normalize(), -PALM * (i ? 1 : (1 - carry) * (1 - this.lit)));
       // free of the weapon on the back, it stays in front of the body
-      if (slung > 0.6) hand.lerp(from(b.chest, 0.24 * s, 0.02, 0.3), smooth((slung - 0.6) / 0.3));
+      if (slung > 0.6) hand.lerp(from(b.chest, mix(0.24, 0.15, this.coilK) * s, mix(0.02, 0.05, this.coilK), mix(0.3, 0.37, this.coilK)), smooth((slung - 0.6) / 0.3));
+      if (this.coilK > 0.6 && wind + fling > 0.001) { // the right hand takes the rope back over the shoulder and throws it, the left one points ahead
+        hand.lerp(i ? from(b.chest, -0.34, 0.42, -0.1) : from(b.chest, 0.2, 0.2, 0.46), wind);
+        hand.lerp(i ? from(b.chest, -0.14, 0.34, 0.56) : from(b.chest, 0.28, -0.05, 0.25), fling);
+        pole.lerp(new THREE.Vector3(i ? -1 : 0.6, i ? 0.1 : -1, i ? -0.3 : 0), Math.max(wind, fling));
+      }
       if (does && much > 0.001) {
         const to = (x: number, y: number, z: number, k: number, px: number, py: number, pz: number) => {
           hand.lerp(from(b.chest, x, y, z), k * much);
