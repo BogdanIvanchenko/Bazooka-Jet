@@ -10,7 +10,7 @@ export const ROPE = { h: [1, 40], gap: 0.1, over: 0.6, thick: 0.05 } as const;
 export const RUNG = 0.28;
 /** Metres the feet of someone on it are in front of it. */
 const OFF = 0.36;
-const ROPE_OFF = 0.32;
+export const ROPE_OFF = 0.32;
 
 export interface LadderDef {
   x: number; // its foot
@@ -260,12 +260,17 @@ export class Ladder {
   private room: [number, number] = [-9, 9]; // metres to a wall in front of it, as it was at this height
   private readonly step: number; // height of what its foot stands on
 
-  constructor(readonly def: LadderDef, readonly foot: THREE.Vector3, private readonly world: World) {
+  /** `pegged`: a rope of a player, which moves in its own way, see rope.ts. */
+  constructor(readonly def: LadderDef, readonly foot: THREE.Vector3, private readonly world: World, pegged = false) {
     this.way = ladderWay(def.turn);
     this.long = lengthOf(def);
     this.rise = def.h / this.long;
     this.run = def.lean / this.long;
     this.rope = def.look === 'rope';
+    if (pegged) {
+      this.step = 0;
+      return;
+    }
     if (this.rope) {
       this.swing = new Swing(this.long, this.way);
       if (this.tied()) this.held.push(this.at(this.long));
@@ -296,6 +301,18 @@ export class Ladder {
     if (!this.swing) return;
     const s = THREE.MathUtils.clamp(p.y - this.foot.y, 0, this.long), q = this.stand(s, new THREE.Vector3()), x = p.x - q.x, z = p.z - q.z;
     if (Math.hypot(x, z) < Math.max(0.5, SWING.most * (this.long - s))) this.swing.lead(dt, this.long - s, x, z);
+  }
+  /** How a rope hangs with someone on it whose feet are at `p`: radians aside, x and z. Null for a ladder. */
+  tilt(_p: THREE.Vector3): THREE.Vector2 | null {
+    return this.swing?.a ?? null;
+  }
+  /** How far up it someone is whose feet are at `p`. */
+  upAt(p: THREE.Vector3): number {
+    return Math.max(0, (p.y - this.foot.y) / this.rise);
+  }
+  /** Metres of a pegged rope that go straight up from his feet: no hand gets further. */
+  above(_p: THREE.Vector3): number | undefined {
+    return undefined;
   }
   /** Feet of someone who is so far up, while it hangs still. */
   stand(s: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -456,9 +473,9 @@ export interface LadderPose {
   apart: number; // metres from the middle to each hand
   wide: number; // see Posture in character.ts
 }
-/** `s` is how far up it the feet are. Hands and feet go from rung to rung, a hand together with the foot of the other side. */
-export function ladderPose(l: Ladder, s: number): LadderPose {
-  const { rise, run } = l, beat = s / (2 * RUNG), last = Math.max(1, Math.ceil((l.long - 0.06) / RUNG) - 1) * RUNG;
+/** `s` is how far up it the feet are, and `room` how far up the hands can get from there. Hands and feet go from rung to rung, a hand together with the foot of the other side. */
+export function ladderPose(l: Ladder, s: number, room?: number): LadderPose {
+  const { rise, run } = l, beat = s / (2 * RUNG), last = room === undefined ? Math.max(1, Math.ceil((l.long - 0.06) / RUNG) - 1) * RUNG : Infinity;
   const limb = (off: number, base: number): [number, number] => {
     const n = Math.floor(beat + off), t = Math.min(1, Math.max(0, (beat + off - n - 0.6) / 0.4)), go = t * t * (3 - 2 * t);
     const rel = Math.min(last + 0.25, base + (n + go) * 2 * RUNG - (off ? RUNG : 0)) - s;
@@ -473,7 +490,7 @@ export function ladderPose(l: Ladder, s: number): LadderPose {
     const n = Math.floor(beat), t = Math.max(0, (beat - n - 0.55) / 0.45), go = t * t * (3 - 2 * t), up = Math.max(0, 0.5 + (n + go) * 2 * RUNG - s);
     const hand = (off: number, base: number): [number, number] => {
       const [, y] = limb(off, base);
-      return [ROPE_OFF, Math.min(y, l.long - s + 0.05)];
+      return [ROPE_OFF, Math.min(y, room ?? l.long - s + 0.05)];
     };
     return { hips: 0.96, back: -0.02, lean: 0.12, feet: [[ROPE_OFF - 0.1, up + 0.08, 0.5], [ROPE_OFF - 0.05, up + 0.14, 0.5]], hands: [hand(0.5, 6 * RUNG), hand(0, 6 * RUNG)], apart: 0.015, wide: -0.055 };
   }

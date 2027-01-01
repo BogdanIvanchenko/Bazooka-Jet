@@ -4,7 +4,7 @@ import type { DoorSpot } from './level';
 export type Vec3 = [number, number, number];
 
 export type NetMsg =
-  | { t: 'welcome'; id: number; color: number; n: number; at?: number; level: unknown; config: unknown; log: (ImpactMsg | ActMsg)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
+  | { t: 'welcome'; id: number; color: number; n: number; at?: number; level: unknown; config: unknown; log: (ImpactMsg | ActMsg | Extract<NetMsg, { t: 'rope' }>)[]; rules: RuleState | null; lead: number; players: { id: number; color: number }[] }
   | { t: 'join'; id: number; color: number }
   | { t: 'leave'; id: number }
   /** What the clock of the server says, for the one who asked at c. */
@@ -27,6 +27,8 @@ export type NetMsg =
   | { t: 'foeshot'; from: number; f: number; o: Vec3; e: Vec3 }
   /** For the lead: a player hit an enemy, from which side, and for how many seconds it burns. */
   | { t: 'foehurt'; from: number; f: number; d: number; w: [number, number]; b?: number }
+  /** A player pegged a rope at p and threw it that way (x, z), so many metres long; or took it back. */
+  | { t: 'rope'; from: number; i: number; p?: Vec3; w?: [number, number]; l?: number; off?: 1 }
   | { t: 'nade'; from: number; id: string; o: Vec3; e: Vec3; T: number; i?: 1 | 2 } // i: a Molotov cocktail or an incendiary grenade; then e is how fast it flies which way
   | ImpactMsg;
 
@@ -48,7 +50,7 @@ export interface PlayerState {
   w: number; // weapon slot
   /** pose: 0 normal, 1 sprint, 3 airborne, 4 climbs, 5 thrown down by an explosion, 6 jumps into water, 7 swims, 8 on a ladder */
   a: number;
-  v?: number[]; // the number of its ladder; what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
+  v?: number[]; // the number of its ladder, or -1, that of a rope a player pegged, and how many metres down it he is; what it climbs, and how far that is, see climb.ts; or how it falls or jumps, see stunts.ts
   k?: 1 | 2; // crouching, crawling
   s?: 1; // aims down the sights
   l?: number; // how far a reload is, 0–1

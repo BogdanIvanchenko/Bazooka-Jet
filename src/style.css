@@ -47,6 +47,7 @@ body { font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e6e9ee; user-s
   background: rgba(12, 14, 18, 0.8); border: 1px solid #ff5a3c; border-radius: 6px;
 }
 
+#rope-hint { top: 70%; left: 50%; transform: translateX(-50%); }
 #look-hint { top: 78%; left: 50%; transform: translateX(-50%); }
 body.free-mouse #app canvas { cursor: default; }
 #banner {
@@ -83,6 +84,7 @@ body.free-mouse #app canvas { cursor: default; }
 #slots .slot:hover { border-color: rgba(255, 255, 255, 0.3); color: #e6e9ee; }
 #slots .slot.active { color: #e6e9ee; border-color: #ff9a3c; background: rgba(255, 154, 60, 0.14); }
 #slots .slot.active b { color: #ff9a3c; }
+#slots .slot.away { opacity: 0.4; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
 #sprint-bar { background: #5ab8ff; }
 #sprint-bar.active { background: #ffd23f; }

@@ -21,6 +21,7 @@ import { VoxelPiece, knowSimple } from './piece';
 import { unpack } from './jobs';
 import { crew } from './pool';
 import { CraftBlock, CraftPart, CraftPiece, Fragile, HousePiece, MoverPiece, PolePiece, VehiclePiece, clearOfCraft, clearOfHouse, clearOfVehicle, craftCorner, madeCraft, madePole, placeCraft, placeHouse, placeVehicle, restsOn } from './placed';
+import type { Slab } from './rubble';
 import { POLE, lampSpot, poleSpots, wireSpots } from './poles';
 import { RoadPiece } from './roads';
 import { vehicleReach } from './vehicles';
@@ -694,6 +695,23 @@ export class Scenery {
   /** Buildings, or large parts of them, that lost their last support: where, and how many m³ came down. Whoever lets them be heard empties it. */
   readonly collapsed: { at: THREE.Vector3; much: number }[] = [];
 
+  /** Big pieces of roofs that fall, until rubble.ts takes them. */
+  readonly slabs: Generator<Slab>[] = [];
+  /** How many of them came to lie so far: whoever stands there may be stuck in one. */
+  landed = 0;
+  land(s: Slab) {
+    s.into.fill(s.cells, s.colors);
+    this.landed++;
+  }
+  /** While one catches up with what happened in a level: a roof that gives way lies there before the next shot. */
+  unroof(terrain: Terrain) {
+    for (const p of this.awake) {
+      if (!(p instanceof HousePiece) || !p.alive || !p.gives) continue;
+      p.settle(terrain, []);
+      for (const all of p.slabs.splice(0)) for (const s of all) this.land(s);
+    }
+  }
+
   /** Once per frame: lets loose pieces fall and brings the meshes in line, which may take a few frames. */
   settle(terrain: Terrain, out: RemovedVoxel[]) {
     for (const g of this.glowing) {
@@ -726,6 +744,7 @@ export class Scenery {
       }
       const before = out.length;
       p.settle(terrain, out);
+      if (p instanceof HousePiece) this.slabs.push(...p.slabs.splice(0));
       if (p instanceof HousePiece || p instanceof CraftBlock || p instanceof CraftPiece) {
         const n = out.length - before, much = n * p.cell.x ** 3;
         if (much >= COLLAPSE) {

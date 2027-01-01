@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CRAFT, copies, craftKey, craftModel, groupsOf, roots, shareTouch, unitsOf, type CraftDef, type CraftSpot, type CraftUnit, type Crafted } from './craft';
 import { hiddenIn } from './hidden';
-import { HOUSE, houseModel, houseVoxel, type HouseDef } from './houses';
+import { slabsOf, type Slab } from './rubble';
+import { bearing, HOUSE, houseModel, houseVoxel, type HouseDef, type Bearing } from './houses';
 import type { Felled } from './felling';
 import { unpack, type ModelJob } from './jobs';
 import { GLASS, Shelf, glowOf, type Model } from './model';
@@ -181,19 +182,61 @@ export function craftFloor(s: Pick<CraftSpot, 'x' | 'z' | 'y'>, houses: HouseDef
   return floor;
 }
 
-/** A house. It breaks bit by bit, but a pane of glass breaks as a whole. */
+/** An outer wall of a house no longer carries the roof when so much of its length is cut through, at whatever height. */
+const CUT = 0.9;
+
+/** A house. It breaks bit by bit, but a pane of glass breaks as a whole. Its roof comes down when two outer walls next to each other are cut through. */
 export class HousePiece extends VoxelPiece {
   protected brittle = GLASS;
   /** The layer of voxels that is its floor. */
   readonly level: number;
 
-  constructor(readonly def: HouseDef, m: Model, at: THREE.Vector3, i: number) {
-    super(m.cells, m, at, m.voxel, { house: i }, null);
-    this.level = Math.round(m.y / m.voxel);
+  private bears: Bearing | null = null;
+
+  constructor(readonly def: HouseDef, private readonly model: Model, at: THREE.Vector3, i: number) {
+    super(model.cells, model, at, model.voxel, { house: i }, null);
+    this.level = Math.round(model.y / model.voxel);
   }
   /** How much larger or smaller holes are than in something of 75 HP per m³. */
   get soft() {
     return Math.cbrt(75 / this.def.hp);
+  }
+
+  private fallen = false; // the roof
+  /** Big pieces of the roof that fall into the house, until scenery.ts takes them. */
+  readonly slabs: Generator<Slab>[] = [];
+
+  settle(terrain: Terrain, out: RemovedVoxel[]) {
+    const falls = this.gives, was = falls ? this.cells.slice() : null;
+    if (this.dirty) this.unroof(out);
+    super.settle(terrain, out); // and what is not connected to the ground any more
+    if (!was) return;
+    this.fallen = true;
+    this.slabs.push(slabsOf(this, was, this.cells.slice(), this.bears!.inside, this.def.seed));
+  }
+
+  /** Is the roof about to fall? */
+  get gives(): boolean {
+    return this.dirty && !this.fallen && this.cuts().down.includes(true);
+  }
+  /** How high each column of each wall is cut through, or −1, and which walls don't carry any more. */
+  private cuts() {
+    const { walls } = (this.bears ??= bearing(this.def, this.model));
+    const cuts = walls.map((w) => w.map((column) => column.findIndex((layer) => layer.every((i) => !this.has(i)))));
+    const cut = cuts.map((w) => w.filter((k) => k >= 0).length >= w.length * CUT), down = cut.map((c, s) => c && (cut[(s + 1) % 4] || cut[(s + 3) % 4]));
+    return { cuts, down };
+  }
+
+  /**
+   * Lets the roof fall if two walls next to each other are cut through, and what is left of them above the cuts.
+   * It only ever depends on which voxels are gone, so that all players get the same in whatever order the shots arrive.
+   */
+  private unroof(out: RemovedVoxel[]) {
+    const { cuts, down } = this.cuts(), { walls, roof } = this.bears!;
+    if (!down.includes(true)) return;
+    const hangs = new Set<number>();
+    walls.forEach((w, s) => down[s] && w.forEach((column, u) => cuts[s][u] >= 0 && column.slice(cuts[s][u]).forEach((layer) => layer.forEach((i) => hangs.add(i)))));
+    this.release((i) => roof(i) || hangs.has(i), out);
   }
 }
 

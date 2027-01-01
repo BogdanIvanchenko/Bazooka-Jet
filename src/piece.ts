@@ -195,19 +195,33 @@ export class VoxelPiece extends VoxelGrid {
     return this.cells[this.idx(x, y, z)] & 0xffffff;
   }
   protected empty(x: number, y: number, z: number) {
+    this.touch(x, y, z);
+    const i = this.idx(x, y, z);
+    if (this.cells[i] & this.brittle) this.cracked.push(i);
+    this.cells[i] = 0;
+  }
+  /** This voxel is about to change. */
+  private touch(x: number, y: number, z: number) {
     if (!this.own) {
       this.cells = this.cells.slice();
       this.own = true;
     }
-    const i = this.idx(x, y, z);
-    if (this.cells[i] & this.brittle) this.cracked.push(i);
-    this.cells[i] = 0;
     this.dirty = true;
     this.changes++;
     // the voxels next to it show now, or are lit differently
     const far = (k: number) => (k + 1) & 14; // 0 for those at the edge of their block
     if (far(x) && far(y) && far(z)) return void this.hit.add(this.block(x, y, z));
     for (let q = 0; q < 8; q++) this.hit.add(this.block(q & 1 ? Math.min(this.nx - 1, x + 1) : Math.max(0, x - 1), q & 2 ? Math.min(this.ny - 1, y + 1) : Math.max(0, y - 1), q & 4 ? Math.min(this.nz - 1, z + 1) : Math.max(0, z - 1)));
+  }
+  /** Puts voxels where there are none. */
+  fill(cells: number[], colors: number[]) {
+    const { nx, nz } = this;
+    cells.forEach((i, k) => {
+      if (this.cells[i]) return;
+      const x = i % nx, z = Math.floor(i / nx) % nz, y = Math.floor(i / (nx * nz));
+      this.touch(x, y, z);
+      this.cells[i] = colors[k];
+    });
   }
   protected yields(x: number, y: number, z: number): boolean {
     return !this.mask || this.mask(this.idx(x, y, z));

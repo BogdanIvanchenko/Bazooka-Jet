@@ -381,6 +381,10 @@ export class Character {
   private get striker() {
     return this.weapon >= 12;
   }
+  /** The bat and the tube need both hands: there is no flashlight with them. */
+  get twoHanded() {
+    return this.striker && MOVES[this.weapon - 12].both;
+  }
   /** The swing that goes on: 0 from above, 1 from below, how long it takes, and how far it is, 0–1. */
   private swing: { kind: 0 | 1; time: number; t: number } | null = null;
   /** Called when it hits. */
@@ -403,6 +407,9 @@ export class Character {
   bare = 0;
   private tossed = 1; // how far the arm is after a throw, 0–1
   /** It throws what it holds. The next one is there after so many seconds. */
+  stoop() {
+    this.landed = 1;
+  }
   toss(rest: number) {
     this.pull = 0;
     if (!this.tosser) return;
@@ -450,7 +457,7 @@ export class Character {
     this.bare = 0;
     this.tossed = 1;
     this.swing = null;
-    this.lamp.visible = !this.tosser; // then it shines without being seen in the hand
+    this.lamp.visible = !this.tosser && !this.twoHanded; // with a throwable it shines without being seen in the hand
     // with what one strikes with, it is in the left hand, see pose()
     (this.striker ? this.body : this.gun).add(this.lamp);
     this.lamp.quaternion.identity();
@@ -596,10 +603,11 @@ export class Character {
     const ease = (cur: number, to: number, rate: number) => cur + (to - cur) * (1 - Math.exp(-rate * dt));
     this.time += dt;
     // on a rope that swings, it hangs as the rope does
-    const rope = p.ladder?.swing ?? null, yaw = this.yaw, sin = Math.sin(yaw), cos = Math.cos(yaw);
-    if (rope) p.ladder!.follow(this.root.position, dt);
+    const held = p.ladder?.rope ? p.ladder : null, yaw = this.yaw, sin = Math.sin(yaw), cos = Math.cos(yaw);
+    held?.follow(this.root.position, dt);
+    const rope = held?.tilt(this.root.position) ?? null;
     if (rope || this.root.rotation.x || this.root.rotation.z) {
-      const ax = rope ? rope.a.x : 0, az = rope ? rope.a.y : 0, to = (v: number, goal: number) => (Math.abs(goal) + Math.abs(v) < 1e-4 ? 0 : ease(v, goal, 14));
+      const ax = rope ? rope.x : 0, az = rope ? rope.y : 0, to = (v: number, goal: number) => (Math.abs(goal) + Math.abs(v) < 1e-4 ? 0 : ease(v, goal, 14));
       this.root.rotation.order = 'YXZ';
       this.root.rotation.x = to(this.root.rotation.x, -(ax * sin + az * cos));
       this.root.rotation.z = to(this.root.rotation.z, ax * cos - az * sin);
@@ -613,7 +621,7 @@ export class Character {
     const c = p.climbing, on = p.ladder;
     // (the first moments it only gets hold of it)
     if (dt > 0) this.hauls = on?.rope && this.rungK > 0.8 ? ease(this.hauls, Math.min(5, Math.abs(rose) / dt), 12) : 0;
-    if (on) this.rungs = ladderPose(on, Math.max(0, (at.y - on.foot.y) / on.rise));
+    if (on) this.rungs = ladderPose(on, on.upAt(at), on.above(at));
     this.rungK = ease(this.rungK, on ? 1 : 0, on ? 14 : 11);
     if (!on && this.rungK < 0.01) this.rungK = 0;
     if (c) this.climb = { at: climbPose(c.climb, c.k), edge: c.climb.edge - Math.hypot(at.x - c.climb.from.x, at.z - c.climb.from.z), top: c.climb.top - at.y };
@@ -671,7 +679,7 @@ export class Character {
     const v = this.speed.length(), g = gaitAt(v);
     this.footfall = 0;
     if (on) {
-      const rung = Math.round(Math.max(0, (at.y - on.foot.y) / on.rise) / RUNG);
+      const rung = Math.round(on.upAt(at) / RUNG);
       if (rung !== this.rung && this.rungK > 0.8) this.footfall = on.rope ? 0 : 0.35;
       this.rung = rung;
     }
@@ -993,7 +1001,7 @@ export class Character {
         this.shell.position.copy(left).add(new THREE.Vector3(-0.02, 0.055, 0.085));
       }
     } else if (blow) {
-      // the free hand; with the flashlight on, it holds that up beside the chest, and calmly while the other one swings
+      // the free hand (that of a bat comes from the flashlight to the handle); with the flashlight on, it holds that up beside the chest, and calmly while the other one swings
       const free = from(b.chest, blow.off.x, blow.off.y, blow.off.z - (this.swing ? 0 : 0.06 * beat)), calm = b.chest.position.clone().add(new THREE.Vector3(0.23, 0.24 + 0.006 * breath, 0.34));
       free.lerp(calm.lerp(from(b.chest, 0.23, 0.24, 0.34), 0.35), this.lit).lerp(this.gun.position.clone().add(new THREE.Vector3(0.36, 0.03, 0)), lie);
       left.lerp(free.applyMatrix4(this.gun.matrix.clone().invert()), moves!.both ? this.lit : 1);
@@ -1102,7 +1110,7 @@ export class Character {
     });
     if (blow) {
       // the flashlight is in the left hand, or on the belt while that hand is needed
-      const held = (moves!.both ? this.lit : 1) * (1 - smooth(slung / 0.6)), ahead = new THREE.Vector3(0, 0, 1);
+      const held = 1 - smooth(slung / 0.6), ahead = new THREE.Vector3(0, 0, 1);
       const way = this.beam.on ? this.beam.way.clone().applyQuaternion(new THREE.Quaternion().setFromAxisAngle(UP, this.yaw).multiply(this.body.quaternion).invert()) : new THREE.Vector3(0, Math.sin(this.view.up), Math.cos(this.view.up));
       const shown = new THREE.Quaternion().setFromUnitVectors(ahead, way), hangs = b.hips.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2));
       this.lamp.quaternion.copy(hangs).slerp(shown, Math.max(held, this.lit));

@@ -3,6 +3,7 @@ import { Holes, bedrock, cut, inTreeCut, treeCut } from './cutaway';
 import { treeMat } from './tree';
 import { Acoustics } from './acoustics';
 import { Felling } from './felling';
+import { Rubble } from './rubble';
 import { CONFIG, MINE, QUALITIES, ROLES, loadConfig, onConfig, setPicture, useConfig, type QualityKey } from './config';
 import { Level, STEP } from './level';
 import { CraftPart, CraftPiece, VehiclePiece } from './placed';
@@ -36,6 +37,7 @@ import { Leaves, type Shedding } from './leaves';
 import { BEAT, Character } from './character';
 import { climbAt, packClimb, unpackClimb, type Climb } from './climb';
 import type { Ladder } from './ladders';
+import { PeggedRope, findPeg } from './rope';
 import type { Pt } from './curve';
 import { BOW_SLOT, MELEE, MELEE_SLOT, SLOT_KEYS, SPAS_SLOT, THROW_SLOT, ARCHERY, Gun, GUNS, Projectiles, GRENADE, PUFFS, nadeFlightTime, predictNade, type BulletHit, type GunSpec } from './weapons';
 import { FOLLOW, Follow } from './follow';
@@ -144,6 +146,7 @@ const breath = new Breath(scene);
 breath.reach = (from, dir, far) => flamePath(from, dir, far).reach;
 breath.onLight = (at, power, secs) => effects.glide(at, power, secs);
 const felling = new Felling(scene, level, effects, (kind, at, size) => heard(kind, at, { size }));
+const rubble = new Rubble(scene, level.scenery, effects);
 const leaves = new Leaves(scene);
 const weather = new Weather(scene);
 const sky = new Sky(scene);
@@ -774,6 +777,7 @@ function resetLevel(whole = false) { // whole: nothing broke since it was made
   gunSmoke.clear();
   breath.clear();
   felling.clear();
+  rubble.clear();
   syncEffects();
   pendingExplosions.length = 0;
   rams = [];
@@ -838,11 +842,12 @@ interface Remote {
   swim: Swim | null;
   jet: THREE.Vector3 | null; // its flamethrower burns, and this is what it aims at
 }
-/** The sounds of a reload, of the rifle, the pistol and the flamethrower; the other guns have those of the rifle: at which share of it each has its loud knock, and how many seconds before that it starts. */
+/** The sounds of a reload, of the rifle, the pistol, the flamethrower and the PKM; the other guns have those of the rifle: at which share of it each has its loud knock, and how many seconds before that it starts. */
 const RATTLE: [SoundKind, number, number][][] = [
   [['loose', BEAT.out, 0.11], ['touch', BEAT.back - 0.035, 0], ['insert', BEAT.click, 0.078], ['pull', BEAT.pull, 0.143], ['shut', BEAT.pull + 0.055, 0.012]],
   [['clipLoose', BEAT.out - 0.05, 0.02], ['clipTouch', BEAT.back, 0], ['clipIn', BEAT.click, 0.012], ['slideBack', BEAT.pull, 0.075], ['slideHome', BEAT.pull + 0.06, 0.027]],
   [['loose', BEAT.out, 0.11], ['touch', BEAT.back - 0.035, 0], ['tank', BEAT.click, 0.034], ['clipTouch', BEAT.pull, 0]],
+  [['boxLoose', BEAT.out, 0.365], ['boxIn', BEAT.click, 0.035], ['boltPull', BEAT.pull, 0.205]],
 ];
 RATTLE[BOW_SLOT] = [['touch', 0.45, 0], ['clipTouch', 0.95, 0]]; // arrows out of the quiver, and one on the string
 RATTLE[SPAS_SLOT] = [['shell', 0.97, 0.07]];
@@ -906,7 +911,9 @@ net.onMessage = (m: NetMsg) => {
         useLevel(m.level);
         for (const e of m.log) { // catch up silently
           if (e.t === 'act') rules.run(e, false);
+          else if (e.t === 'rope') hangRope(e, e.from, false);
           else applyImpact(e, false);
+          level.scenery.unroof(level.terrain);
         }
         rules.latest = m.rules;
       }
@@ -914,6 +921,7 @@ net.onMessage = (m: NetMsg) => {
       respawn(level.spawnPoint(m.id));
       level.settle();
       felling.clear(); // those lie already
+      rubble.clear(true);
       level.scenery.collapsed.length = 0;
       for (const p of m.players) addRemote(p.id, p.color);
       break;
@@ -959,7 +967,9 @@ net.onMessage = (m: NetMsg) => {
       const climbing = m.a === 4 ? unpackClimb(m.v) : null;
       if (climbing && r.climbing) climbing.k = Math.max(climbing.k, r.climbing.k - 0.1); // it goes on by itself between the messages
       if (climbing || r.climbing) r.climbing = climbing;
-      r.ladder = (m.a === 8 && Array.isArray(m.v) && level.ladders.all[m.v[0]]) || null;
+      const pegged = m.a === 8 && Array.isArray(m.v) && m.v[0] === -1 ? level.ropes.find(m.v[1]) : null;
+      if (pegged && m.v![2] > 0) pegged.tell(r.ch.root.position, m.v![2]);
+      r.ladder = pegged ?? ((m.a === 8 && Array.isArray(m.v) && level.ladders.all[m.v[0]]) || null);
       // these likewise: how far they are comes last
       const v = Array.isArray(m.v) ? m.v.map((n) => Number(n) || 0) : [], on = (was: { s: number; hit: boolean } | null, s: number) => (was && s > was.s - 0.5 ? { s: Math.max(s, was.s), hit: was.hit, got: s } : { s, hit: false, got: s });
       if (m.a === 5) {
@@ -1018,6 +1028,9 @@ net.onMessage = (m: NetMsg) => {
       }
       break;
     }
+    case 'rope':
+      hangRope(m, m.from, true);
+      break;
     case 'foes':
       if (m.from === net.lead) for (const s of m.s) if (enemies.foes[s[0]]) enemies.foes[s[0]].told = s;
       break;
@@ -1090,6 +1103,7 @@ function respawn(at: THREE.Vector3) {
 
 function setMode(m: Mode) {
   felling.clear();
+  rubble.clear();
   cut.r.value = cut.cap.value = treeCut.r.value = 0;
   bedrock.visible = false;
   holes.set();
@@ -1306,10 +1320,17 @@ function showRole() {
 let torch = false;
 let torchReach = 1; // how far in front of the body the lamp may be, metres
 function toggleTorch() {
+  if (player.twoHanded) return;
   torch = !torch;
   heard('click', player.root.position);
-  hud.torch.classList.toggle('active', torch);
-  hud.torch.ariaPressed = String(torch);
+  showTorch();
+}
+/** With a bat or a tube it is put away, and comes back as it was with the next weapon. */
+function showTorch() {
+  const on = torch && !player.twoHanded;
+  hud.torch.classList.toggle('active', on);
+  hud.torch.classList.toggle('away', player.twoHanded);
+  hud.torch.ariaPressed = String(on);
 }
 
 let lastMelee = MELEE_SLOT;
@@ -1323,6 +1344,7 @@ function selectWeapon(i: number) {
   guns[slot].holster();
   slot = i;
   player.setWeapon(i);
+  showTorch();
   if (!keys.has('KeyG')) nadeAiming = false; // one that was held back is not thrown
   const { throws, melee } = guns[i].spec;
   if (melee !== undefined) lastMelee = i;
@@ -1335,6 +1357,57 @@ function selectWeapon(i: number) {
   player.stocked = true;
   drawDelay = GUNS[i].flame || GUNS[i].restDeg !== undefined ? 0.45 : 0.3; // heavy ones take longer
   updateSlots();
+}
+
+const ropeHint = document.getElementById('rope-hint')!;
+let ropeHintOff = 0, ropeCount = 0;
+function ropeSays(text: string) {
+  ropeHint.textContent = text;
+  ropeHint.classList.remove('hidden');
+  clearTimeout(ropeHintOff);
+  ropeHintOff = window.setTimeout(() => ropeHint.classList.add('hidden'), 2200);
+}
+/** E: takes back the rope whose stake is right there, else pegs one and throws it over the edge ahead. */
+function pegRope() {
+  const pos = player.root.position, { long, most } = CONFIG.inventory.rope, me = net.id;
+  if (!motor.grounded || motor.helpless || motor.climbing || motor.ladder || motor.swimming || motor.gathering) return;
+  const back = (r: PeggedRope) => {
+    level.ropes.remove(r);
+    net.send({ t: 'rope', i: r.id, off: 1 });
+  };
+  const here = level.ropes.up.filter((r) => r.foot.distanceTo(pos) < 1.3).sort((a, b) => a.foot.distanceTo(pos) - b.foot.distanceTo(pos))[0];
+  if (here) {
+    if (here.busy) return ropeSays('Somebody is on this rope');
+    back(here);
+    player.stoop();
+    heard('touch', pos);
+    return;
+  }
+  if (!most) return;
+  const way = new THREE.Vector2(Math.sin(player.yaw), Math.cos(player.yaw)), course = findPeg(level, pos, way, long);
+  if (!course) {
+    // crates, barrels and the like can blow up or move: ropes don't hold in them
+    const up = pos.clone().setY(pos.y + 0.3), firm = Math.min(level.raycastSolids(up, new THREE.Vector3(0, -1, 0), 1, false), level.terrain.raycast(up, new THREE.Vector3(0, -1, 0), 1)) < 0.9;
+    return ropeSays(firm ? 'No drop here: look over an edge or down a steep slope' : 'The stake doesn’t hold in this: use the ground, a rock or a building');
+  }
+  const mine = level.ropes.of(me), old = mine.length >= most ? mine.find((r) => !r.busy) : undefined;
+  if (mine.length >= most && !old) return ropeSays('Somebody is on your ropes');
+  if (old) back(old);
+  const i = me * 10000 + (ropeCount = (ropeCount + 1) % 10000), { peg } = course, r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const p: Vec3 = [r3(peg.x), r3(peg.y), r3(peg.z)], w: [number, number] = [r3(way.x), r3(way.y)], l = r3(course.long);
+  net.send({ t: 'rope', i, p, w, l });
+  hangRope({ i, p, w, l }, me, true);
+  player.stoop();
+}
+/** A player pegged a rope. `fx`: just now. */
+function hangRope(m: { i: number; p?: Vec3; w?: [number, number]; l?: number; off?: 1 }, owner: number, fx: boolean) {
+  const was = level.ropes.find(m.i);
+  if (m.off) return void (was && level.ropes.remove(was));
+  if (!m.p || !m.w || !(m.l! > 0) || ![...m.p, ...m.w].every(Number.isFinite)) return;
+  const at = v3(m.p);
+  if (!level.ropes.add(m.i, owner, at, new THREE.Vector2(...m.w), Math.min(60, m.l!), !fx) || !fx) return;
+  heard('metal', at, { size: 0.7, loud: 0.6 }); // the stake
+  heard('metal', at, { size: 0.7, loud: 0.8, wait: 0.16 });
 }
 
 /** The other kind of arrows for the bow. A string that is drawn is let down. */
@@ -1369,6 +1442,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyX') crawlRequest = true;
   if (e.code === 'ControlLeft') motor.crawl = false;
   if (e.code === 'KeyQ') toggleTorch();
+  if (e.code === 'KeyE') pegRope();
   if (e.code === 'KeyC') selectRole((role + 1) % ROLES.length);
   if (e.code === 'KeyV') switchView();
   if (e.code === 'KeyL' && !e.ctrlKey && !DEMO) return openLevels();
@@ -1410,7 +1484,7 @@ fullBtn.addEventListener('click', async () => {
   try {
     if (document.fullscreenElement) return await document.exitFullscreen();
     await document.documentElement.requestFullscreen();
-    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyQ', 'KeyG', 'KeyH', 'KeyC', 'KeyL', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', ...SLOT_KEYS.map((k) => k.code)]);
+    await keyboard?.lock?.(['ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyQ', 'KeyE', 'KeyG', 'KeyH', 'KeyC', 'KeyL', 'KeyX', 'KeyZ', 'KeyN', 'KeyT', 'KeyV', ...SLOT_KEYS.map((k) => k.code)]);
   } catch { /* the browser doesn't allow it: all goes on as before */ }
 });
 document.addEventListener('fullscreenchange', () => {
@@ -1693,7 +1767,7 @@ const lifted = { up: 0, aside: 0 }; // and how much further it has gone after th
 /** Points the flashlight at the mouse. The rifle goes up to a leaf and down to the ground behind it; the beam stays wide and calm, and goes all the way only if the rifle stays there. */
 function aimTorch(mark: THREE.Vector3, dt: number) {
   player.torch = player.torchYaw = null;
-  if (!torch) return;
+  if (!torch || player.twoHanded) return;
   const { x, y, z } = player.root.position, to = aimGround ?? mark, far = Math.hypot(to.x - x, to.z - z);
   // right at the feet it has no direction
   const turn = far > 0.4 ? Math.atan2(to.x - x, to.z - z) : player.yaw, ahead = Math.min(0.7, far / 2);
@@ -1930,6 +2004,24 @@ hud.torch.addEventListener('pointerdown', (e) => {
   toggleTorch();
 });
 hud.slots.append(hud.torch);
+const ropeSlot = document.createElement('div');
+ropeSlot.className = 'slot';
+ropeSlot.role = 'button';
+ropeSlot.title = 'Rope: pegs it at an edge, or takes it back at its stake (E)';
+ropeSlot.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  pegRope();
+});
+hud.slots.append(ropeSlot);
+let ropesLeft = -1;
+/** How many ropes the player still carries. */
+function showRopes() {
+  const left = Math.max(0, CONFIG.inventory.rope.most - level.ropes.of(net.id).length);
+  if (left === ropesLeft) return;
+  ropesLeft = left;
+  ropeSlot.innerHTML = `<b>E</b>ROPE ×${left}`;
+  ropeSlot.classList.toggle('away', !left);
+}
 $('role').addEventListener('click', () => {
   $('role').blur();
   selectRole((role + 1) % ROLES.length);
@@ -1983,6 +2075,7 @@ function seen(b: Bar): boolean {
   return b.seen;
 }
 function updateHud(dt: number) {
+  showRopes();
   const g = guns[slot];
   hud.ammo.textContent = g.reloading && !g.spec.pellets ? '··' : g.spec.flame ? (g.ammo / PUFFS).toFixed(1) : String(g.ammo);
   hud.reload.classList.toggle('reloading', g.reloading);
@@ -2349,6 +2442,9 @@ function draw() {
   for (const { at, much } of level.scenery.collapsed.splice(0)) comesDown(at, much);
   effects.ear.copy(pos);
   felling.update(dt);
+  rubble.update(dt);
+  level.ropes.brush(pos, motor.vel);
+  for (const r of remotes.values()) level.ropes.brush(r.ch.root.position, r.v);
   level.updateAir(dt);
   level.scenery.moveGrass(dt, level.weather && windOf(level.weather), [...rules.players(), ...enemies.foes.filter((f) => f.ch.root.visible).map((f) => ({ id: 1000 + f.id, x: f.at.x, y: f.at.y, z: f.at.z }))]);
   fires.update(dt, (f) => (level.waterAt(new THREE.Vector3(f.x, f.y, f.z))?.top ?? -Infinity) > f.y + 0.05, (f) => level.terrain.under(f.x, f.z, f.y + 0.3));
@@ -2463,7 +2559,7 @@ function draw() {
   if (netTimer > 0.05) {
     netTimer = 0;
     const a = motor.climbing ? 4 : motor.ladder ? 8 : down ? 5 : dip ? 6 : swim ? 7 : air ? 3 : motor.sprinting ? 1 : 0;
-    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.ladder && { v: [level.ladders.all.indexOf(motor.ladder.on)] }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2), Number(harm.dead !== null)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(sights && { s: 1 as const }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(jetting && { j: [+mark.x.toFixed(2), +mark.y.toFixed(2), +mark.z.toFixed(2)] as Vec3 }), ...(bowPull && { d: +bowPull.toFixed(2) }), ...(throws && player.pull && { d: 1 }), ...(slot === BOW_SLOT && player.arrow && { q: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
+    net.send({ t: 'state', x: pos.x, y: pos.y, z: pos.z, yaw: player.yaw, moving, w: slot, a, c: role, ...(motor.climbing && { v: packClimb(motor.climbing.climb, motor.climbing.k) }), ...(motor.ladder && { v: motor.ladder.on instanceof PeggedRope ? [-1, motor.ladder.on.id, +(motor.ladder.rider?.u ?? 0).toFixed(2)] : [level.ladders.all.indexOf(motor.ladder.on)] }), ...(down && { v: [Number(down.front), down.sit, +down.s.toFixed(2), Number(harm.dead !== null)] }), ...(dip && { v: [Number(dip.dive), +dip.s.toFixed(2)] }), ...(swim && !down && !dip && { v: [+swim.under.toFixed(2), +swim.rise.toFixed(1)] }), ...(motor.low && !down && { k: motor.low as 1 | 2 }), ...(sights && { s: 1 as const }), ...(player.reload !== null && { l: +player.reload.toFixed(2) }), ...(Math.abs(player.raise) > 0.005 && { p: Math.round(player.raise * 100) }), ...(harm.alight && { b: 1 as const }), ...(jetting && { j: [+mark.x.toFixed(2), +mark.y.toFixed(2), +mark.z.toFixed(2)] as Vec3 }), ...(bowPull && { d: +bowPull.toFixed(2) }), ...(throws && player.pull && { d: 1 }), ...(slot === BOW_SLOT && player.arrow && { q: 1 as const }), ...(player.torch !== null && { f: Math.round(player.torch) }) });
   }
 
   updateHud(dt);

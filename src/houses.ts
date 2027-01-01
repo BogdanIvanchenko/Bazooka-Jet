@@ -1,4 +1,5 @@
 import { Blocks, GLASS, blend, quarter, rgbOf, tone, type Model } from './model';
+import type { Inside } from './rubble';
 import { hash3 } from './voxel';
 
 export const HOUSE_TYPES = ['bungalow', 'spanish', 'homestead', 'factory'] as const;
@@ -189,18 +190,59 @@ const FITTING: Record<RoomKind, string[]> = {
 /** Outer walls: 0 front (+z), 1 back, 2 left (−x), 3 right. */
 type Side = 0 | 1 | 2 | 3;
 
+/** The measures of a house that is not turned, in voxels. Its outer walls stand from x0 to x1 and from z0 to zb, and are T thick; its porch ends at z1. */
+function measures(l: HouseLook) {
+  const v = houseVoxel(l), U = (m: number) => Math.max(1, Math.round(m / v)), { type } = l, W = U(l.w), D = U(l.d);
+  const eave = U(type === 'bungalow' ? 0.7 : type === 'spanish' ? 0.25 : type === 'homestead' ? 0.35 : 0.4), slope = type === 'bungalow' ? 0.42 : type === 'homestead' ? 0.95 : 0.1;
+  const porch = type === 'factory' ? 0 : Math.min(U(type === 'bungalow' ? 2 : 1.7), Math.round(D * 0.3)), side = eave + U(0.75), x0 = side, z0 = eave + U(0.3), z1 = z0 + D;
+  return { v, U, W, D, H0: U(l.h), eave, slope, porch, side, x0, x1: x0 + W, z0, z1, zb: z1 - porch, T: Math.max(1, Math.round(0.2 / v)) };
+}
+
+/** What carries the roof of a house, as numbers of voxels in its model. */
+export interface Bearing {
+  /** The outer walls in turn, so that each stands next to the one before and after it. Each is a list of columns from the floor up; a column has the voxels of every layer, from outside to inside. */
+  walls: number[][][][];
+  /** Does this voxel belong to the roof? */
+  roof(i: number): boolean;
+  inside: Inside;
+}
+/** `m` is the model of this house, whole. */
+export function bearing(l: HouseLook, m: Model): Bearing {
+  const { v, H0, eave, slope, x0, x1, z0, zb, T } = measures(l), { nx, nz, cells } = m, turns = ((l.rot % 4) + 4) % 4, F = Math.round(m.y / v) + 1, H = F + H0;
+  const [wide, long] = turns % 2 ? [nz, nx] : [nx, nz]; // before it was turned
+  const at = (x: number, y: number, z: number) => { // turned like quarter() does it
+    for (let k = 0, a = wide, b = long; k < turns; k++, [a, b] = [b, a]) [x, z] = [z, a - 1 - x];
+    return x + nx * (z + nz * y);
+  };
+  const wall = (from: number, to: number, place: (u: number, d: number) => [number, number]) => {
+    const all: number[][][] = [];
+    for (let u = from; u < to; u++) {
+      const column = Array.from({ length: H0 }, (_, k) => Array.from({ length: T }, (_, d) => {
+        const [x, z] = place(u, d);
+        return at(x, F + k, z);
+      }));
+      if (column.every((layer) => layer.some((i) => cells[i]))) all.push(column); // where the door is nothing carries the roof
+    }
+    return all;
+  };
+  const inside = new Uint8Array(nx * nz), inner = new Uint8Array(nx * nz), low = H - Math.ceil(slope * eave) - 2; // the eaves hang lower than the walls are high
+  for (let z = z0; z < zb; z++) for (let x = x0; x < x1; x++) inside[at(x, 0, z)] = 1;
+  for (let z = z0 + T; z < zb - T; z++) for (let x = x0 + T; x < x1 - T; x++) inner[at(x, 0, z)] = 1;
+  return {
+    inside: { floor: F, top: H, inner },
+    walls: [wall(x0, x1, (u, d) => [u, zb - 1 - d]), wall(z0, zb, (u, d) => [x1 - 1 - d, u]), wall(x0, x1, (u, d) => [u, z0 + d]), wall(z0, zb, (u, d) => [x0 + d, u])],
+    roof: (i) => Math.floor(i / (nx * nz)) >= (inside[i % (nx * nz)] ? H : low),
+  };
+}
+
 /** Builds a house on ground that is up to `deep` metres lower than its highest place. */
 export function houseModel(l: HouseLook, deep = 0): Model {
-  const v = houseVoxel(l), U = (m: number) => Math.max(1, Math.round(m / v)), { type } = l, wall = rgbOf(l.color), trim = rgbOf(l.color2), roofC = rgbOf(l.color3), seed = l.seed;
-  const W = U(l.w), D = U(l.d), H0 = U(l.h), eave = U(type === 'bungalow' ? 0.7 : type === 'spanish' ? 0.25 : type === 'homestead' ? 0.35 : 0.4);
+  const { v, U, W, D, H0, eave, slope, porch, side, x0, x1, z0, z1, zb, T } = measures(l), { type } = l, wall = rgbOf(l.color), trim = rgbOf(l.color2), roofC = rgbOf(l.color3), seed = l.seed;
   const riser = Math.max(1, Math.floor(0.25 / v + 0.01)), steps = deep > 0 ? Math.ceil((U(deep) + 1) / riser) - 1 : 0; // no step may be higher than characters walk up, see STEP
-  const tread = U(0.3), side = eave + U(0.75), front = Math.max(eave, steps * tread) + U(0.3), g = deep > 0 ? U(deep) + U(0.25) : U(0.25);
-  const slope = type === 'bungalow' ? 0.42 : type === 'homestead' ? 0.95 : 0.1, porch = type === 'factory' ? 0 : Math.min(U(type === 'bungalow' ? 2 : 1.7), Math.round(D * 0.3));
+  const tread = U(0.3), front = Math.max(eave, steps * tread) + U(0.3), g = deep > 0 ? U(deep) + U(0.25) : U(0.25);
   const F = g + 1, H = F + H0; // the floor, and the top of the walls
   const half = (type === 'homestead' ? D - porch : D) / 2, rise = Math.ceil(type === 'factory' ? slope * D : type === 'spanish' ? U(1.3) : slope * half);
   const b = new Blocks(W + 2 * side, H + rise + U(1.3), D + eave + U(0.3) + front);
-  // the house, without the porch: x0–x1, z0–zb; z1 is the front of the porch
-  const x0 = side, x1 = side + W, z0 = eave + U(0.3), z1 = z0 + D, zb = z1 - porch, T = Math.max(1, Math.round(0.2 / v));
 
   // ---------- colours of the walls ----------
   const outside = (u: number, y: number): number => {

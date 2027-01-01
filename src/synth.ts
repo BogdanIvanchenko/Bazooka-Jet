@@ -878,9 +878,13 @@ export const KINDS = {
   under: { n: 5, make: underStroke, level: 0.15, near: 4, out: 0, in: 0.25 },
   plip: { n: 8, make: bulletSplash, level: 0.17, near: 9, out: 0.06, in: 0.4 },
   plunge: { n: 3, make: plunge, level: 0.17, near: 6, out: 0.05, in: 0.4 },
-  brass: { n: 8, make: () => casing(false), level: 0.19, near: 4, out: 0.05, in: 0.5 },
+  brass: { n: 1, make: () => casing(false), level: 0.3, near: 4, out: 0.05, in: 0.45 }, // only until its recording is there, see sound.ts
   drip: { n: 0, make: () => [], level: 0.3, near: 5, out: 0.04, in: 0.4 }, // an empty case falls into water: a recording, see sound.ts
   rope: { n: 0, make: () => [], level: 1.6, near: 5, out: 0, in: 0 }, // it creaks as long as someone climbs it: a recording, see Sound.ropes
+  // reloading the PKM: its box is let go, a full one rattles into place, and the bolt is pulled and snaps back. Parts of a recording, see sound.ts
+  boxLoose: { n: 0, make: () => [], level: 0.24, near: 6, out: 0.06, in: 0.4 },
+  boxIn: { n: 0, make: () => [], level: 0.65, near: 6, out: 0.05, in: 0.4 },
+  boltPull: { n: 0, make: () => [], level: 0.26, near: 6, out: 0.06, in: 0.4 },
   hull: { n: 0, make: () => [], level: 0.22, near: 5, out: 0.05, in: 0.45 }, // an empty shell of the shotgun on something hard: recordings, see sound.ts
   mag: { n: 0, make: () => [], level: 0.32, near: 5, out: 0.05, in: 0.45 }, // an empty magazine on something hard: a recording, see sound.ts
   tick: { n: 3, make: () => casing(true), level: 0.05, near: 3, out: 0, in: 0.2 },
@@ -902,8 +906,8 @@ export const KINDS = {
   pane: { n: 6, make: paneBreaks, level: 0.34, near: 11, out: 0.1, in: 0.4 },
   chip: { n: 6, make: glassChip, level: 0.26, near: 9, out: 0.08, in: 0.4 },
   twig: { n: 5, make: twigSnap, level: 0.15, near: 9, out: 0.15, in: 0.4 },
-  crack: { n: 4, make: trunkBreak, level: 0.4, near: 15, out: 0.25, in: 0.5 },
-  crash: { n: 4, make: crash, level: 0.56, near: 16, out: 0.24, in: 0.5 },
+  crack: { n: 1, make: trunkBreak, level: 0.6, near: 15, out: 0.15, in: 0.35 }, // only until its recording is there, see sound.ts
+  crash: { n: 1, make: crash, level: 0.8, near: 16, out: 0.14, in: 0.35 }, // likewise
   log: { n: 6, make: log, level: 0.17, near: 8, out: 0.12, in: 0.4 },
 };
 export type SoundKind = keyof typeof KINDS;

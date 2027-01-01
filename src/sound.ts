@@ -7,7 +7,7 @@ export type { SoundKind } from './synth';
 const { exp, max, min, random } = Math;
 const STEPS = new Set<SoundKind>(['grass', 'sand', 'snow', 'rock', 'hard', 'floor', 'water', 'stroke', 'paddle', 'under']);
 const STORE = 'voxel-shooter.mute';
-/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, magazines, shotgun shells and gas cylinders that land, cases that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
+/** What one hears all the time in some weather. These, the one under water, the thunder, fires, the steps on snow, on hard ground and in water, cases, magazines, shotgun shells and gas cylinders that land, cases that fall into water, ropes that someone climbs, the string of the bow, shots of the pistol and the shotgun, buildings that collapse, the tank of the flamethrower, reloading the PKM, falling trees, grenades and the click of the flashlight are the only recordings in the game, each loaded when it is needed for the first time. */
 const BACKGROUNDS = {
   clear: { file: new URL('./sounds/clear.webm', import.meta.url).href, level: 0.75 },
   night: { file: new URL('./sounds/night.webm', import.meta.url).href, level: 1.8 }, // in any weather that is silent itself, but not while it snows
@@ -52,6 +52,15 @@ const DRIPS = {
   file: new URL('./sounds/watercases.wav', import.meta.url).href, long: 0.46, fade: 0.1, level: 1,
   cuts: [[0, 2.8], [0.46, 1.9], [0.92, 1]],
 };
+/**
+ * An empty case of brass falls on something hard and jumps until it lies still. `cuts`: from when to when each jump lasts, in seconds; it is nearly silent
+ * between them. `falls`: which jumps follow each other, first as it was recorded. A burst would sound like a machine if all cases fell the same way.
+ */
+const BRASS = {
+  file: new URL('./sounds/brasscase.wav', import.meta.url).href,
+  cuts: [[0, 0.203], [0.203, 0.336], [0.336, 0.436], [0.436, 0.758]],
+  falls: [[0, 1, 2, 3], [0, 2, 1, 3], [0, 1, 3], [0, 2, 3]],
+};
 /** An empty shell of the shotgun falls on something hard and jumps until it lies still: two falls. `louder` makes them equal. */
 const HULLS = [
   { file: new URL('./sounds/shell1.wav', import.meta.url).href, louder: 1 },
@@ -65,6 +74,10 @@ const STRING = { file: new URL('./sounds/bowstring.wav', import.meta.url).href, 
 export const stringFrom = (secs: number) => max(0, STRING.last - secs);
 /** A rope creaks under someone who climbs it. `join`: seconds in which its end fades into its beginning, as it is repeated. */
 const ROPE = { file: new URL('./sounds/rope.wav', import.meta.url).href, join: 0.5 };
+/** The PKM is reloaded: from when to when each part lasts, in seconds. */
+const PKM = { file: new URL('./sounds/pkmreload.wav', import.meta.url).href, cuts: { boxLoose: [0, 0.54], boxIn: [0.54, 0.8], boltPull: [0.8, 1.4] } };
+/** The trunk of a tree breaks and tears on as it tips over, and then the tree hits the ground. */
+const TREE = { breaks: new URL('./sounds/treebreaks.wav', import.meta.url).href, falls: new URL('./sounds/treefalls.wav', import.meta.url).href };
 const PISTOL = new URL('./sounds/pistol.wav', import.meta.url).href;
 const SHOTGUN = new URL('./sounds/shotgun.wav', import.meta.url).href;
 const COLLAPSE = { file: new URL('./sounds/collapse.webm', import.meta.url).href, from: 0.06 }; // without the silence before it
@@ -168,6 +181,12 @@ export class Sound {
       this.magazines().then((w) => (this.waves.mag = w)),
       Promise.all(HULLS.map(async ({ file, louder }) => (await this.whole(file)).map((s) => s.map((v) => v * louder)))).then((w) => (this.waves.hull = w)),
       this.whole(ROPE.file).then((w) => (this.waves.rope = [w.map((s) => joined(s, ROPE.join * RATE))])),
+      this.whole(PKM.file).then((w) => {
+        for (const k of ['boxLoose', 'boxIn', 'boltPull'] as const) this.waves[k] = [w.map((s) => s.slice(Math.round(PKM.cuts[k][0] * RATE), Math.round(PKM.cuts[k][1] * RATE)))];
+      }),
+      this.cases().then((w) => (this.waves.brass = w)),
+      this.whole(TREE.breaks).then((w) => (this.waves.crack = [w])),
+      this.whole(TREE.falls).then((w) => (this.waves.crash = [w])),
       this.whole(STRING.file).then((w) => (this.waves.string = [w])),
       this.whole(PISTOL).then((w) => (this.waves.pistol = [w])),
       this.whole(SHOTGUN).then((w) => (this.waves.shotgun = [w])),
@@ -191,6 +210,20 @@ export class Sound {
   /** The left side of a recording. */
   private async recording(file: string): Promise<Wave> {
     return (await this.decoded(file)).getChannelData(0);
+  }
+  /** The falls of an empty case. */
+  private async cases(): Promise<Wave[][]> {
+    const sides = await this.whole(BRASS.file), edge = 0.002 * RATE;
+    const jumps = sides.map((s) => BRASS.cuts.map(([a, b]) => s.slice(Math.round(a * RATE), Math.round(b * RATE)).map((v, i, { length }) => v * min(1, (a ? i : edge) / edge, (length - i) / edge))));
+    return BRASS.falls.map((fall) => jumps.map((side) => {
+      const out = new Float32Array(fall.reduce((n, j) => n + side[j].length, 0));
+      let at = 0;
+      for (const j of fall) {
+        out.set(side[j], at);
+        at += side[j].length;
+      }
+      return out;
+    }));
   }
   /** Two falls: as it was recorded, and the other landing with the jumps of the first. */
   private async magazines(): Promise<Wave[][]> {

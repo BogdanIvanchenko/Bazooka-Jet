@@ -3,6 +3,7 @@ import { BODY, CLIMB, DEEP, STEP, type Level } from './level';
 import { PLAYER_RADIUS } from './character';
 import { climbAt, findClimb, type Climb } from './climb';
 import { RUNG, type Ladder } from './ladders';
+import { HOLD, PeggedRope, type Rider } from './rope';
 import { findPlunge, type Plunge } from './plunge';
 import type { Dip, Swim, Thrown } from './stunts';
 import { CONFIG, type ClimbKey } from './config';
@@ -65,9 +66,11 @@ export class Motor {
   /** On the way over or up something: how far that is, 0–1. */
   climbing: { climb: Climb; k: number } | null = null;
   /** On a ladder or rope: how many metres up it the feet are, and how far it has got onto it from where it was, 0–1. `ahead`: the way that means up, if it isn't the ladder's own. */
-  ladder: { on: Ladder; s: number; k: number; from: THREE.Vector3; time: number; ahead?: THREE.Vector2; first?: Motor['keys'] } | null = null;
+  ladder: { on: Ladder; s: number; k: number; from: THREE.Vector3; time: number; ahead?: THREE.Vector2; first?: Motor['keys']; rider?: Rider } | null = null;
   /** What the player presses: to the right, and forward (W) or back (S). Null for others, who climb by the way they move. */
   keys: { aside: number; ahead: number } | null = null;
+  /** It came up a rope with these keys: if they lead back over the edge, it waits there until they change. */
+  private topped: { way: THREE.Vector2; aside: number; ahead: number } | null = null;
   /** How tired it is from climbing ropes, 0–1. */
   tired = 0;
   private readonly off = new THREE.Vector2();
@@ -142,6 +145,17 @@ export class Motor {
     return true;
   }
 
+  private landed = 0;
+  /** A piece of a roof came to lie here: whoever is in it gets on top of it. */
+  private unbury(pos: THREE.Vector3) {
+    this.landed = this.level.scenery.landed;
+    for (let up = 0; up < 2; up += 0.05) {
+      if (this.level.blocked(pos.x, pos.z, PLAYER_RADIUS, pos.y + up, this.tall)) continue;
+      pos.y += up;
+      return;
+    }
+  }
+
   /** Forgets all motion and cooldowns (new level, respawn). */
   reset() {
     this.vy = this.sprintLeft = this.sprintCd = 0;
@@ -149,6 +163,7 @@ export class Motor {
     this.peak = -Infinity;
     this.climbing = this.ladder = this.down = this.dip = this.next = this.swimming = null;
     this.tired = 0;
+    this.topped = null;
     this.rising = this.dived = false;
     this.sinking = 0;
     this.vel.set(0, 0);
@@ -442,7 +457,19 @@ export class Motor {
       best = far;
       this.ladder = this.fromTop(l, to, pos);
     }
+    // and the ropes that players pegged
+    for (const l of this.keys ? this.level.ropes.up : []) {
+      const g = l.reach(pos, dir);
+      if (!g || g.far >= best) continue;
+      best = g.far;
+      this.takeRope(l, g.u, pos, g.above ? 0.75 : 0.25 + 0.25 * g.far);
+      const { ladder } = this;
+      if (ladder && !g.above && l.way.dot(dir) < 0.35 * dir.length()) ladder.ahead = dir.clone().normalize();
+    }
     return !!this.ladder && this.hold();
+  }
+  private takeRope(on: PeggedRope, u: number, pos: THREE.Vector3, time: number) {
+    this.ladder = { on, s: on.length - u, k: 0, from: pos.clone(), time, rider: on.grab(pos, u) };
   }
   private fromTop(on: Ladder, to: THREE.Vector3, pos: THREE.Vector3) {
     return { on, s: Math.min(on.long - 0.2, Math.max(0, (to.y - MOVE.ladder.step - 0.3 - on.foot.y) / on.rise)), k: 0, from: pos.clone(), time: 0.75 };
@@ -458,6 +485,12 @@ export class Motor {
       const to = l.landing();
       if (!to || Math.abs(to.y - pos.y) > 0.8 || !this.standUp(pos)) continue;
       this.ladder = this.fromTop(l, to, pos);
+      return this.hold();
+    }
+    for (const l of this.keys ? this.level.ropes.up : []) {
+      const u = l.steps(pos, move);
+      if (u === null || !this.standUp(pos)) continue;
+      this.takeRope(l, u, pos, 0.75);
       return this.hold();
     }
     return false;
@@ -478,16 +511,71 @@ export class Motor {
   }
   /** Off the ladder, in the air: pushed away from it, or just falling. */
   private letGo(push: boolean) {
-    const { on } = this.ladder!;
+    const { on, rider } = this.ladder!;
     this.ladder = null;
     this.grounded = false;
     this.vy = push ? 2.5 : 0;
     if (push) this.vel.copy(on.way).multiplyScalar(-2.2);
     if (on.swing) this.vel.add(on.swing.speed(this.off));
+    if (rider) this.vel.add(this.off.set(rider.v.x, rider.v.z));
+  }
+  /** On a rope that a player pegged: that one moves him, and W and S take him along it. */
+  private hangs(dt: number, pos: THREE.Vector3, move: THREE.Vector2, on: PeggedRope) {
+    const q = this.ladder!, rider = on.rider(pos), { up, fast, down } = MOVE.ladder, { tire, hard, rest, kick } = MOVE.rope, r = PLAYER_RADIUS * 0.5;
+    this.stepped = this.low = 0;
+    this.vel.set(0, 0);
+    if (!on.alive || !rider) return this.letGo(false); // it was torn
+    q.rider = rider;
+    let go = 0;
+    if (q.k >= 1) {
+      const { keys } = this, { first } = q;
+      if (first && keys && (first.aside !== keys.aside || first.ahead !== keys.ahead)) q.first = undefined;
+      const along = keys?.ahead && !q.first ? keys.ahead : move.dot(q.ahead ?? on.way);
+      go = Math.abs(along) < 0.25 ? 0 : Math.sign(along) * Math.min(1, Math.abs(along) * 1.4);
+    }
+    if (go > 0) {
+      const to = on.off(rider);
+      if (to && !this.level.offLimits(to.x, to.z, pos)) {
+        this.topped = { way: on.way, ...this.keys! };
+        return this.topOut(pos, to);
+      }
+    }
+    const was = q.s;
+    on.carry(pos, dt, (this.run ? fast : up) * (go > 0 ? this.pull(q.s) : down) * go * dt);
+    q.s = on.length - rider.u;
+    const more = q.s - was;
+    if (more > 0) this.tired = Math.min(1, this.tired + (more * (this.run ? hard : 1)) / tire);
+    else if (!more) this.tired = Math.max(0, this.tired - dt / rest);
+    const pull = Math.floor(q.s / RUNG);
+    if (go && pull !== Math.floor(was / RUNG) && !rider.touches) { // one hand, then the other: in the open that makes it swing
+      const side = (pull % 2 ? 1 : -1) * (kick[0] + kick[1] * this.tired) * (0.7 + 0.6 * Math.random());
+      on.push(rider, on.way.y * side, -on.way.x * side);
+    }
+    const to = on.feet(rider, new THREE.Vector3()), ground = this.level.groundAt(to.x, to.z, r, rider.at.y - HOLD * 0.5);
+    if (q.k < 1) {
+      q.k = Math.min(1, q.k + dt / q.time);
+      const t = q.k * q.k * (3 - 2 * q.k), high = q.from.y > to.y + 0.3, side = high ? Math.min(1, t * 1.7) : t, fall = high ? Math.max(0, (t - 0.25) / 0.75) : t;
+      // over what is between him and the edge
+      const lift = high ? Math.max(0, rider.bends[rider.bends.length - 1].y - q.from.y - 0.2) * Math.sin(Math.PI * Math.min(1, t * 1.5)) : 0;
+      pos.set(q.from.x + (to.x - q.from.x) * side, Math.max(ground, q.from.y + (to.y - q.from.y) * fall + lift), q.from.z + (to.z - q.from.z) * side);
+      return;
+    }
+    pos.copy(to);
+    if (to.y > ground + 0.02) return;
+    pos.y = ground;
+    // on a slope his feet touch it all the way: he gets off where it is level enough to stand
+    if (go >= 0 || this.level.groundAt(to.x - on.way.x * 0.6, to.z - on.way.y * 0.6, r, ground) < ground - 0.35) return;
+    this.ladder = null;
+    this.grounded = true;
+    for (let i = 0; i < 6 && this.level.blocked(pos.x, pos.z, PLAYER_RADIUS, pos.y, BODY, CLIMB); i++) {
+      pos.x -= on.way.x * 0.05;
+      pos.z -= on.way.y * 0.05;
+    }
   }
   /** On a rope: it swings, and whoever is on it with it. */
   private rungs(dt: number, pos: THREE.Vector3, move: THREE.Vector2) {
     const q = this.ladder!, { on } = q, { swing } = on, { off } = this;
+    if (on instanceof PeggedRope) return this.hangs(dt, pos, move, on);
     if (!swing || !on.alive) return this.rungsOf(dt, pos, move);
     const { tire, hard, rest, kick, swing: most } = MOVE.rope, was = q.s;
     swing.carry(dt, on.long - q.s, on.front(q.s));
@@ -639,8 +727,14 @@ export class Motor {
       this.peak = -Infinity;
       return this.climb(dt, pos, move);
     }
+    if (this.topped) {
+      const { way, aside, ahead } = this.topped;
+      if (this.keys?.aside !== aside || this.keys.ahead !== ahead) this.topped = null;
+      else if (way.dot(move) < 0) move = this.off.set(0, 0);
+    }
     if (this.descend(pos, move)) return;
     if (this.gather > 0 && (this.gather -= dt) <= 0) this.leap(pos, dt);
+    if (this.landed !== this.level.scenery.landed) this.unbury(pos);
 
     // horizontal velocity
     if (this.down) this.vel.set(0, 0);

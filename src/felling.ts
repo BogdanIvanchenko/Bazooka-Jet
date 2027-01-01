@@ -193,13 +193,25 @@ export class Felling {
   private readonly next: Felled[] = [];
 
   private readonly wires: FallingWires;
+  private time = 0;
+  private readonly big = new Map<SoundKind, { at: THREE.Vector3; time: number }>(); // when and where a trunk broke last, and a tree hit the ground
+  private readonly heard: Heard;
 
-  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, private readonly heard: Heard) {
+  constructor(private readonly scene: THREE.Scene, private readonly level: Level, private readonly effects: Effects, heard: Heard) {
+    // an explosion can break a trunk in two: together, the same sound would only be an echo. So the second part is heard as a smaller one
+    this.heard = (kind, at, size) => {
+      if (kind !== 'crack' && kind !== 'crash') return heard(kind, at, size);
+      const last = this.big.get(kind);
+      if (last && this.time - last.time < (kind === 'crack' ? 0.8 : 2) && last.at.distanceTo(at) < 6) return heard(kind === 'crack' ? 'twig' : 'log', at, 1.4);
+      this.big.set(kind, { at: at.clone(), time: this.time });
+      heard(kind, at, size);
+    };
     // not on poles: they hang right at them
     this.wires = new FallingWires(scene, (at, reach) => closeTo(level, at, reach).filter((g) => !(g instanceof PolePiece)), (p, near) => isIn(level, near, p));
   }
 
   update(dt: number) {
+    this.time += dt;
     for (const w of this.level.scenery.loose.splice(0)) this.wires.add(w);
     this.wires.update(dt);
     // one per frame, and not in the one in which it broke: there is enough to do then
